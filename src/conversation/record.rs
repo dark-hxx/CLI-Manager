@@ -1060,7 +1060,13 @@ impl Log {
             }
             // `/init` 这类会交给模型，照旧算一轮。
             Typed::Local(text) => self.prompt(at, &text, images, false),
-            Typed::Output(text) => self.output(at, &text),
+            Typed::Output(text) => {
+                self.output(at, &text);
+                // 命令已有结果，不会再有回复。没有 rowSource 的记录只能这样认。
+                if self.progress == Progress::Sent {
+                    self.progress = Progress::Idle;
+                }
+            }
             Typed::Task(text) => self.mark(at, Tone::Task, &text),
             Typed::Interrupted => {
                 self.mark(at, Tone::Stopped, "");

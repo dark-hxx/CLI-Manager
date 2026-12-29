@@ -94,6 +94,23 @@ fn claude_turn_pairs_results_and_ends_on_the_native_stop_reason() {
 }
 
 #[test]
+fn a_command_that_already_answered_does_not_leave_the_turn_open() {
+    let name = "<command-name>/effort</command-name>\n<command-args>low</command-args>";
+    let done = "<local-command-stdout>Set effort level to low</local-command-stdout>";
+    for local in [true, false] {
+        let mut rows = [typed_by_user(json!(name)), typed_by_user(json!(done))];
+        if local {
+            rows.iter_mut()
+                .for_each(|row| row["rowSource"] = json!("local"));
+        }
+        assert_eq!(log(Tool::Claude, &rows).progress, Progress::Idle, "{local}");
+    }
+    // 交给模型的命令没有自己的输出，仍要等回复。
+    let init = typed_by_user(json!("<command-name>/init</command-name>"));
+    assert_eq!(log(Tool::Claude, &[init]).progress, Progress::Sent);
+}
+
+#[test]
 fn claude_rows_that_are_not_typed_by_the_user_are_told_apart() {
     let log = log(
         Tool::Claude,

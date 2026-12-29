@@ -1,7 +1,9 @@
 //! 对话视图：把正在运行的 Claude Code / Codex / Antigravity CLI 终端换一种方式显示和输入。
 //! 由声明 `terminal.conversation.v1` 的插件开启。内容来自本机原生记录，输入写回同一个 PTY，
 //! 不另起进程，也不把会话内容交给插件。
+mod catalog;
 mod composer;
+mod dial;
 mod feed;
 mod locate;
 mod message;
@@ -26,7 +28,9 @@ use record::Progress;
 use regex::Regex;
 use screen::Screen;
 use std::{
+    cell::Cell,
     collections::{HashMap, VecDeque},
+    rc::Rc,
     sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
@@ -40,6 +44,8 @@ const SUBMIT: Duration = Duration::from_millis(180);
 /// 图片与文字之间的停顿，理由同上。
 const PIECE: Duration = SUBMIT;
 const RECHECK: Duration = Duration::from_secs(4);
+/// 刚打开的终端等 CLI 启动这么久，之后还没有才算没启动起来。
+const BOOT: Duration = Duration::from_secs(30);
 /// 连续空闲这么久才发排队的消息，避开一轮之内的短暂停顿。
 const SETTLED: Duration = Duration::from_millis(900);
 /// 找记录的间隔；试过多次仍没有就放慢。
@@ -122,6 +128,10 @@ struct View {
     screen: Screen,
     /// CLI 仍在前台。Windows 上它退出后，同一个 PTY 会回到 PowerShell。
     alive: bool,
+    /// 见过 CLI 的进程或界面。终端先启动 Shell，再由它启动 CLI，此前不算退出。
+    begun: bool,
+    /// 还在等 CLI 画出界面，此时发出的消息先排队。
+    booting: bool,
     working: bool,
     idle_since: Option<Instant>,
     /// 本轮开始的毫秒时间，用于计时。
@@ -141,13 +151,19 @@ struct View {
     /// 任务清单是否展开、「+」菜单是否打开。
     dock: bool,
     adding: bool,
+    /// 模型与思考强度的面板。
+    dial: dial::Dial,
     pet: pet::Pet,
+    /// 对话区的宽度，内容栏跟着变宽。
+    width: Rc<Cell<f32>>,
 }
 
 /// 一次后台读取需要的输入。
 struct Job {
     source: Option<Source>,
     root: Option<u32>,
+    /// 多久核对一次 CLI 进程。
+    recheck: Duration,
     tool: Tool,
     clue: Option<locate::Clue>,
 }
@@ -178,6 +194,8 @@ impl View {
             failed: false,
             screen: Screen::default(),
             alive: true,
+            begun: false,
+            booting: true,
             working: false,
             idle_since: None,
             turn: None,
@@ -194,8 +212,17 @@ impl View {
             rail_scroll: ScrollHandle::new(),
             dock: false,
             adding: false,
+            dial: dial::Dial::default(),
             pet: pet::Pet::default(),
+            width: Rc::default(),
         }
+    }
+
+    /// 记下 CLI 进程此刻在不在，返回有没有变化。
+    fn observe(&mut self, running: bool, age: Duration) -> bool {
+        self.begun |= running;
+        let alive = running || (!self.begun && age < BOOT);
+        std::mem::replace(&mut self.alive, alive) != alive
     }
 
     fn folded(&self, fold: Fold, key: u64, default: bool) -> bool {
@@ -451,7 +478,7 @@ impl Workspace {
                 }
                 let root = job
                     .root
-                    .filter(|_| checked.is_none_or(|at| at.elapsed() >= RECHECK));
+                    .filter(|_| checked.is_none_or(|at| at.elapsed() >= job.recheck));
                 let token = life.clone();
                 let mut work = feed.take();
                 let looked = job.clue.is_some();
@@ -532,7 +559,8 @@ impl Workspace {
         };
         let (lines, cursor) = session.screen();
         let done = session.done();
-        let started = now() - i64::try_from(session.started.elapsed().as_millis()).unwrap_or(0);
+        let age = session.started.elapsed();
+        let started = now() - i64::try_from(age.as_millis()).unwrap_or(0);
         // 发行版内的 CLI 退出后终端随之结束；进程也不在本机进程表里。
         let root = session
             .root_process()
@@ -543,7 +571,11 @@ impl Workspace {
             // 刚填进输入行的编号清单看起来也像菜单。
             screen.menu = None;
         }
-        let mut changed = view.retarget(source.clone());
+        let drawn = screen.ready || screen.busy || screen.asking || screen.menu.is_some();
+        view.begun |= drawn;
+        let booting = view.booting && !drawn && view.snapshot.is_none() && age < BOOT;
+        let mut changed = std::mem::replace(&mut view.booting, booting) != booting;
+        changed |= view.retarget(source.clone());
         let lost = view.source.is_none()
             && unclaimed
             && view
@@ -562,6 +594,7 @@ impl Workspace {
             view.alive = false;
             changed = true;
         }
+        let recheck = if view.begun { RECHECK } else { HIDDEN };
         let busy = view.busy(started, hook);
         changed |= view.update_turn(busy);
         if view
@@ -574,6 +607,7 @@ impl Workspace {
         }
         let next = (view.alive
             && !busy
+            && !view.booting
             && !view.paused
             && !view.sending
             && view.pending.is_none()
@@ -591,6 +625,7 @@ impl Workspace {
         Some(Job {
             source,
             root,
+            recheck,
             tool,
             clue,
         })
@@ -682,15 +717,16 @@ impl Workspace {
         alive: Option<bool>,
         cx: &mut Context<Self>,
     ) {
+        let age = self
+            .tab(id)
+            .and_then(|tab| tab.session())
+            .map_or(BOOT, |session| session.started.elapsed());
         let Some(view) = self.chat_mut(id) else {
             return;
         };
         let mut changed = false;
-        if let Some(alive) = alive
-            && view.alive != alive
-        {
-            view.alive = alive;
-            changed = true;
+        if let Some(running) = alive {
+            changed = view.observe(running, age);
         }
         // 读取期间可能已切到别的会话，旧结果作废。
         if view.source == source {
@@ -896,7 +932,7 @@ impl Workspace {
         let waiting = !view.paused && !view.queue.is_empty();
         // 正在回答提问时不排队，否则它会一直等下去。
         let asking = view.screen.asking && !view.sending;
-        if !asking && (view.sending || waiting || (view.working && queueing)) {
+        if !asking && (view.booting || view.sending || waiting || (view.working && queueing)) {
             view.next += 1;
             let id = view.next;
             view.queue.push_back(Queued { id, text });
@@ -1116,9 +1152,9 @@ fn anew(text: &str) -> bool {
     matches!(text.trim(), "/clear" | "/new" | "/reset")
 }
 
-/// 命令按逐字输入写入，CLI 才会当成命令；其余按粘贴写入。
+/// 单独的命令按逐字输入写入，CLI 会先弹出命令列表再执行；带参数的和其余内容按粘贴写入。
 fn typed(text: &str, mode: TermMode) -> Vec<u8> {
-    if command(text) {
+    if command(text) && !text.trim().contains(' ') {
         text.trim().as_bytes().to_vec()
     } else {
         encode(text, mode)

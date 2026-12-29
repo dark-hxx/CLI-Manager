@@ -70,9 +70,28 @@ fn only_real_commands_are_typed_instead_of_pasted() {
     }
     assert_eq!(typed(" /model ", TermMode::BRACKETED_PASTE), b"/model");
     assert_eq!(
+        typed("/model --reasoning=high", TermMode::BRACKETED_PASTE),
+        b"\x1b[200~/model --reasoning=high\x1b[201~"
+    );
+    assert_eq!(
         typed("/data/x", TermMode::BRACKETED_PASTE),
         b"\x1b[200~/data/x\x1b[201~"
     );
+}
+
+#[test]
+fn a_cli_that_has_not_started_yet_is_not_taken_for_one_that_quit() {
+    let secs = Duration::from_secs;
+    let mut view = View::new();
+    // 终端刚打开，只有 Shell。
+    assert!(!view.observe(false, secs(2)) && view.alive);
+    assert!(!view.observe(true, secs(5)) && view.alive);
+    // 见过它之后再消失，才是退出了。
+    assert!(view.observe(false, secs(6)) && !view.alive);
+    assert!(view.observe(true, secs(60)) && view.alive);
+    // 一直没启动起来，等够了就照实说。
+    let mut view = View::new();
+    assert!(view.observe(false, BOOT) && !view.alive);
 }
 
 #[test]

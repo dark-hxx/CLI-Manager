@@ -408,7 +408,7 @@ pub(super) fn glyph(kind: Glyph, ink: u32, cell: f32, (dx, lift): (f32, f32)) ->
     .h(px(rows.len() as f32 * cell))
 }
 
-pub(super) fn accent(tool: Tool) -> u32 {
+pub(in crate::conversation) fn accent(tool: Tool) -> u32 {
     match tool {
         Tool::Codex => VIOLET[2],
         Tool::Agy => bee::HONEY,

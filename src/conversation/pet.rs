@@ -12,7 +12,8 @@ use gpui::{
     Pixels, Task, Window, canvas, div, prelude::*, px, relative, rgb,
 };
 use motion::{Frame, Mood, Motion, Pose, Track, WIDTH};
-use paint::{Body, Glyph, Shine, accent, capsule, glide_text, glyph, moving, sprite};
+pub(super) use paint::accent;
+use paint::{Body, Glyph, Shine, capsule, glide_text, glyph, moving, sprite};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,

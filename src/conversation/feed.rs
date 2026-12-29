@@ -48,6 +48,14 @@ impl Snapshot {
         self.items.get(index).map(AsRef::as_ref)
     }
 
+    /// 最近一段回复的时间。
+    pub(super) fn replied_at(&self) -> Option<i64> {
+        let mut items = self.items.iter().rev();
+        items
+            .find(|item| matches!(item.body, super::record::Body::Reply { .. }))?
+            .at
+    }
+
     pub(super) fn last_at(&self) -> Option<i64> {
         self.items.iter().rev().find_map(|item| item.at)
     }

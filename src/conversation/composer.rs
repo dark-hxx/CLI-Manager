@@ -400,9 +400,31 @@ impl Workspace {
         let key = &event.keystroke;
         let m = key.modifiers;
         let name = key.key.as_str();
+        let plain = !m.control && !m.alt && !m.shift;
+        if plain && !event.is_held && self.chat_dial_key(id, name, cx) {
+            return true;
+        }
         let Some(view) = self.chat_mut(id) else {
             return false;
         };
+        // 强度菜单画成滑杆时，左右键在各档之间移动。
+        if plain
+            && view.composer.blank()
+            && matches!(name, "left" | "right")
+            && let Some(menu) = &view.screen.menu
+            && let Some(ladder) = super::dial::ladder(menu)
+        {
+            let at = view.pick.unwrap_or(menu.selected);
+            let at = ladder.iter().position(|(index, _)| *index == at);
+            let to = match (at, name) {
+                (Some(at), "left") => at.saturating_sub(1),
+                (Some(at), _) => (at + 1).min(ladder.len() - 1),
+                (None, _) => 0,
+            };
+            view.pick = Some(ladder[to].0);
+            cx.notify();
+            return true;
+        }
         let menu = view.screen.menu.as_ref().map(|menu| {
             let count = menu.choices.len();
             let at = view.pick.filter(|i| *i < count).unwrap_or(menu.selected);

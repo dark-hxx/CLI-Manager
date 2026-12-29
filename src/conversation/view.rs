@@ -3,18 +3,22 @@ use super::{
     Choosing, QueueAction, View,
     feed::Snapshot,
     message::bubble,
-    record::{Body, Progress, model_label},
-    screen::{Engine, Menu},
+    record::{Body, Progress},
+    screen::Menu,
     timeline::{self, Row, Shape},
 };
 use crate::{files::FileDrag, model::Tool, settings::mix, style::*, workspace::Workspace};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, Div, ExternalPaths, FollowMode, FontWeight,
-    Stateful, TimedTransformation, Transformation, div, list, prelude::*, px, relative, rgb,
+    Animation, AnimationExt, AnyElement, Canvas, Context, Div, ExternalPaths, FollowMode,
+    FontWeight, Stateful, TimedTransformation, Transformation, canvas, div, list, prelude::*, px,
+    relative, rgb,
 };
 use std::{ops::Range, sync::Arc, time::Duration};
 
+/// 内容栏最窄与最宽。窗口更宽时占大部分宽度，不在两侧留下大片空白。
 const COLUMN: f32 = 860.;
+const WIDE: f32 = 1560.;
+const SHARE: f32 = 0.86;
 /// 两侧留白，右侧的提问刻度也落在里面。
 const SIDE: f32 = 26.;
 /// 列表右侧滚动条的宽度。下方的卡片同样让出，左右边缘才对得齐。
@@ -46,7 +50,7 @@ pub(super) fn unchanged(old: &Snapshot, new: &Snapshot, shape: &Shape) -> bool {
 }
 
 impl Workspace {
-    fn chat_tool(&self, id: u64) -> &'static str {
+    pub(super) fn chat_tool(&self, id: u64) -> &'static str {
         match self.tab(id).map(|tab| tab.tool) {
             Some(Tool::Codex) => "Codex",
             Some(Tool::Agy) => "Antigravity",
@@ -126,7 +130,10 @@ impl Workspace {
             .child(div().flex_1())
             .child(self.chat_switch(id, p, cx));
         let rows = snapshot.map_or(0, |s| s.rows.len());
-        let body = if rows == 0 {
+        let body = if rows == 0 && view.screen.menu.is_some() {
+            // 位置要留给选择卡片。
+            col()
+        } else if rows == 0 {
             self.chat_welcome(id, view, p, cx)
         } else {
             let events = list(
@@ -155,6 +162,8 @@ impl Workspace {
                 let paths = drag.entries.iter().map(|(path, _)| drag.root.join(path));
                 ui.chat_drop(id, paths.collect(), cx);
             }))
+            .relative()
+            .child(self.chat_gauge(id, view, cx))
             .child(header)
             .child(
                 col()
@@ -176,6 +185,31 @@ impl Workspace {
                     .children(self.chat_menu(id, view, p, cx))
                     .child(self.chat_composer(id, view, p, cx)),
             )
+    }
+
+    /// 量对话区有多宽。变了就让内容栏跟着重排。
+    fn chat_gauge(&self, id: u64, view: &View, cx: &Context<Self>) -> Canvas<()> {
+        let (width, ui) = (view.width.clone(), cx.entity().downgrade());
+        canvas(
+            move |bounds, window, _| {
+                let now = f32::from(bounds.size.width);
+                if (width.replace(now) - now).abs() < 0.5 {
+                    return;
+                }
+                window.on_next_frame(move |_, cx| {
+                    let _ = ui.update(cx, |ui, cx| {
+                        if let Some(view) = ui.chat_mut(id) {
+                            let rows = view.list.item_count();
+                            view.list.remeasure_items(0..rows);
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     fn chat_drop(&mut self, id: u64, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
@@ -209,9 +243,11 @@ impl Workspace {
                 .tab(id)
                 .and_then(|tab| tab.session())
                 .is_some_and(|session| session.started.elapsed() > Duration::from_secs(10));
+        let booting = view.booting && !stuck;
         // 发行版里的会话只有 Hook 或手动关联才认得出，先说清楚，免得发完话以为没有回复。
         let distro = !lost
             && !stuck
+            && !booting
             && !view.failed
             && view.source.is_none()
             && !self.chat_linking(id)
@@ -226,6 +262,8 @@ impl Workspace {
                 "还没找到这次会话的记录",
                 "This session's log has not turned up yet",
             )
+        } else if booting {
+            self.t("正在启动", "Starting")
         } else {
             self.t("开始对话", "Start the conversation")
         };
@@ -243,6 +281,11 @@ impl Workspace {
             self.t(
                 "CLI 还没出现输入行，可能在等登录或确认，请到终端看看。",
                 "The CLI has no input line yet. It may be waiting for a login or a confirmation in the terminal.",
+            )
+        } else if booting {
+            self.t(
+                "可以先写好消息，准备好之后会自动发出。",
+                "You can write a message now; it is sent once the CLI is ready.",
             )
         } else if distro {
             self.t(
@@ -389,7 +432,7 @@ impl Workspace {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(COLUMN))
+                    .max_w(px(breadth(view)))
                     .mx_auto()
                     .px(px(SIDE))
                     .when(index == 0, |el| el.pt(px(16.)))
@@ -448,7 +491,7 @@ impl Workspace {
         };
         Some(
             // 工作时下缘浮着状态胶囊，长句不能被它盖住。
-            column()
+            column(view)
                 .items_end()
                 .pb(px(if view.working { 44. } else { self.pet_room(id) }))
                 .child(
@@ -469,7 +512,16 @@ impl Workspace {
         let mono = self.prefs.appearance.mono_font().to_owned();
         let finish = menu.choices[picked].checked.is_some();
         let (multiple, live) = (menu.multiple(), !menu.levels.is_empty());
-        let options = menu.choices.iter().enumerate().map(|(index, choice)| {
+        let slider = self.chat_menu_slider(id, view, menu, picked, p, cx);
+        let ladder = slider
+            .is_some()
+            .then(|| super::dial::ladder(menu))
+            .flatten();
+        let ladder = ladder.unwrap_or_default();
+        let sliding = slider.is_some();
+        let rest = menu.choices.iter().enumerate();
+        let rest = rest.filter(|(index, _)| !ladder.iter().any(|(known, _)| known == index));
+        let options = rest.map(|(index, choice)| {
             let on = index == picked;
             let boxed = choice.checked.is_some();
             row()
@@ -516,8 +568,8 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, window, cx| {
                     window.focus(&ui.focus, cx);
-                    // 单击选中，双击直接回答，避免误点批准。勾选可以反悔，单击就生效。
-                    if boxed || e.click_count() >= 2 {
+                    // 单击选中，双击直接回答，避免误点批准。勾选与调强度可以反悔，单击就生效。
+                    if boxed || sliding || e.click_count() >= 2 {
                         ui.chat_choose(id, index, cx);
                     } else if live {
                         ui.chat_pick(id, index, Choosing::Point, cx);
@@ -581,10 +633,11 @@ impl Workspace {
                         .whitespace_normal(),
                 )
             })
+            .children(slider)
             .child(
                 col()
                     .id(("chat-choices", id))
-                    .max_h(px(260.))
+                    .max_h(px(340.))
                     .overflow_y_scroll()
                     .gap(px(6.))
                     .children(options),
@@ -593,20 +646,27 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(10.))
-                    .child(
-                        p.primary(("chat-answer", id))
-                            .child(self.t("提交回答", "Submit"))
-                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                if finish {
-                                    ui.chat_finish(id, cx);
-                                } else {
-                                    ui.chat_choose(id, picked, cx);
-                                }
-                            })),
-                    )
+                    .when(!sliding, |el| {
+                        el.child(
+                            p.primary(("chat-answer", id))
+                                .child(self.t("提交回答", "Submit"))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    if finish {
+                                        ui.chat_finish(id, cx);
+                                    } else {
+                                        ui.chat_choose(id, picked, cx);
+                                    }
+                                })),
+                        )
+                    })
                     .child(
                         text(
-                            if multiple {
+                            if sliding {
+                                self.t(
+                                    "松手即生效 · 也可用 ←→ 与回车 · Esc 取消",
+                                    "Release to apply · or ←→ and Enter · Esc cancel",
+                                )
+                            } else if multiple {
                                 self.t(
                                     "↑↓ 切换 · 空格勾选 · 回车提交 · Esc 跳过",
                                     "↑↓ move · Space toggle · Enter submit · Esc skip",
@@ -631,7 +691,7 @@ impl Workspace {
                     )
                     .child(self.chat_link(id, self.t("在终端里答", "Answer in terminal"), p, cx)),
             );
-        Some(column().pb(px(self.pet_room(id))).child(card))
+        Some(column(view).pb(px(self.pet_room(id))).child(card))
     }
 
     /// 模型面板里的思考强度。
@@ -755,7 +815,7 @@ impl Workspace {
 
     fn chat_composer(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Div {
         if !view.alive {
-            return column().pb(px(12.)).child(
+            return column(view).pb(px(12.)).child(
                 row()
                     .w_full()
                     .gap(px(10.))
@@ -888,11 +948,11 @@ impl Workspace {
                 )
             })
             .child(div().flex_1())
-            .children(self.chat_model_chip(id, view, p, cx))
+            .children(self.chat_engine_chips(id, view, p, cx))
             .children(self.chat_context(id, view, p))
             .child(send);
         let focused = self.active() == Some(id);
-        column().pb(px(14.)).child(
+        column(view).pb(px(14.)).child(
             div()
                 .relative()
                 .w_full()
@@ -924,51 +984,6 @@ impl Workspace {
                                 .child(bar),
                         ),
                 ),
-        )
-    }
-
-    /// 当前模型与思考强度。Codex 与 Antigravity 一直显示在输入行下方，切换后立即更新；
-    /// Claude Code 只在启动画面写明，之后以记录为准。
-    fn chat_engine(&self, id: u64, view: &View) -> Option<Engine> {
-        let logged = view.snapshot.as_ref().and_then(|snapshot| {
-            Some(Engine {
-                model: model_label(snapshot.model.as_deref()?),
-                effort: snapshot.effort.clone(),
-            })
-        });
-        let shown = view.screen.engine.clone();
-        if self.chat_tool(id) == "Claude" {
-            logged.or(shown)
-        } else {
-            shown.or(logged)
-        }
-    }
-
-    fn chat_model_chip(
-        &self,
-        id: u64,
-        view: &View,
-        p: Theme,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let engine = self.chat_engine(id, view)?;
-        Some(
-            p.button(("chat-model", id), "")
-                .h(px(26.))
-                .min_w_0()
-                .gap(px(6.))
-                .rounded_full()
-                .child(text(engine.model, 11.5, p.text).min_w_0().truncate())
-                .children(
-                    engine
-                        .effort
-                        .map(|effort| text(effort, 11.5, p.accent).flex_none()),
-                )
-                .tooltip(p.tip(self.t(
-                    "模型与思考强度，点按切换（/model）",
-                    "Model and effort. Click to change (/model)",
-                )))
-                .on_click(cx.listener(move |ui, _, _, cx| ui.chat_model(id, cx))),
         )
     }
 
@@ -1195,12 +1210,35 @@ pub(super) fn ticking(id: (&'static str, u64), since: i64, p: Theme) -> impl Int
     )
 }
 
-fn column() -> Div {
+/// 内容栏的最大宽度。第一帧还没量到时按最窄。
+fn breadth(view: &View) -> f32 {
+    spread(view.width.get())
+}
+
+fn spread(pane: f32) -> f32 {
+    (pane * SHARE).clamp(COLUMN, WIDE)
+}
+
+fn column(view: &View) -> Div {
     col()
         .flex_none()
         .w_full()
         .min_w_0()
-        .max_w(px(COLUMN))
+        .max_w(px(breadth(view)))
         .mx_auto()
         .px(px(SIDE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_column_grows_with_the_window_up_to_a_limit() {
+        assert_eq!(spread(0.), COLUMN);
+        assert_eq!(spread(933.), COLUMN);
+        let full = spread(1674.);
+        assert!(full > 1400. && full < 1674.);
+        assert_eq!(spread(3800.), WIDE);
+    }
 }

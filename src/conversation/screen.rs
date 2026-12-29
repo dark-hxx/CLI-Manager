@@ -60,7 +60,12 @@ pub(super) fn re(pattern: &str) -> Regex {
 
 static OPTION: LazyLock<Regex> = LazyLock::new(|| re(r"^([›❯▶➤>]\s*)?([0-9]{1,2})[.)]\s+(.+)$"));
 static MARKED: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯▶➤>]\s+(.+)$"));
-static RULE: LazyLock<Regex> = LazyLock::new(|| re(r"^[─━═╌╭╮╰╯┌┐└┘\-\s]{3,}$"));
+static RULE: LazyLock<Regex> = LazyLock::new(|| re(r"^[─━═╌▔╭╮╰╯┌┐└┘\-\s]{3,}$"));
+static SETTING: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)^(?:select (?:model|reasoning)|advanced reasoning|all models)\b"));
+static HISTORY: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯•●⏺]\s"));
+/// 选项后面隔着几个空格的是它的说明。
+static COLUMNS: LazyLock<Regex> = LazyLock::new(|| re(r"\s{2,}"));
 static HINT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)↑\s*/?\s*↓|enter\s+(?:to\s+)?(?:confirm|select|continue)|esc\s+to\s+cancel")
 });
@@ -113,7 +118,11 @@ fn unbox(line: &str) -> (usize, &str) {
 /// 菜单上方的标题与内容，到分隔线或够长为止。
 fn heading(rows: &[(usize, &str)], first: usize) -> (String, String) {
     let mut above: Vec<&str> = Vec::new();
-    for &(_, text) in rows[..first].iter().rev() {
+    for &(indent, text) in rows[..first].iter().rev() {
+        // 顶格的提问或回复是之前的对话，不属于这个菜单。
+        if indent == 0 && HISTORY.is_match(text) {
+            break;
+        }
         if RULE.is_match(text) || above.len() >= 18 {
             if above.iter().any(|s| !s.is_empty()) {
                 break;
@@ -133,6 +142,10 @@ fn heading(rows: &[(usize, &str)], first: usize) -> (String, String) {
         .map_or(0, |i| i + 1)
         .max(end.saturating_sub(3));
     let title = above[start..end].join(" ");
+    // 设置类菜单上方只有启动信息，不是要批准的内容。
+    if SETTING.is_match(&title) {
+        return (String::new(), title);
+    }
     let context = above[..start].join("\n").trim().to_owned();
     (context, title)
 }
@@ -156,13 +169,16 @@ fn menu(lines: &[String]) -> Option<Menu> {
         let (_, text) = rows[row];
         if let Some(c) = OPTION.captures(text) {
             notes.reverse();
+            let mut parts = COLUMNS.splitn(c.get(3)?.as_str().trim(), 2);
+            let label = parts.next()?.to_owned();
+            let note: Vec<_> = parts.chain(std::mem::take(&mut notes)).collect();
             found.push(Found {
                 row,
                 number: c[2].parse().ok()?,
                 marked: c.get(1).is_some(),
                 choice: Choice {
-                    label: c[3].trim().to_owned(),
-                    note: std::mem::take(&mut notes).join(" "),
+                    label,
+                    note: note.join(" "),
                     checked: None,
                 },
             });
@@ -200,7 +216,13 @@ fn menu(lines: &[String]) -> Option<Menu> {
     let (context, title) = heading(&rows, found[0].row);
     let selected = found.iter().position(|f| f.marked)?;
     let mut choices: Vec<_> = found.into_iter().map(|f| f.choice).collect();
-    choices.last_mut()?.note = note.join(" ");
+    let end = &mut choices.last_mut()?.note;
+    if !note.is_empty() {
+        if !end.is_empty() {
+            end.push(' ');
+        }
+        end.push_str(&note.join(" "));
+    }
     Some(Menu {
         context,
         title,
@@ -549,6 +571,72 @@ mod tests {
         assert_eq!(menu.choices.len(), 3);
         assert_eq!((menu.selected, menu.choices[0].label.as_str()), (0, "Yes"));
         assert!(!screen.ready && !screen.busy);
+    }
+
+    #[test]
+    fn earlier_messages_are_not_part_of_a_menu() {
+        // 取自 Codex 0.177 的强度选择。
+        let menu = at(
+            Tool::Codex,
+            "permissions: YOLO mode\n\n› 延迟10s回复我\n\n• 动画测试完成\n\n  Select Reasoning Level for GPT-6.3 Astra · 豆包API\n\n  1. Low\n  2. Medium\n› 3. High (default) (current)\n  4. Extra high\n  5. Persistent            Keep working on long-running tasks\n  6. More reasoning…       Max and Ultra consume usage limits faster\n\n  enter default · s session · esc back\n",
+        )
+        .menu
+        .unwrap();
+        assert_eq!(
+            menu.title,
+            "Select Reasoning Level for GPT-6.3 Astra · 豆包API"
+        );
+        assert_eq!((menu.context.as_str(), menu.selected), ("", 2));
+        assert_eq!(menu.choices[4].label, "Persistent");
+        assert_eq!(menu.choices[4].note, "Keep working on long-running tasks");
+        let ladder = super::super::dial::ladder(&menu).unwrap();
+        assert_eq!(
+            ladder,
+            [(0, "low"), (1, "medium"), (2, "high"), (3, "xhigh")]
+        );
+        let approval = at(
+            Tool::Codex,
+            "› 清理一下\n\n• 我来清理\n\n  Would you like to run the following command?\n\n  $ rm -rf build\n\n› 1. Yes, proceed\n  2. No, tell Codex what to do\n\n  Press enter to confirm or esc to cancel\n",
+        )
+        .menu
+        .unwrap();
+        // 待批准的命令仍然看得到，之前的对话不混进来。
+        let all = format!("{}\n{}", approval.context, approval.title);
+        assert!(all.contains("$ rm -rf build") && !all.contains("我来清理"));
+        assert!(super::super::dial::ladder(&approval).is_none());
+    }
+
+    #[test]
+    fn setting_menus_are_read_as_the_real_clis_draw_them() {
+        // Codex 0.177.4 与 Claude Code 2.1.358 的真实画面。
+        let advanced = at(
+            Tool::Codex,
+            "  >_ OpenAI Codex (v0.177.4)\n     /work\n\n  Advanced Reasoning\n  ⚠ Consumes usage limits faster\n\n› 1. Max    For difficult problems when quality matters more than speed · higher usage\n  2. Ultra  For demanding work using multiple agents · highest usage\n\n  enter default · s session · esc back\n",
+        )
+        .menu
+        .unwrap();
+        assert_eq!(advanced.context, "");
+        assert_eq!(
+            advanced.choices[1].note,
+            "For demanding work using multiple agents · highest usage"
+        );
+        let ladder = super::super::dial::ladder(&advanced).unwrap();
+        assert_eq!(ladder, [(0, "max"), (1, "ultra")]);
+
+        let model = at(
+            Tool::Claude,
+            "❯ /effort low\n  ⎿  Set effort level to low\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Select model\n  Your pick is the default for new sessions. For other models, use --model.\n\n    1. Default (recommended)  Use the default model (currently Opus 5.6)\n  ❯ 2. Sonnet ✔               Sonnet 5.6 · Most efficient for simpler tasks\n    3. Haiku                  Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts\n                              over 100k)\n\n  ○ Low effort ←/→ to adjust\n\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel\n",
+        )
+        .menu
+        .unwrap();
+        assert!(model.title.starts_with("Select model Your pick") && model.context.is_empty());
+        assert_eq!((model.choices.len(), model.selected), (3, 1));
+        assert_eq!(model.choices[0].label, "Default (recommended)");
+        assert!(model.choices[2].note.ends_with("for prompts over 100k)"));
+
+        // 长清单滚动后只剩一截，编号也不全：不当成菜单，免得选错。
+        let scrolled = "  Select Model and Effort\n\n↑\n  8. GPT-6-Luna               Fast\n  9. GPT-5.6-Sol              Legacy\n      GPT-5.6-Terra           Legacy\n›     GPT-5.5                 Legacy\n\n  enter select · esc back\n";
+        assert!(at(Tool::Codex, scrolled).menu.is_none());
     }
 
     #[test]
