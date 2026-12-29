@@ -102,6 +102,13 @@ impl Session {
         }
     }
 
+    pub(crate) fn remote_truncated(&self) -> bool {
+        match self.signals.sender.get() {
+            Some(Backend::RemotePlugin(tx)) => tx.truncated(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn writable(&self) -> bool {
         !self.done()
             && match self.signals.sender.get() {

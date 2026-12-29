@@ -1,3 +1,21 @@
+# Windows · 2026-12-30 · 局域网远程插件协议与 clim-remote（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`（提交 `17f1ad6c` 及本轮审计修复）。新增宿主插件中立协议 `remote.bridge.v1`、`remote.workspace.v1`、`terminal.provider.v2`、`remote.telemetry.v1`、`plugin-sdk/src/bridge.rs`、独立无头 Agent 与客户端示例插件 `examples/plugins/clim-remote`、远端项目树（工具快捷按钮 + 活跃会话挂接 + 二次确认终止）、远程对话模式与实时统计共享内存 `RemoteLogBuffer`（含 `@` 路径、历史、模型清单、临时附件上传与转录图片 `RemoteImageCache` 按需拉取）。
+- **自动化验证（已通过）**：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo check --workspace`：通过（0 warning）
+  - `cargo test --workspace`：1106 通过、0 失败、25 忽略（0 warning）
+  - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -D warnings`：16 通过、0 warning
+  - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -D warnings`：23 通过（含回环 TCP 密文零明文泄漏检查、mTLS + yamux `STREAM_BULK` 上传/拉取/逃逸拒绝/退出清理、`STREAM_LOG_TAIL` 订阅、`512 KiB` 环缓冲增量/截断/2 MiB 突发、管理 IPC 优雅停机）、0 warning
+  - 真实 `clim-remote.exe --agent` 回环 CLI 冒烟：缺 `--bind` 拒绝启动、离线 `pair`/`sessions` 非零退出；在线 `pair`（URI + 64 位指纹 + ASCII QR）、`projects add/list/remove`、`devices list`、`sessions list`、`hooks status`（默认零侵入）全部返回 0。
+  - 审计核对：`src/` 与 `plugin-sdk/src/` 无 `"clim-remote"` 硬编码；修复 `RemoteHookSignal.parent` ↔ `native_parent` 别名对齐、PTY 自动注入 `CLIM_REMOTE_HOOK_CHANNEL` / `CLIM_REMOTE_ADMIN`、2 秒 `P` 进程态周期推送、重连滚屏截断横幅、`hooks status` 位置参数解析。
+  - 工作区卫生：`CHANGELOG.md`、`src/settings/appearance.rs`、`src/settings/general.rs` 未触碰。
+- **未验项（需真实环境 / 人工确认）**：
+  - `AC-07` / `AC-35`：真实双机联调（Windows B ↔ Windows A 桌面托管、Windows B ↔ Linux A 无头）、macOS 编译与实跑。
+  - `AC-13`：真实局域网 Wireshark 抓包复核（本轮仅完成回环 TCP 代理原始字节零明文断言）。
+  - `AC-18` / `AC-20` / `AC-21` / `AC-23` / `AC-24` / `AC-25` / `AC-26` / `AC-27` / `AC-28` / `AC-29` / `AC-32` / `AC-33`：真实 Claude Code / Codex / Antigravity CLI 端到端远程会话、Hook 切换、断网盲打、双端抢占、168px 窄窗与深浅主题实窗目检。
+- **禁用与回退（`AC-36`）**：停止/禁用/卸载远程插件即可撤销桥接端点并释放全部 `RemoteLogBuffer` 与临时内存缓存；远端项目不写入 `workspace.json`（仍为 v11）或 `open-tabs.dpapi`，切回主分支或旧版宿主无需迁移数据。
+
 # Windows · 2026-12-29 · 1.5.13 与 Tap Code 0.12.0
 
 - Windows x64 工作区 1043 通过、25 忽略（find.rs 既有 8 项警告），SDK 13 通过、插件 44 通过及 7 忽略。覆盖空闲一键更新、旧宿主与忙碌回退、版本变化、跨线及降级、非升级授权拒绝、失败回调与重复请求。实窗检查发现停服时检查入口被收入菜单，改为与启动并列并补充布局断言。独立宿主测试完成插件装载、本地 ZIP 预览和 GitHub 检查，模拟手机和隔离 Core dev-0.0.7 联调通过。

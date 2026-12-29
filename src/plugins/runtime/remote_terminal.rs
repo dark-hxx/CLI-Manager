@@ -301,7 +301,6 @@ impl RemoteWriter {
         self.queue().process_state.clone()
     }
 
-    #[allow(dead_code)]
     pub(crate) fn truncated(&self) -> bool {
         self.queue().truncated
     }

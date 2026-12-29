@@ -25,6 +25,10 @@ pub(crate) enum Origin {
         id: u64,
         base64: Arc<str>,
     },
+    Bytes {
+        id: u64,
+        bytes: Arc<[u8]>,
+    },
     File(PathBuf),
     /// 记录里没有，或太大没有留下。
     Gone,
@@ -34,6 +38,9 @@ impl PartialEq for Origin {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Data { id: a, base64: x }, Self::Data { id: b, base64: y }) => {
+                a == b && x.len() == y.len()
+            }
+            (Self::Bytes { id: a, bytes: x }, Self::Bytes { id: b, bytes: y }) => {
                 a == b && x.len() == y.len()
             }
             (Self::File(a), Self::File(b)) => a == b,
@@ -48,7 +55,7 @@ impl Eq for Origin {}
 impl Hash for Origin {
     fn hash<H: Hasher>(&self, state: &mut H) {
         match self {
-            Self::Data { id, .. } => id.hash(state),
+            Self::Data { id, .. } | Self::Bytes { id, .. } => id.hash(state),
             Self::File(path) => path.hash(state),
             Self::Gone => 0.hash(state),
         }
@@ -116,6 +123,7 @@ impl Picture {
     pub(super) fn weight(&self) -> usize {
         match &self.origin {
             Origin::Data { base64, .. } => base64.len(),
+            Origin::Bytes { bytes, .. } => bytes.len(),
             _ => 0,
         }
     }

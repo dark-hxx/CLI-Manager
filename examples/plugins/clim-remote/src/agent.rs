@@ -47,7 +47,9 @@ pub struct AgentState {
     pub pairing: Mutex<devices::PairingManager>,
     pub ptys: Mutex<pty::PtyManager>,
     pub attachments: helpers::AttachmentStore,
+    pub admin_endpoint: String,
     pub hooks_tx: broadcast::Sender<WireEvent>,
+    pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl AgentState {
@@ -62,6 +64,8 @@ impl AgentState {
         let projects = projects::ProjectStore::load(data_dir)?;
         let devices = devices::DeviceStore::load(data_dir)?;
         let (hooks_tx, _) = broadcast::channel(128);
+        let (shutdown_tx, _) = tokio::sync::watch::channel(false);
+        let admin_endpoint = admin_ipc::endpoint_for_data_dir(data_dir).unwrap_or_default();
         Ok(Arc::new(Self {
             host_id,
             host_label,
@@ -72,7 +76,9 @@ impl AgentState {
             pairing: Mutex::new(devices::PairingManager::default()),
             ptys: Mutex::new(pty::PtyManager::default()),
             attachments: helpers::AttachmentStore::new(data_dir),
+            admin_endpoint,
             hooks_tx,
+            shutdown_tx,
         }))
     }
 
@@ -181,6 +187,10 @@ impl AgentState {
                     data: serde_json::to_value(signal)?,
                 });
                 Ok(json!({"accepted": true}))
+            }
+            "shutdown" => {
+                self.shutdown_tx.send_replace(true);
+                Ok(json!({"stopping": true}))
             }
             other => bail!("unknown admin method: {other}"),
         })();
@@ -311,8 +321,21 @@ pub async fn serve_on_listener(state: Arc<AgentState>, listener: TcpListener) ->
     let tls_cfg = tls::build_server_config(&state.identity, auth_pks, true)?;
     let acceptor = TlsAcceptor::from(tls_cfg);
 
+    let mut shutdown_rx = state.shutdown_tx.subscribe();
+    if *shutdown_rx.borrow() {
+        return Ok(());
+    }
     loop {
-        let (tcp, _peer) = listener.accept().await?;
+        let accepted = tokio::select! {
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    return Ok(());
+                }
+                continue;
+            }
+            res = listener.accept() => res,
+        };
+        let (tcp, _peer) = accepted?;
         let state = state.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
@@ -534,13 +557,18 @@ async fn handle_terminal_stream(state: Arc<AgentState>, mut stream: yamux::Strea
                 .find(&req.remote_project_id)
                 .map(|p| p.path.clone())
                 .ok_or_else(|| anyhow::anyhow!("project not found"))?;
+            let extra_env = if state.admin_endpoint.is_empty() {
+                Vec::new()
+            } else {
+                vec![(hooks::ENV_ADMIN_IPC.into(), state.admin_endpoint.clone())]
+            };
             let sess = state.ptys.lock().unwrap_or_else(|e| e.into_inner()).spawn(
                 req.remote_project_id.clone(),
                 &root,
                 tool,
                 req.cols,
                 req.rows,
-                Vec::new(),
+                extra_env,
             )?;
             let grant = sess.attach(None);
             (sess, grant)
@@ -579,8 +607,16 @@ async fn handle_terminal_stream(state: Arc<AgentState>, mut stream: yamux::Strea
     }
 
     let cid = grant.client_id;
+    let mut proc_tick = tokio::time::interval(Duration::from_secs(2));
+    proc_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    proc_tick.tick().await;
+    let probe_cli = matches!(sess.tool.as_str(), "claude" | "codex" | "agy");
     loop {
         tokio::select! {
+            _ = proc_tick.tick(), if probe_cli => {
+                let s = sess.clone();
+                let _ = tokio::task::spawn_blocking(move || s.refresh_process_state()).await;
+            }
             ev = grant.rx.recv() => {
                 let Some(ev) = ev else { break };
                 let payload = match ev {
@@ -988,25 +1024,55 @@ pub fn run_cli(args: &[String]) -> Result<()> {
             }
         }
         "hooks" => {
-            let action = rest.first().map(String::as_str).context("missing action")?;
-            let tool = rest.get(1).map(String::as_str).context("missing tool")?;
+            let mut pos = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                if rest[i] == "--data-dir" {
+                    i += 2;
+                    continue;
+                }
+                if !rest[i].starts_with("--") {
+                    pos.push(rest[i].as_str());
+                }
+                i += 1;
+            }
+            let action = pos.first().copied().unwrap_or("status");
             let yes = rest.iter().any(|s| s == "--yes");
             let exe = std::env::current_exe()?;
             match action {
                 "status" => {
-                    let (path, installed) = hooks::hook_status(tool)?;
-                    println!(
-                        "{}: {}",
-                        path.display(),
-                        if installed { "installed" } else { "absent" }
-                    );
+                    let tools: &[&str] = match pos.get(1).copied() {
+                        Some(t) => std::slice::from_ref(match t {
+                            "claude" => &"claude",
+                            "codex" => &"codex",
+                            "agy" => &"agy",
+                            other => bail!("unsupported hook tool: {other}"),
+                        }),
+                        None => &["claude", "codex", "agy"],
+                    };
+                    for tool in tools {
+                        let (path, installed) = hooks::hook_status(tool)?;
+                        println!(
+                            "{tool}: {} ({})",
+                            if installed { "installed" } else { "absent" },
+                            path.display()
+                        );
+                    }
                     Ok(())
                 }
                 "install" => {
+                    let tool = pos
+                        .get(1)
+                        .copied()
+                        .context("missing tool (claude|codex|agy)")?;
                     println!("{}", hooks::plan_install(tool, &exe, yes)?);
                     Ok(())
                 }
                 "remove" => {
+                    let tool = pos
+                        .get(1)
+                        .copied()
+                        .context("missing tool (claude|codex|agy)")?;
                     println!("{}", hooks::plan_remove(tool, yes)?);
                     Ok(())
                 }
@@ -1293,5 +1359,351 @@ mod tests {
         drive.abort();
         srv_task.abort();
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn admin_shutdown_stops_listener_gracefully() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let state = AgentState::load(dir.path(), addr)?;
+        let srv_state = state.clone();
+        let srv_task = tokio::spawn(async move { serve_on_listener(srv_state, listener).await });
+
+        let resp = state.handle_admin(admin_ipc::AdminReq {
+            method: "shutdown".into(),
+            params: json!({}),
+        });
+        assert!(resp.ok);
+        let res = tokio::time::timeout(Duration::from_secs(2), srv_task).await?;
+        res??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e2e_wire_is_tls13_ciphertext_with_no_plaintext_leaks() -> Result<()> {
+        let agent_dir = tempfile::tempdir()?;
+        let client_dir = tempfile::tempdir()?;
+        let proj_dir = tempfile::tempdir()?;
+
+        let backend = TcpListener::bind("127.0.0.1:0").await?;
+        let backend_addr = backend.local_addr()?;
+        let proxy = TcpListener::bind("127.0.0.1:0").await?;
+        let proxy_addr = proxy.local_addr()?;
+
+        let state = AgentState::load(agent_dir.path(), proxy_addr)?;
+        let secret_proj = "SENTINEL_SECRET_KEY_998877";
+        state
+            .projects
+            .lock()
+            .unwrap()
+            .add(proj_dir.path(), Some(secret_proj.into()), false)?;
+
+        let srv_state = state.clone();
+        let srv_task = tokio::spawn(async move { serve_on_listener(srv_state, backend).await });
+
+        let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let cap_c = captured.clone();
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((mut inc, _)) = proxy.accept().await {
+                let Ok(mut out) = TcpStream::connect(backend_addr).await else {
+                    break;
+                };
+                let cap_up = cap_c.clone();
+                let cap_dn = cap_c.clone();
+                let (mut ir, mut iw) = inc.split();
+                let (mut or, mut ow) = out.split();
+                let mut buf1 = [0u8; 8192];
+                let mut buf2 = [0u8; 8192];
+                loop {
+                    tokio::select! {
+                        n = tokio::io::AsyncReadExt::read(&mut ir, &mut buf1) => {
+                            let Ok(n) = n else { break };
+                            if n == 0 { break; }
+                            cap_up.lock().unwrap().extend_from_slice(&buf1[..n]);
+                            if tokio::io::AsyncWriteExt::write_all(&mut ow, &buf1[..n]).await.is_err() { break; }
+                        }
+                        n = tokio::io::AsyncReadExt::read(&mut or, &mut buf2) => {
+                            let Ok(n) = n else { break };
+                            if n == 0 { break; }
+                            cap_dn.lock().unwrap().extend_from_slice(&buf2[..n]);
+                            if tokio::io::AsyncWriteExt::write_all(&mut iw, &buf2[..n]).await.is_err() { break; }
+                        }
+                    }
+                }
+            }
+        });
+
+        let pair_info = state
+            .handle_admin(admin_ipc::AdminReq {
+                method: "pair".into(),
+                params: json!({ "ttl": 120 }),
+            })
+            .result
+            .unwrap();
+        let code = pair_info["code"].as_str().unwrap().to_owned();
+        let uri = pair_info["uri"].as_str().unwrap().to_owned();
+
+        let engine = crate::client::ClientEngine::load(client_dir.path())?;
+        let saved = tokio::task::spawn_blocking({
+            let engine = engine.clone();
+            move || engine.pair_and_save(&uri, None)
+        })
+        .await??;
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if engine
+                .saved_hosts()
+                .iter()
+                .any(|h| h.state == clim_plugin_sdk::bridge::workspace::RemoteHostState::Online)
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "client did not come online"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let res = tokio::task::spawn_blocking({
+            let engine = engine.clone();
+            let hid = saved.host_id.clone();
+            move || engine.rpc(&hid, "workspace.list_projects", json!({}))
+        })
+        .await??;
+        assert_eq!(res["projects"][0]["name"], secret_proj);
+
+        let raw = captured.lock().unwrap().clone();
+        assert!(!raw.is_empty(), "expected captured TLS wire bytes");
+        for needle in [
+            secret_proj.as_bytes(),
+            code.as_bytes(),
+            b"workspace.list_projects",
+            b"remoteProjectId",
+        ] {
+            assert!(
+                !raw.windows(needle.len()).any(|w| w == needle),
+                "plaintext leaked on TCP wire: {:?}",
+                String::from_utf8_lossy(needle)
+            );
+        }
+
+        engine.disconnect_host(&saved.host_id);
+        let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
+        proxy_task.abort();
+        srv_task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e2e_stream_log_tail_and_bulk_attachment_image_flows() -> Result<()> {
+        let agent_dir = tempfile::tempdir()?;
+        let proj_dir = tempfile::tempdir()?;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let state = AgentState::load(agent_dir.path(), addr)?;
+        let proj =
+            state
+                .projects
+                .lock()
+                .unwrap()
+                .add(proj_dir.path(), Some("media".into()), false)?;
+
+        let client_id = IdentityKey::load_or_create(&agent_dir.path().join("client.key"))?;
+        state
+            .devices
+            .lock()
+            .unwrap()
+            .register(client_id.public_key, "tester")?;
+
+        let srv_state = state.clone();
+        let srv_task = tokio::spawn(async move { serve_on_listener(srv_state, listener).await });
+
+        let (tls_cfg, _) =
+            tls::build_client_config(&client_id, Some(state.identity.public_key), None)?;
+        let connector = tokio_rustls::TlsConnector::from(tls_cfg);
+        let tcp = TcpStream::connect(addr).await?;
+        let tls = connector.connect(tls::server_name(), tcp).await?;
+        let mut conn =
+            yamux::Connection::new(tls.compat(), yamux::Config::default(), yamux::Mode::Client);
+        let (tx, mut rx) =
+            tokio::sync::mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<yamux::Stream>>();
+        let driver = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    req = rx.recv() => {
+                        let Some(reply) = req else { break };
+                        if let Ok(s) = std::future::poll_fn(|cx| conn.poll_new_outbound(cx)).await {
+                            let _ = reply.send(s);
+                        }
+                    }
+                    ev = std::future::poll_fn(|cx| conn.poll_next_inbound(cx)) => {
+                        if !matches!(ev, Some(Ok(_))) { break; }
+                    }
+                }
+            }
+        });
+        let open = |tx: &tokio::sync::mpsc::UnboundedSender<
+            tokio::sync::oneshot::Sender<yamux::Stream>,
+        >| {
+            let tx = tx.clone();
+            async move {
+                let (otx, orx) = tokio::sync::oneshot::channel();
+                tx.send(otx).unwrap();
+                orx.await.unwrap()
+            }
+        };
+
+        // 1. Spawn a real shell session so we have a valid session_id for bulk + log tail.
+        let mut term = open(&tx).await;
+        term.write_all(&[wire::STREAM_TERMINAL]).await?;
+        let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        wire::write_wire_json(
+            &mut term,
+            &TerminalOpenReq {
+                host_id: state.host_id.clone(),
+                remote_project_id: proj.id.clone(),
+                mode: TerminalOpenMode::Spawn {
+                    tool: shell.into(),
+                    resume_native_id: None,
+                },
+                cols: 80,
+                rows: 24,
+            },
+        )
+        .await?;
+        let open_resp: TerminalOpenResp = wire::read_wire_json(&mut term).await?;
+        let sid = open_resp.session_id;
+
+        // 2. Upload valid PNG via STREAM_BULK (0x04) and fetch it back identically.
+        let sample_png = b"\x89PNG\r\n\x1a\nclim-remote-test-payload".to_vec();
+        let mut up = open(&tx).await;
+        up.write_all(&[wire::STREAM_BULK]).await?;
+        wire::write_wire_json(
+            &mut up,
+            &json!({ "op": "upload_attachment", "sessionId": sid, "name": "shot.png" }),
+        )
+        .await?;
+        let mut frame = vec![wire::BULK_FLAG_END];
+        frame.extend_from_slice(&sample_png);
+        wire::write_wire_frame(&mut up, &frame).await?;
+        let up_resp: Value = wire::read_wire_json(&mut up).await?;
+        assert_eq!(up_resp["ok"], true);
+        let remote_path = up_resp["remotePath"].as_str().unwrap().to_owned();
+        assert!(Path::new(&remote_path).is_file());
+
+        // 3. Fetch back using the filename inside session tmp dir.
+        let fname = Path::new(&remote_path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut fetch = open(&tx).await;
+        fetch.write_all(&[wire::STREAM_BULK]).await?;
+        wire::write_wire_json(
+            &mut fetch,
+            &json!({
+                "op": "fetch_transcript_image",
+                "remoteProjectId": proj.id,
+                "sessionId": sid,
+                "refKey": fname,
+            }),
+        )
+        .await?;
+        let fetch_hdr: Value = wire::read_wire_json(&mut fetch).await?;
+        assert_eq!(fetch_hdr["ok"], true);
+        let fetched = wire::read_wire_frame(&mut fetch).await?;
+        assert_eq!(fetched[0], wire::BULK_FLAG_END);
+        assert_eq!(&fetched[1..], sample_png.as_slice());
+
+        // 4. Reject path traversal on fetch_transcript_image.
+        let mut bad_fetch = open(&tx).await;
+        bad_fetch.write_all(&[wire::STREAM_BULK]).await?;
+        wire::write_wire_json(
+            &mut bad_fetch,
+            &json!({
+                "op": "fetch_transcript_image",
+                "remoteProjectId": proj.id,
+                "sessionId": sid,
+                "refKey": "../outside.png",
+            }),
+        )
+        .await?;
+        let bad_hdr: Value = wire::read_wire_json(&mut bad_fetch).await?;
+        assert_eq!(bad_hdr["ok"], false);
+        assert_eq!(bad_hdr["error"]["code"], ErrorCode::PathForbidden as i32);
+
+        // 5. Subscribe STREAM_LOG_TAIL (0x03) and verify acceptance.
+        let mut log_s = open(&tx).await;
+        log_s.write_all(&[wire::STREAM_LOG_TAIL]).await?;
+        wire::write_wire_json(
+            &mut log_s,
+            &LogSubscribeReq {
+                host_id: state.host_id.clone(),
+                session_id: sid.clone(),
+                tool: "claude".into(),
+                native_hint: None,
+            },
+        )
+        .await?;
+        let sub_resp: LogSubscribeResp = wire::read_wire_json(&mut log_s).await?;
+        assert!(sub_resp.accepted);
+
+        // 6. Terminate session and verify temporary attachment directory is cleaned up.
+        let mut ctrl = open(&tx).await;
+        ctrl.write_all(&[wire::STREAM_CONTROL]).await?;
+        wire::write_wire_json(
+            &mut ctrl,
+            &ClientHello {
+                protocol_version: wire::PROTOCOL_VERSION,
+                device_name: "tester".into(),
+            },
+        )
+        .await?;
+        let _: ControlMsg = wire::read_wire_json(&mut ctrl).await?;
+        wire::write_wire_json(
+            &mut ctrl,
+            &WireRpcReq {
+                id: 1,
+                method: "workspace.terminate_session".into(),
+                params: json!({ "sessionId": sid }),
+            },
+        )
+        .await?;
+        let term_resp: ControlMsg = wire::read_wire_json(&mut ctrl).await?;
+        assert!(matches!(term_resp, ControlMsg::Resp(r) if r.error.is_none()));
+        assert!(
+            !Path::new(&remote_path).exists(),
+            "session tmp attachment must be deleted"
+        );
+
+        driver.abort();
+        srv_task.abort();
+        Ok(())
+    }
+
+    #[test]
+    fn e2e_terminal_reconnect_delta_truncation_and_2mb_burst() {
+        let mut ring = pty::RingBuffer::new(pty::RING_CAPACITY);
+        // Case 1: 100 KiB delta reconnect -> lossless, truncated = false.
+        let a = vec![b'A'; 100 * 1024];
+        let acked = ring.push(&a);
+        let b = vec![b'B'; 100 * 1024];
+        ring.push(&b);
+        let (replay, truncated) = ring.slice_from(acked);
+        assert!(!truncated);
+        assert_eq!(replay.len(), b.len());
+        assert!(replay.iter().all(|&c| c == b'B'));
+
+        // Case 2: > 2 MiB burst overflow -> truncated = true, latest 512 KiB retained.
+        let burst = vec![b'Z'; 2 * 1024 * 1024 + 1234];
+        ring.push(&burst);
+        let (replay2, truncated2) = ring.slice_from(acked);
+        assert!(truncated2);
+        assert_eq!(replay2.len(), pty::RING_CAPACITY);
+        assert!(replay2.iter().all(|&c| c == b'Z'));
     }
 }

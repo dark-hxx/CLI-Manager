@@ -113,9 +113,10 @@ cargo clippy --locked --manifest-path plugin-sdk/Cargo.toml --all-targets -- -D 
 - [x] **M4.1 对话日志源抽象** — 目标：`src/conversation/feed.rs`
   - 抽象 `enum LogSource { Local(Source), Remote { tool, buffer } }`，消费 `LogDelta::{Unchanged, Reset, Append}` 并使用 `RESET` 原子绑定的 `native_parent`。
   - 单测：同一份合成 Claude / Codex / Antigravity JSONL 分别经本机 `File` 与 `RemoteLogBuffer`（含多批分片与 `RESET`）解析，断言产出快照完全一致（对应 `AC-30`）。
-- [x] **M4.2 对话交互路由接入** — 目标：`src/conversation.rs`、`composer.rs`、`mention.rs`、`recall.rs`（`gallery.rs` `Origin::File` 远端拉图解码未切换，仅后端/客户端与 `RemoteImageCache` 已就绪）
+- [x] **M4.2 对话交互路由接入** — 目标：`src/conversation.rs`、`composer.rs`、`mention.rs`、`recall.rs`、`gallery.rs`、`dial.rs`
   - 远程模式跳过 `locate.rs` 本地目录扫描；发送/排队/插队前核对 `conn_state`、`role` 与 `RemoteTabMeta.process_state`，不满足时拦截并保留草稿。
-  - 路由 `@` → `telemetry.mention_paths`、附件 → `telemetry.upload_attachment`（回填远端临时路径，不写本地）、历史 → `telemetry.read_cli_history`。模型目录（`read_model_catalog`）已在 Agent/Client 实现，宿主侧按需接线。
+  - 路由 `@` → `telemetry.mention_paths`、附件 → `telemetry.upload_attachment`（回填远端临时路径，不写本地）、历史 → `telemetry.read_cli_history`、模型目录 → `telemetry.read_model_catalog`（复用 `codex::parse_models_json`）、转录图片 → `telemetry.fetch_transcript_image`（纯内存 `Origin::Bytes` + `RemoteImageCache`：`≤ 20 MiB`/张、`≤ 64 MiB` FIFO 淘汰、失败记忆降级占位）。
+  - `clim-remote` 面板 `component.stop` 已接入管理 IPC `shutdown` 优雅停机。
 - [x] **M4.3 实时统计与 Hook 接入** — 目标：`src/subagents.rs`、`estimate.rs`、`src/session_history/usage/cache.rs`、`src/session_history/context_composition.rs`
   - `Pane` 引入 `remote_log` 与 `remote_comp_cursor`；修复 `estimate_pane()` 与 `live_parent()`；远程 `refresh_spending()` 显式跳过。
   - 新增 `linked_remote_sample`（纯内存 `io::Cursor`，复用已泛化的 `parse_antigravity(impl Read)`）与 `CompositionLog::read_remote`（显式跳过 `ensure_local_hints`）并补齐单测。
@@ -123,7 +124,7 @@ cargo clippy --locked --manifest-path plugin-sdk/Cargo.toml --all-targets -- -D 
 - [x] **M4.4 统计卡片远程 UI** — 目标：`src/settings/sidebar/live.rs`、`src/terminal_tabs/panes.rs`
   - 从 `Tab.remote` 取 `host_label`、`project_name`、`display_path`、`git_branch`、`conn_state`、`role`，从 `agents.live_parent(tab.id)` 取 `sessionId`；`reader` 态显示双语「接管控制权 / Take Control」按钮。
   - `panes.rs` 增加远端重连/断开/只读横幅提示条（含「接管控制权」）。
-- [x] **M4.5 最终验收门禁与文档更新**（全量自动化门禁已全绿；双机/Linux 无头/macOS/抓包/真实 CLI 与 `docs/*` 更新待用户确认）
+- [x] **M4.5 最终验收门禁与文档更新**（自动化门禁、回环 CLI 冒烟与 `docs/` + `terminal-contracts.md` + `verification.md` 均已更新；双机/Linux 无头/macOS/Wireshark 抓包/真实 CLI 实窗均已如实标「未验」）
   - 执行全量验证命令（如下）；
   - 逐条核销 [prd.md](prd.md) 的 `AC-01` ~ `AC-36`；
   - 仅在用户确认后同步更新 `docs/本地插件.md`、`docs/对话模式.md`、`docs/功能清单.md`、`.trellis/spec/backend/terminal-contracts.md` 与 `verification.md`，如实记录已测与未测项（含回退方法）。

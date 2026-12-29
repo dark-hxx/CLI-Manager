@@ -218,14 +218,25 @@ impl Plugin for RemotePanel {
             "component.start" => {
                 return Ok(Reply::Component(json!({ "bind": self.bind_addr })));
             }
-            "component.stop" => {
-                self.notice = self
-                    .t(
-                        "请在终端使用 sessions kill 或停止后台 Agent 进程。",
-                        "Stop the background Agent process explicitly.",
-                    )
-                    .into();
-            }
+            "component.stop" => match admin_ipc::endpoint_for_data_dir(&default_data_dir())
+                .and_then(|ep| admin_ipc::send_request(&ep, "shutdown", json!({})))
+            {
+                Ok(resp) if resp.ok => {
+                    self.pair_qr = None;
+                    self.pair_expires_ms = None;
+                    self.notice = self
+                        .t("本机 Agent 正在停止…", "Stopping local Agent…")
+                        .into();
+                }
+                _ => {
+                    self.notice = self
+                        .t(
+                            "本机 Agent 未运行或停止失败。",
+                            "Local Agent is not running.",
+                        )
+                        .into();
+                }
+            },
             "host.pair_code" => match admin_ipc::endpoint_for_data_dir(&default_data_dir())
                 .and_then(|ep| admin_ipc::send_request(&ep, "pair", json!({ "ttl": 120 })))
             {

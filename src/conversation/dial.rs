@@ -270,7 +270,13 @@ impl Workspace {
     /// 点开模型或强度。Antigravity 的模型与强度在它自己的面板里一起选。
     fn chat_dial(&mut self, id: u64, panel: Panel, cx: &mut Context<Self>) {
         let Some(cli) = self.chat_cli(id) else { return };
-        let root = self.agent_root(id, cli.tool());
+        let remote = self.tab(id).and_then(|t| t.remote.clone());
+        let host_arc = remote.as_ref().and_then(|_| self.plugins.shared_host());
+        let root = if remote.is_some() {
+            None
+        } else {
+            self.agent_root(id, cli.tool())
+        };
         let aliases = cli.aliases(self.lang() == Language::Chinese);
         if cli.panel() {
             self.chat_model(id, cx);
@@ -298,6 +304,28 @@ impl Workspace {
         }
         cx.notify();
         let load = cx.background_spawn(async move {
+            if let (Some(meta), Some(host_arc)) = (remote, host_arc) {
+                let raw = host_arc
+                    .lock()
+                    .ok()
+                    .and_then(|h| h.plugin_bridge(&meta.plugin_id).cloned())
+                    .and_then(|bridge| {
+                        bridge
+                            .call(
+                                "telemetry.read_model_catalog",
+                                serde_json::json!({
+                                    "hostId": meta.host_id,
+                                    "tool": meta.tool_name,
+                                }),
+                                Duration::from_secs(10),
+                            )
+                            .ok()
+                    })
+                    .and_then(|v| v["rawJson"].as_str().map(str::to_owned));
+                return raw
+                    .map(|r| crate::cli::parse_models_json(&r))
+                    .unwrap_or_default();
+            }
             root.and_then(|root| Some(cli.models(root.parent()?)))
                 .unwrap_or_default()
         });

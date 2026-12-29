@@ -195,6 +195,7 @@ impl Process {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn start(
         executable: &Path,
         storage: &Path,

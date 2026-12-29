@@ -322,7 +322,23 @@ impl Workspace {
                     p.blue,
                     true,
                 ),
-                (RemoteConnState::Connected, RemoteControlRole::Writer) => return None,
+                (RemoteConnState::Connected, RemoteControlRole::Writer) => {
+                    if !sess.remote_truncated() {
+                        return None;
+                    }
+                    (
+                        format!(
+                            "{} · {}",
+                            meta.host_label,
+                            self.t(
+                                "重连期间部分滚屏输出已截断（超过 512 KiB 缓冲）",
+                                "Some scrollback output was truncated during reconnect (> 512 KiB buffer)"
+                            )
+                        ),
+                        0xe7c54e,
+                        false,
+                    )
+                }
             };
             let mut bar = row()
                 .flex_none()

@@ -1164,55 +1164,6 @@ impl Workspace {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn remote_fetch_transcript_image_bytes(
-        &self,
-        plugin_id: &str,
-        host_id: &str,
-        remote_project_id: &str,
-        session_id: &str,
-        ref_key: &str,
-    ) -> anyhow::Result<Vec<u8>> {
-        let host_arc = self
-            .plugins
-            .host
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("Plugin host unavailable"))?;
-        let bridge = host_arc
-            .lock()
-            .ok()
-            .and_then(|h| h.plugin_bridge(plugin_id).cloned())
-            .ok_or_else(|| anyhow::anyhow!("Plugin bridge unavailable"))?;
-        let (stream, _) = bridge.open_stream(
-            "telemetry.fetch_transcript_image",
-            serde_json::json!({
-                "hostId": host_id,
-                "remoteProjectId": remote_project_id,
-                "sessionId": session_id,
-                "refKey": ref_key,
-            }),
-            super::remote_bridge::BULK_WINDOW,
-            Duration::from_secs(15),
-        )?;
-        let mut out = Vec::new();
-        while let Ok(item) = stream.recv() {
-            match item {
-                super::remote_bridge::StreamItem::Data { payload, flags } => {
-                    anyhow::ensure!(
-                        out.len() + payload.len() <= crate::remote::REMOTE_IMAGE_MAX_BYTES,
-                        "image exceeds 20 MiB limit"
-                    );
-                    out.extend_from_slice(&payload);
-                    if flags & super::remote_bridge::FLAG_END_STREAM != 0 {
-                        break;
-                    }
-                }
-                super::remote_bridge::StreamItem::Closed(_) => break,
-            }
-        }
-        Ok(out)
-    }
-
     fn call_remote_rpc(
         &mut self,
         plugin_id: String,

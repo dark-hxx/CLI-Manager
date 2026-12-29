@@ -588,10 +588,6 @@ pub(crate) struct StreamHandle {
 }
 
 impl StreamHandle {
-    pub(crate) fn id(&self) -> u32 {
-        self.id
-    }
-
     pub(crate) fn send_data(&self, payload: Vec<u8>, flags: u8) -> io::Result<()> {
         if payload.len() > MAX_BRIDGE_FRAME {
             return Err(io::Error::new(

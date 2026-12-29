@@ -76,6 +76,18 @@ impl Workspace {
                     for proj in self.remote.projects_for(&plugin_id, &host.host_id) {
                         list = list
                             .child(self.remote_project_row(&plugin_id, &host, proj, narrow, p, cx));
+                        if !proj.available_tools.is_empty() {
+                            list =
+                                list.child(self.remote_project_tools_row(
+                                    &plugin_id, &host, proj, narrow, p, cx,
+                                ));
+                        }
+                        for sess in &proj.active_sessions {
+                            list =
+                                list.child(self.remote_session_row(
+                                    &plugin_id, &host, proj, sess, narrow, p, cx,
+                                ));
+                        }
                     }
                 }
             }
@@ -267,6 +279,147 @@ impl Workspace {
                     TerminalOpenMode::Spawn {
                         tool: default_tool.clone(),
                         resume_native_id: None,
+                    },
+                    cx,
+                );
+            }))
+    }
+
+    fn remote_project_tools_row(
+        &self,
+        plugin_id: &str,
+        host: &RemoteHost,
+        proj: &RemoteProject,
+        narrow: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        row()
+            .flex_none()
+            .flex_wrap()
+            .pl(px(if narrow { 18. } else { 32. }))
+            .pr(px(6.))
+            .pb(px(3.))
+            .gap(px(4.))
+            .children(proj.available_tools.iter().map(|tool| {
+                let pid = plugin_id.to_owned();
+                let hid = host.host_id.clone();
+                let rpid = proj.remote_project_id.clone();
+                let tid = tool.id.clone();
+                let chip_id = format!(
+                    "{}:{}:{}:{}",
+                    plugin_id, host.host_id, proj.remote_project_id, tool.id
+                );
+                let fg = if tool.is_cli { p.accent } else { p.sub };
+                div()
+                    .id(gpui::SharedString::from(format!("remote-tool:{chip_id}")))
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(rgb(p.raised))
+                    .text_size(gpui::rems(10. / 16.))
+                    .text_color(rgb(fg))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(p.active)))
+                    .tooltip(p.tip(tool.label.clone()))
+                    .child(tool.label.clone())
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.open_remote_terminal(
+                            pid.clone(),
+                            hid.clone(),
+                            rpid.clone(),
+                            TerminalOpenMode::Spawn {
+                                tool: tid.clone(),
+                                resume_native_id: None,
+                            },
+                            cx,
+                        );
+                    }))
+            }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn remote_session_row(
+        &self,
+        plugin_id: &str,
+        host: &RemoteHost,
+        proj: &RemoteProject,
+        sess: &crate::remote::RemoteSessionSummary,
+        narrow: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let pid_att = plugin_id.to_owned();
+        let hid_att = host.host_id.clone();
+        let rpid_att = proj.remote_project_id.clone();
+        let sid_att = sess.session_id.clone();
+        let pid_kill = plugin_id.to_owned();
+        let hid_kill = host.host_id.clone();
+        let sid_kill = sess.session_id.clone();
+        let kill_label = format!("{} · {} ({})", host.label, proj.name, sess.tool);
+        let skey = format!("{}:{}:{}", plugin_id, host.host_id, sess.session_id);
+        let role_color = match sess.role.as_str() {
+            "writer" => p.green,
+            "reader" => p.blue,
+            _ => p.muted,
+        };
+        row()
+            .id(gpui::SharedString::from(format!("remote-sess:{skey}")))
+            .h(px(22.))
+            .flex_none()
+            .pl(px(if narrow { 18. } else { 32. }))
+            .pr(px(if narrow { 6. } else { 10. }))
+            .gap(px(5.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(p.hover)))
+            .tooltip(p.tip(format!("{} · {}", sess.session_id, sess.role)))
+            .child(
+                div()
+                    .size(px(5.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(rgb(role_color)),
+            )
+            .child(
+                text(sess.tool.clone(), 11., p.sub)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .when(!narrow, |el| {
+                el.child(text(sess.role.clone(), 10., role_color).flex_none())
+            })
+            .child(
+                div()
+                    .id(gpui::SharedString::from(format!("remote-sess-kill:{skey}")))
+                    .px(px(3.))
+                    .rounded(px(4.))
+                    .text_size(gpui::rems(10. / 16.))
+                    .text_color(rgb(p.red))
+                    .hover(move |s| s.bg(rgb(p.active)))
+                    .tooltip(p.tip(self.t("结束远端会话", "Terminate remote session")))
+                    .child("×")
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        cx.stop_propagation();
+                        ui.ask(
+                            Confirm::TerminateRemoteSession {
+                                plugin_id: pid_kill.clone(),
+                                host_id: hid_kill.clone(),
+                                session_id: sid_kill.clone(),
+                                label: kill_label.clone(),
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .on_click(cx.listener(move |ui, _, _, cx| {
+                ui.open_remote_terminal(
+                    pid_att.clone(),
+                    hid_att.clone(),
+                    rpid_att.clone(),
+                    TerminalOpenMode::Attach {
+                        session_id: sid_att.clone(),
+                        last_acked_seq: 0,
                     },
                     cx,
                 );

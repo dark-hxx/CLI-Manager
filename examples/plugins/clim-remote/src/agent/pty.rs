@@ -152,8 +152,10 @@ impl PtySession {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
+        let mut env = extra_env;
+        env.push(("CLIM_REMOTE_HOOK_CHANNEL".into(), hook_token.clone()));
         let (backend, mut reader, wait_rx, root_pid) =
-            platform::spawn_pty(cwd, &tool, cols, rows, extra_env)?;
+            platform::spawn_pty(cwd, &tool, cols, rows, env)?;
 
         let created_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)

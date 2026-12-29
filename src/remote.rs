@@ -28,7 +28,7 @@ pub(crate) struct RemoteHookSignal {
     pub session_id: String,
     pub tool: String,
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, alias = "parent")]
     pub native_parent: String,
     #[serde(default)]
     pub switched: bool,
@@ -82,6 +82,8 @@ pub(crate) fn parse_log_frame(raw: &[u8]) -> Option<ParsedLogFrame<'_>> {
 pub(crate) struct RemoteImageCache {
     total_bytes: usize,
     entries: std::collections::VecDeque<(String, std::sync::Arc<[u8]>)>,
+    pending: HashSet<String>,
+    failed: HashSet<String>,
 }
 
 impl RemoteImageCache {
@@ -91,6 +93,38 @@ impl RemoteImageCache {
             .rev()
             .find(|(k, _)| k == key)
             .map(|(_, bytes)| bytes.clone())
+    }
+
+    pub(crate) fn is_pending_or_failed(&self, key: &str) -> bool {
+        self.pending.contains(key) || self.failed.contains(key)
+    }
+
+    pub(crate) fn mark_pending(&mut self, key: String) -> bool {
+        if self.failed.contains(&key) || self.get(&key).is_some() {
+            return false;
+        }
+        self.pending.insert(key)
+    }
+
+    pub(crate) fn finish_err(&mut self, key: &str) {
+        self.pending.remove(key);
+        if self.failed.len() < 1024 {
+            self.failed.insert(key.to_owned());
+        }
+    }
+
+    pub(crate) fn finish_ok(
+        &mut self,
+        key: String,
+        bytes: Vec<u8>,
+    ) -> Option<std::sync::Arc<[u8]>> {
+        self.pending.remove(&key);
+        if bytes.is_empty() || bytes.len() > REMOTE_IMAGE_MAX_BYTES {
+            self.finish_err(&key);
+            return None;
+        }
+        self.failed.remove(&key);
+        self.insert(key, bytes)
     }
 
     pub(crate) fn insert(&mut self, key: String, bytes: Vec<u8>) -> Option<std::sync::Arc<[u8]>> {
@@ -673,5 +707,60 @@ mod tests {
 
         reg.clear_plugin("p");
         assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn remote_image_cache_enforces_single_and_total_fifo_limits() {
+        let mut cache = RemoteImageCache::default();
+        // Reject > 20 MiB single image and remember failure.
+        assert!(cache.mark_pending("big.png".into()));
+        assert!(
+            cache
+                .finish_ok("big.png".into(), vec![1u8; REMOTE_IMAGE_MAX_BYTES + 1])
+                .is_none()
+        );
+        assert!(cache.is_pending_or_failed("big.png"));
+        assert!(!cache.mark_pending("big.png".into()));
+
+        // Insert 4 x 18 MiB = 72 MiB; oldest entry evicted to stay <= 64 MiB.
+        for i in 0..4 {
+            let key = format!("img-{i}.png");
+            assert!(cache.mark_pending(key.clone()));
+            assert!(
+                cache
+                    .finish_ok(key, vec![i as u8; 18 * 1024 * 1024])
+                    .is_some()
+            );
+        }
+        assert!(cache.total_bytes <= REMOTE_IMAGE_CACHE_MAX_BYTES);
+        assert!(cache.get("img-0.png").is_none());
+        assert!(cache.get("img-1.png").is_some());
+        assert!(cache.get("img-3.png").is_some());
+    }
+
+    #[test]
+    fn remote_hook_signal_accepts_sdk_parent_alias() {
+        let sig: RemoteHookSignal = serde_json::from_value(serde_json::json!({
+            "hostId": "h-1",
+            "sessionId": "s-1",
+            "tool": "claude",
+            "kind": "SessionStart",
+            "parent": "uuid-abc",
+            "switched": true,
+            "sentMs": 123
+        }))
+        .unwrap();
+        assert_eq!(sig.native_parent, "uuid-abc");
+        assert!(sig.switched);
+
+        let sig2: RemoteHookSignal = serde_json::from_value(serde_json::json!({
+            "hostId": "h-1",
+            "sessionId": "s-1",
+            "tool": "claude",
+            "kind": "Stop",
+            "nativeParent": "uuid-def"
+        }))
+        .unwrap();
+        assert_eq!(sig2.native_parent, "uuid-def");
     }
 }
