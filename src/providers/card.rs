@@ -131,6 +131,9 @@ impl Workspace {
                                     .font_weight(FontWeight::MEDIUM)
                                     .tooltip(p.tip(format!("{}\n{bindings} · {links}", item.name))),
                             )
+                            .when(self.catalog.access.current(item.tool, id), |el| {
+                                el.child(self.current_badge(p))
+                            })
                             .when(self.prefs.default_provider(item.tool) == Some(id), |el| {
                                 el.child(
                                     p.badge(self.t("工作区默认", "Default"))

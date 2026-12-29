@@ -1,3 +1,9 @@
+# Windows · 2026-12-29 · 1.5.12 供应商目录与 CLI Home
+
+- `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo build --locked --bin cli-manager`、`cargo test --workspace --locked`（867 通过，23 忽略）、`cargo clippy --workspace --all-targets --locked` 完成，8 条既有警告位于未改动文件。导入与全局配置定向测试 17 项通过，覆盖来源变更、歧义密钥、认证冲突、链接、并发、中断、第二个文件写入失败和损坏备份。
+- Windows 隔离桌面，合成 SQLite、工作区与两套临时 Home。中文深色实窗从系统选取文件到勾选供应商、通用配置和密钥、HTTP 确认，核对工作区无测试密钥明文。Codex 预览后外部编辑阻止应用；重新预览确认写入、刷新当前标识、核对停用与删除保护，从卡片再次检查无差异。重启还原后保留应用前的外部注释并移除新建的 auth.json。Claude Code 从详情应用，复核无关环境字段保留。英文浅色窄窗复查目录标识、CLI Home、还原差异和 Esc 取消。
+- 导入只新增所选内容，不迁移历史数据。全局应用在同一 Home 按工具保留上一次加密备份；用「还原上次备份」回退，不覆盖外部编辑。逐文件替换不保证其他进程同时看到两份新文件。未测试 macOS、真实账号或在线请求，未操作用户安装版或真实配置。
+
 # Windows · 2026-12-29 · 1.5.12 供应商通用配置
 
 - `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo build --locked --bin cli-manager`、`cargo test --workspace --locked`（850 通过、23 忽略）及全目标 Clippy 检查通过，8 项既有警告均在未改动文件。新增测试覆盖草稿与输入焦点、折行和块折叠、上下移动、空内容、非对象 JSON、错误 TOML、敏感值拦截、写入回执失败回滚与重试。

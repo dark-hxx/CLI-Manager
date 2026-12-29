@@ -177,6 +177,7 @@ impl Workspace {
 
     pub(crate) fn refresh_settings_section(&mut self, cx: &mut Context<Self>) {
         match self.section {
+            Section::Providers => self.scan_global(cx),
             Section::Sessions => {
                 self.prefs.session_sources.adopt_defaults();
                 self.reset_naming_panel();

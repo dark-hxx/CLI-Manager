@@ -335,8 +335,8 @@ impl Workspace {
     pub(super) fn provider_home(&self, p: Theme, cx: &Context<Self>) -> Div {
         let tool = self.provider_tool;
         let description=self.t(
-            "选择可信的父目录。只影响 CLI-Manager 新启动的此类 CLI，不写全局配置，历史来源单独采用。",
-            "Choose a trusted parent folder. Only new launches use it. No global writes. History is opt-in.",
+            "选择可信的父目录。保存 Home 只影响新启动的 CLI；历史来源和全局配置单独操作。",
+            "Choose a trusted parent. Saving Home affects new launches only. History and global writes are separate.",
         );
         let mut panel = super::details::card(p)
             .child(
@@ -353,11 +353,24 @@ impl Workspace {
                     )
                     .child(gpui::div().flex_1())
                     .child(
+                        p.button("jump-global", "")
+                            .child(icon("Globe", 14., p.sub))
+                            .child(self.t("全局供应商", "Global provider"))
+                            .child(icon("ChevronDown", 13., p.muted))
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.catalog.home_scroll.scroll_to_bottom();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         p.icon_button("reload-home", REFRESH)
                             .tooltip(
                                 p.tip(self.t("还原为已保存的 Home 并刷新", "Reload saved Home")),
                             )
-                            .on_click(cx.listener(|ui, _, _, cx| ui.inspect_provider_home(cx))),
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                ui.inspect_provider_home(cx);
+                                ui.scan_global(cx);
+                            })),
                     ),
             )
             .child(text(description, 12., p.sub).line_height(px(19.)))
@@ -506,10 +519,26 @@ impl Workspace {
         col().min_h_0().flex_1().child(
             col()
                 .id("provider-home-panel")
+                .track_scroll(&self.catalog.home_scroll)
                 .min_h_0()
                 .flex_1()
                 .overflow_y_scroll()
-                .child(panel.flex_none()),
+                .gap(px(12.))
+                .child(panel.flex_none())
+                .child(self.global_panel(
+                    self.catalog.home.as_ref().is_some_and(|view| {
+                        !self.catalog.editing_home
+                            && view.parent.as_deref() == self.prefs.session_sources.home(tool)
+                            && self.catalog.home_path.query
+                                == view
+                                    .parent
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_default()
+                    }),
+                    p,
+                    cx,
+                )),
         )
     }
 }

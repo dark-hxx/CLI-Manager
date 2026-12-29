@@ -178,6 +178,7 @@ impl Writer {
                             && let Some((_, msg)) = writer.provider_notice.take()
                         {
                             ui.finish_document_save(result.is_none());
+                            ui.scan_global(cx);
                             if result.is_none() {
                                 ui.show(msg, cx);
                             } else {

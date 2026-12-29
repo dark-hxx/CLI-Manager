@@ -145,6 +145,7 @@ impl Workspace {
     }
     pub(crate) fn finish_document_save(&mut self, ok: bool) {
         self.finish_common_save(ok);
+        self.finish_import(ok);
         let Some(d) = &mut self.catalog.document else {
             return;
         };

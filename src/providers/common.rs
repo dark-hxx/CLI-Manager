@@ -15,7 +15,7 @@ pub(super) struct Draft {
     invalid_input: bool,
     validated: bool,
     discard: bool,
-    pending: Option<String>,
+    pub(super) pending: Option<String>,
 }
 
 impl Draft {
@@ -33,7 +33,7 @@ impl Draft {
         }
     }
 
-    fn dirty(&self) -> bool {
+    pub(super) fn dirty(&self) -> bool {
         self.code.buffer.dirty()
     }
 
@@ -159,6 +159,10 @@ impl Workspace {
     }
 
     pub(crate) fn can_leave_provider_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.catalog.access.dialog.is_some() {
+            self.close_access(cx);
+            return false;
+        }
         if !self.leave_document(super::documents::Leave::Close, cx) {
             return false;
         }
