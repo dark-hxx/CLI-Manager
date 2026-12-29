@@ -435,8 +435,8 @@ impl Workspace {
                     } else {
                         self.t("收藏", "Favorite")
                     },
-                    FAVORITE,
-                    p.accent,
+                    if star { "StarFilled" } else { FAVORITE },
+                    if star { 0xffc041 } else { p.muted },
                 )
                 .on_click(cx.listener(move |ui, _, _, cx| ui.favorite_session(id, cx))),
             );
