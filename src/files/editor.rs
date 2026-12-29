@@ -128,7 +128,7 @@ impl Workspace {
     }
 
     pub(super) fn insert_file_text(&mut self, value: &str) {
-        if self.files.preview.is_some() {
+        if self.files.active_diff.is_some() || self.files.preview.is_some() {
             return;
         }
         if let Some(d) = self.files.draft_mut()
@@ -206,6 +206,16 @@ impl Workspace {
     }
 
     pub(super) fn file_text_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if let Some(diff) = self.files.active_diff.clone() {
+            if key.modifiers.control {
+                match key.key.as_str() {
+                    "w" if !key.modifiers.shift => self.close_git_diff(&diff, cx),
+                    "tab" => self.cycle(key.modifiers.shift, cx),
+                    _ => return true,
+                }
+            }
+            return true;
+        }
         if self.files.preview.is_some() || self.files.current_draft().is_none() {
             return self.preview_key(key, cx);
         }

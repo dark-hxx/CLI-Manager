@@ -48,11 +48,20 @@ pub(super) enum Group {
     Untracked,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LineStats {
+    Counts { added: u64, removed: u64 },
+    Binary,
+    NotApplicable,
+    Unavailable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Change {
     pub path: PathBuf,
     pub group: Group,
     pub mark: &'static str,
+    pub stats: LineStats,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -574,8 +583,121 @@ fn scan_path(dir: &Path, path: &Path, stop: &AtomicBool) -> Result<Snapshot> {
         return Err(Fault::Failed);
     }
     let mut snapshot = parse_status(output, &prefix)?;
+    let staged = run_numstat(dir, path, true, stop);
+    let working = run_numstat(dir, path, false, stop);
+    apply_numstat(&mut snapshot, &staged, &working);
     snapshot.checked_at = Some(checked_at);
     Ok(snapshot)
+}
+
+fn apply_numstat(
+    snapshot: &mut Snapshot,
+    staged: &Result<HashMap<PathBuf, LineStats>>,
+    working: &Result<HashMap<PathBuf, LineStats>>,
+) {
+    for item in &mut snapshot.items {
+        let Item::File(change) = item else { continue };
+        if change.group == Group::Untracked || change.mark == "U" {
+            change.stats = LineStats::NotApplicable;
+            continue;
+        }
+        let result = match change.group {
+            Group::Staged => staged,
+            Group::Working => working,
+            Group::Untracked => unreachable!(),
+        };
+        change.stats = result
+            .as_ref()
+            .ok()
+            .and_then(|map| map.get(&change.path).copied())
+            .unwrap_or(LineStats::Unavailable);
+    }
+}
+
+fn run_numstat(
+    dir: &Path,
+    path: &Path,
+    staged: bool,
+    stop: &AtomicBool,
+) -> Result<HashMap<PathBuf, LineStats>> {
+    let mut command = git(dir)?;
+    command.args([
+        "diff",
+        "--relative",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+    ]);
+    if staged {
+        command.arg("--cached");
+    }
+    let output = run(command.arg("--").arg(wsl::argument(dir, path)), stop)?;
+    // Unlike porcelain status, --relative already strips the project prefix.
+    parse_numstat(&output)
+}
+
+fn parse_numstat(output: &Output) -> Result<HashMap<PathBuf, LineStats>> {
+    let mut stats = HashMap::new();
+    // Git's -z numstat records are NUL-delimited. Keep the path field intact:
+    // paths may contain tabs, spaces, or non-ASCII characters. A truncated final
+    // record must never be mistaken for another complete path.
+    if !output.clipped && !output.bytes.is_empty() && !output.bytes.ends_with(&[0]) {
+        return Err(Fault::Failed);
+    }
+    for record in fields(output, 0)? {
+        if record.is_empty() {
+            continue;
+        }
+        let Some(first_tab) = record.iter().position(|byte| *byte == b'\t') else {
+            if output.clipped {
+                break;
+            }
+            return Err(Fault::Failed);
+        };
+        let rest = &record[first_tab + 1..];
+        let Some(second_tab) = rest.iter().position(|byte| *byte == b'\t') else {
+            if output.clipped {
+                break;
+            }
+            return Err(Fault::Failed);
+        };
+        let added = &record[..first_tab];
+        let removed = &rest[..second_tab];
+        let path_bytes = &rest[second_tab + 1..];
+        // With -z and rename detection disabled, a pathname is the remainder of
+        // this NUL record. Refuse ambiguous records rather than splitting a name.
+        if path_bytes.is_empty() {
+            if output.clipped {
+                break;
+            }
+            return Err(Fault::Failed);
+        }
+        let stat = if added == b"-" && removed == b"-" {
+            LineStats::Binary
+        } else {
+            let added = std::str::from_utf8(added)
+                .map_err(|_| Fault::Failed)?
+                .parse::<u64>()
+                .map_err(|_| Fault::Failed)?;
+            let removed = std::str::from_utf8(removed)
+                .map_err(|_| Fault::Failed)?
+                .parse::<u64>()
+                .map_err(|_| Fault::Failed)?;
+            LineStats::Counts { added, removed }
+        };
+        let path = std::str::from_utf8(path_bytes).map_err(|_| Fault::InvalidPath)?;
+        let path = PathBuf::from(path);
+        if !valid_path(&path) {
+            return Err(Fault::InvalidPath);
+        }
+        if stats.insert(path, stat).is_some() {
+            return Err(Fault::Failed);
+        }
+    }
+    Ok(stats)
 }
 
 fn parse_status(mut out: Output, prefix: &str) -> Result<Snapshot> {
@@ -655,6 +777,7 @@ fn parse_status(mut out: Output, prefix: &str) -> Result<Snapshot> {
                     path: path.clone(),
                     group,
                     mark,
+                    stats: LineStats::Unavailable,
                 }));
             }
         }
@@ -1067,6 +1190,158 @@ mod tests {
     }
 
     #[test]
+    fn numstat_pairs_exact_paths_and_keeps_binary_distinct_from_zero() {
+        let output = Output {
+            bytes: b"-\t-\timage.bin\0"
+                .iter()
+                .copied()
+                .chain(b"2\t1\tspace name.txt\0".iter().copied())
+                .collect(),
+            clipped: false,
+            code: Some(0),
+        };
+        let stats = parse_numstat(&output).unwrap();
+        assert_eq!(stats[Path::new("image.bin")], LineStats::Binary);
+        assert_eq!(
+            stats[Path::new("space name.txt")],
+            LineStats::Counts {
+                added: 2,
+                removed: 1
+            }
+        );
+        assert_eq!(
+            parse_numstat(&Output {
+                bytes: b"1\t0\tvalid.txt\0broken".to_vec(),
+                clipped: true,
+                code: Some(0),
+            })
+            .unwrap()[Path::new("valid.txt")],
+            LineStats::Counts {
+                added: 1,
+                removed: 0
+            }
+        );
+    }
+
+    #[test]
+    fn numstat_preserves_special_paths_and_rejects_failed_or_ambiguous_output() {
+        let output = |bytes: &[u8], clipped, code| Output {
+            bytes: bytes.to_vec(),
+            clipped,
+            code,
+        };
+        let stats = parse_numstat(&output(
+            "3\t4\t子 目录/a\tb\nc.txt\x000\t0\tmode-only\0".as_bytes(),
+            false,
+            Some(0),
+        ))
+        .unwrap();
+        assert_eq!(
+            stats[Path::new("子 目录/a\tb\nc.txt")],
+            LineStats::Counts {
+                added: 3,
+                removed: 4
+            }
+        );
+        assert_eq!(
+            stats[Path::new("mode-only")],
+            LineStats::Counts {
+                added: 0,
+                removed: 0
+            }
+        );
+        for bytes in [
+            b"1\t2\tunterminated".as_slice(),
+            b"1\t2\t\0old\0new\0",
+            b"1\t2\tdup\x003\t4\tdup\0",
+            b"-\t2\tmixed\0",
+            b"1\t2\t../outside\0",
+            b"18446744073709551616\t0\toverflow\0",
+        ] {
+            assert!(parse_numstat(&output(bytes, false, Some(0))).is_err());
+        }
+        assert!(parse_numstat(&output(b"1\t2\tfile\0", false, Some(1))).is_err());
+        assert!(
+            parse_numstat(&output(b"1\t2\tcut", true, None))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            parse_numstat(&output(b"1\t2\tkeep\x003\t4\tcut", true, None))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn numstat_failure_preserves_status_and_keeps_non_numeric_states_explicit() {
+        let hash = "0".repeat(40);
+        let status = format!(
+            "1 MM N... 100644 100644 100644 {hash} {hash} tracked\0\
+             1 .M N... 100644 100644 100644 {hash} {hash} missing\0\
+             u UU N... 100644 100644 100644 100644 {hash} {hash} {hash} conflict\0\
+             ? untracked\0"
+        );
+        let mut snapshot = parse_status(
+            Output {
+                bytes: status.into_bytes(),
+                clipped: false,
+                code: Some(0),
+            },
+            "",
+        )
+        .unwrap();
+        let items = snapshot.items.len();
+        let working = Ok(HashMap::from([
+            (
+                PathBuf::from("tracked"),
+                LineStats::Counts {
+                    added: 2,
+                    removed: 3,
+                },
+            ),
+            // Conflicts must not inherit a combined-diff count.
+            (
+                PathBuf::from("conflict"),
+                LineStats::Counts {
+                    added: 99,
+                    removed: 99,
+                },
+            ),
+        ]));
+        apply_numstat(&mut snapshot, &Err(Fault::Failed), &working);
+        assert_eq!(snapshot.items.len(), items);
+        assert_eq!(snapshot.marks.len(), 4);
+        for item in &snapshot.items {
+            let Item::File(change) = item else { continue };
+            assert_eq!(
+                change.stats,
+                match (change.mark, change.group) {
+                    ("U" | "?", _) => LineStats::NotApplicable,
+                    (_, Group::Working) if change.path == Path::new("tracked") =>
+                        LineStats::Counts {
+                            added: 2,
+                            removed: 3
+                        },
+                    _ => LineStats::Unavailable,
+                }
+            );
+        }
+        apply_numstat(&mut snapshot, &Err(Fault::Timeout), &Err(Fault::Failed));
+        assert!(snapshot.items.iter().all(|item| match item {
+            Item::File(change) =>
+                change.stats
+                    == if matches!(change.mark, "U" | "?") {
+                        LineStats::NotApplicable
+                    } else {
+                        LineStats::Unavailable
+                    },
+            _ => true,
+        }));
+    }
+
+    #[test]
     fn real_status_and_both_diffs_are_scoped_and_do_not_update_index() {
         let stop = AtomicBool::default();
         let repo = repo();
@@ -1081,7 +1356,7 @@ mod tests {
         fs::write(root.join("测 试1.txt"), "outside pathspec\n").unwrap();
         setup(dir, &["add", "."]);
         setup(dir, &["commit", "-qm", "seed"]);
-        fs::write(root.join(path), "in index\n").unwrap();
+        fs::write(root.join(path), "in index\nsecond staged\n").unwrap();
         setup(dir, &["add", "."]);
         fs::write(root.join(path), "in worktree\n").unwrap();
         fs::remove_file(root.join("测 试1.txt")).unwrap();
@@ -1094,6 +1369,21 @@ mod tests {
         assert_eq!(snapshot.marks[path], "M");
         assert_eq!(snapshot.marks[Path::new("测 试1.txt")], "D");
         assert_eq!(snapshot.marks[Path::new("new file.txt")], "?");
+        assert!(snapshot.items.iter().any(|item| matches!(
+            item,
+            Item::File(Change {
+                group: Group::Untracked,
+                stats: LineStats::NotApplicable,
+                ..
+            })
+        )));
+        let scoped = scan_path(&root, path, &stop).unwrap();
+        assert_eq!(scoped.marks.len(), 1);
+        assert!(scoped.items.iter().all(|item| match item {
+            Item::File(change) =>
+                change.path == path && matches!(change.stats, LineStats::Counts { .. }),
+            _ => true,
+        }));
         let changes: Vec<_> = snapshot
             .items
             .iter()
@@ -1103,10 +1393,30 @@ mod tests {
             })
             .collect();
         assert_eq!(changes.len(), 2);
+        assert_eq!(
+            changes[0].stats,
+            LineStats::Counts {
+                added: 2,
+                removed: 1
+            }
+        );
+        assert_eq!(
+            changes[1].stats,
+            LineStats::Counts {
+                added: 1,
+                removed: 2
+            }
+        );
         let staged = diff(&root, changes[0], &stop).unwrap();
         let working = diff(&root, changes[1], &stop).unwrap();
-        assert_eq!(staged.lines[1..], ["-original", "+in index"]);
-        assert_eq!(working.lines[1..], ["-in index", "+in worktree"]);
+        assert_eq!(
+            staged.lines[1..],
+            ["-original", "+in index", "+second staged"]
+        );
+        assert_eq!(
+            working.lines[1..],
+            ["-in index", "-second staged", "+in worktree"]
+        );
         assert_eq!(fs::read(dir.join(".git/index")).unwrap(), before);
     }
 
@@ -1123,8 +1433,44 @@ mod tests {
             panic!("missing staged change")
         };
         assert_eq!(change.mark, "A");
+        assert_eq!(change.stats, LineStats::Binary);
         let patch = diff(root, change, &stop).unwrap();
         assert!(patch.binary);
+    }
+
+    #[test]
+    fn numstat_read_does_not_use_external_diff_or_textconv() {
+        let repo = repo();
+        let root = repo.path();
+        fs::write(root.join("sample.log"), "old\n").unwrap();
+        setup(root, &["add", "."]);
+        setup(root, &["commit", "-qm", "seed"]);
+        fs::write(root.join(".gitattributes"), "*.log diff=test-only\n").unwrap();
+        setup(
+            root,
+            &["config", "diff.test-only.command", "absent-diff-program"],
+        );
+        setup(
+            root,
+            &["config", "diff.test-only.textconv", "absent-converter"],
+        );
+        fs::write(root.join("sample.log"), "new\nsecond\n").unwrap();
+        let snapshot = scan(root, &AtomicBool::default()).unwrap();
+        let change = snapshot
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::File(change) if change.path == Path::new("sample.log") => Some(change),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            change.stats,
+            LineStats::Counts {
+                added: 2,
+                removed: 1
+            }
+        );
     }
 
     #[test]
@@ -1147,6 +1493,7 @@ mod tests {
             path: "sample.log".into(),
             group: Group::Staged,
             mark: "A",
+            stats: LineStats::Unavailable,
         };
         let patch = diff(root, &change, &stop).unwrap();
         assert!(patch.clipped);

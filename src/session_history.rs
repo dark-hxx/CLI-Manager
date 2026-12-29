@@ -6,7 +6,7 @@ mod cache;
 pub(crate) mod context_composition;
 pub(crate) mod naming;
 mod parse;
-pub(crate) use parse::assistant_answers;
+pub(crate) use parse::{Answer, assistant_answers};
 mod reader;
 mod report;
 mod resume;

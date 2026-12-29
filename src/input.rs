@@ -116,6 +116,9 @@ impl Workspace {
             return false;
         }
         if self.file_pane_visible() && self.files.typing {
+            if self.files.active_diff.is_some() {
+                return true;
+            }
             if !event.is_held {
                 self.copy_document_reference(false, cx);
             }
