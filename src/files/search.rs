@@ -52,7 +52,7 @@ impl Search {
         }
         self.shown = true;
         self.expanded = replace;
-        self.query.all = true;
+        self.query.select_all();
         self.focus = Some(Field::Query);
         self.refresh(b, true);
     }
@@ -309,7 +309,7 @@ impl Workspace {
                         Field::Query
                     };
                     s.focus = Some(next);
-                    s.field(next).all = true;
+                    s.field(next).select_all();
                 }
                 "enter" if field == Field::Replacement => d.search_action(if m.control {
                     Action::All
@@ -317,11 +317,13 @@ impl Workspace {
                     Action::Replace
                 }),
                 "enter" => d.search_action(if m.shift { Action::Prev } else { Action::Next }),
-                "a" if m.control => s.field(field).all = true,
+                "a" if m.control => s.field(field).select_all(),
                 "s" if m.control => self.save_file_text(cx),
                 "v" if m.control => self.paste(cx),
-                "c" | "x" if m.control && s.field(field).all => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(s.field(field).query.clone()));
+                "c" | "x" if m.control && s.field(field).selected() => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        s.field(field).selected_text().to_owned(),
+                    ));
                     if name == "x" {
                         s.field(field).edit("delete");
                         s.refresh(&mut d.buffer, true);
@@ -373,13 +375,13 @@ impl Workspace {
             };
             base.h(px(26.)).cursor_text().on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(move |ui, _, window, cx| {
+                cx.listener(move |ui, e: &gpui::MouseDownEvent, window, cx| {
                     window.focus(&ui.focus, cx);
                     ui.reset_input();
                     ui.files.typing = true;
                     if let Some(d) = ui.files.draft_mut() {
                         d.search.focus = Some(which);
-                        d.search.field(which).all = true;
+                        d.search.field(which).press(e.position);
                     }
                     cx.notify();
                 }),

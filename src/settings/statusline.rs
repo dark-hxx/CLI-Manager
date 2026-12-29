@@ -16,8 +16,8 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use gpui::{
-    ClipboardItem, Div, FontWeight, Keystroke, MouseButton, Render, Window, anchored, point,
-    prelude::*, px, rgb, rgba,
+    ClipboardItem, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, Render, Window,
+    anchored, point, prelude::*, px, rgb, rgba,
 };
 use serde::Deserialize;
 
@@ -212,7 +212,7 @@ impl Workspace {
             self.preferences.dropdown = None;
             self.preferences.native.blur();
             self.preferences.searching_status = true;
-            line.all = !line.query.is_empty();
+            line.select_all();
         } else if self.preferences.searching_status {
             match k {
                 "escape" => {
@@ -225,11 +225,10 @@ impl Workspace {
                     }
                 }
                 "tab" => self.preferences.searching_status = false,
-                "a" if ctrl => line.all = !line.query.is_empty(),
+                "a" if ctrl => line.select_all(),
                 "v" if ctrl => self.paste(cx),
-                "c" if ctrl && line.all => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()))
-                }
+                "c" if ctrl && line.selected() => cx
+                    .write_to_clipboard(ClipboardItem::new_string(line.selected_text().to_owned())),
                 "left" | "right" | "home" | "end" | "delete" | "backspace" => line.edit(k),
                 _ => return m.control,
             }
@@ -380,9 +379,12 @@ impl Workspace {
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|ui, _, win, cx| {
+                        cx.listener(|ui, e: &MouseDownEvent, win, cx| {
                             win.focus(&ui.focus, cx);
                             ui.preferences.native.blur();
+                            if !ui.preferences.searching_status {
+                                ui.preferences.status_search.press(e.position);
+                            }
                             ui.preferences.searching_status = true;
                             ui.preedit.clear();
                             cx.notify();

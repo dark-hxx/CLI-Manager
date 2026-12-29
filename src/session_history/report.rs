@@ -14,8 +14,8 @@ use aggregate::{Metric, Span, TimeWindow, WindowMode, date_bounds_ms, parse_date
 use charts::ChartPalette;
 use extract::{AnalyticsDataset, SourceId};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, Keystroke, Pixels, Point, Stateful,
-    anchored, deferred, div, prelude::*, px, rgb,
+    AnyElement, ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent,
+    Pixels, Point, Stateful, anchored, deferred, div, prelude::*, px, rgb,
 };
 use std::{
     path::{Path, PathBuf},
@@ -715,11 +715,17 @@ impl Workspace {
             .border_1()
             .border_color(if active { rgb(cp.blue) } else { cp.border })
             .cursor_text()
-            .on_click(cx.listener(move |ui, _, _, cx| {
-                ui.sessions.usage.picker = None;
-                ui.sessions.usage.field = Some(field);
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                    ui.sessions.usage.picker = None;
+                    ui.sessions.usage.field = Some(field);
+                    if !active {
+                        ui.sessions.usage.field_mut(field).press(e.position);
+                    }
+                    cx.notify();
+                }),
+            )
             .when(!date, |r| r.child(icon(SEARCH, 12., p.muted).flex_none()))
             .child(if active {
                 self.line_field(line, placeholder, p, cx)
@@ -813,7 +819,7 @@ impl Workspace {
                     self.sessions.usage.field = None;
                 }
             }
-            "a" if ctrl => self.sessions.usage.field_mut(field).all = true,
+            "a" if ctrl => self.sessions.usage.field_mut(field).select_all(),
             "v" if ctrl => {
                 if let Some(value) = cx.read_from_clipboard().and_then(|v| v.text()) {
                     self.usage_report_insert(&value, cx);
@@ -822,9 +828,14 @@ impl Workspace {
             "c" | "x" if ctrl => {
                 let line = self.sessions.usage.field_mut(field);
                 if !line.query.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()));
-                    if name == "x" && line.all {
-                        *line = Line::default();
+                    let copied = if line.selected() {
+                        line.selected_text()
+                    } else {
+                        &line.query
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.to_owned()));
+                    if name == "x" && line.selected() {
+                        line.edit("delete");
                         self.sync_usage_field_edit(field);
                     }
                 }

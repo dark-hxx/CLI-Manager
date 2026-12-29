@@ -276,10 +276,10 @@ impl Workspace {
             self.commands = None;
         } else if key.modifiers.control {
             match name {
-                "a" => commands.line.all = true,
-                "c" if commands.line.all => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(commands.line.query.clone()))
-                }
+                "a" => commands.line.select_all(),
+                "c" if commands.line.selected() => cx.write_to_clipboard(
+                    ClipboardItem::new_string(commands.line.selected_text().to_owned()),
+                ),
                 "v" if !event.is_held => self.paste(cx),
                 _ => {}
             }

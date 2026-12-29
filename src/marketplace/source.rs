@@ -2,7 +2,7 @@
 use super::*;
 use crate::plugins::{MarketSource, trust::fingerprint};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use gpui::MouseButton;
+use gpui::{MouseButton, MouseDownEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Picker {
@@ -173,14 +173,14 @@ impl Workspace {
             }
         } else if key.modifiers.control {
             match name {
-                "a" => draft.repository.all = true,
+                "a" => draft.repository.select_all(),
                 "v" if !event.is_held => self.paste(cx),
-                "c" | "x" if draft.repository.all => {
+                "c" | "x" if draft.repository.selected() => {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                        draft.repository.query.clone(),
+                        draft.repository.selected_text().to_owned(),
                     ));
                     if name == "x" {
-                        draft.repository = Line::default();
+                        draft.repository.edit("delete");
                         draft.result = None;
                     }
                 }
@@ -365,13 +365,19 @@ impl Workspace {
             .when(!draft.custom, |d| d.bg(rgb(p.bg)))
             .child(field.border_0())
             .when(editing, |d| {
-                d.cursor_text().on_click(cx.listener(|ui, _, window, cx| {
-                    window.focus(&ui.focus, cx);
-                    if let Some(draft) = &mut ui.market.source_dialog {
-                        draft.editing = true;
-                    }
-                    cx.notify();
-                }))
+                d.cursor_text().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|ui, e: &MouseDownEvent, window, cx| {
+                        window.focus(&ui.focus, cx);
+                        if let Some(draft) = &mut ui.market.source_dialog
+                            && !draft.editing
+                        {
+                            draft.editing = true;
+                            draft.repository.press(e.position);
+                        }
+                        cx.notify();
+                    }),
+                )
             })
     }
 

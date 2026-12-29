@@ -31,22 +31,31 @@ fn place(path: &Path, project: Option<(u64, PathBuf)>) -> Option<Place> {
     Some(document.map_or(Place::Elsewhere, Place::Document))
 }
 
+fn first_place(
+    targets: Vec<(PathBuf, Option<usize>)>,
+    project: Option<(u64, PathBuf)>,
+) -> Option<(PathBuf, Option<usize>, Place)> {
+    targets.into_iter().find_map(|(path, line)| {
+        let place = place(&path, project.clone())?;
+        Some((path, line, place))
+    })
+}
+
 impl Workspace {
+    /// 依次尝试候选目标，打开第一个存在的。
     pub(crate) fn open_terminal_path(
         &mut self,
         id: u64,
-        path: PathBuf,
-        line: Option<usize>,
+        targets: Vec<(PathBuf, Option<usize>)>,
         cx: &mut Context<Self>,
     ) {
         let project = self
             .project_id()
             .zip(self.project_dir().map(Path::to_owned));
         let owner = project.clone();
-        let target = path.clone();
-        let task = cx.background_spawn(async move { place(&target, owner) });
+        let task = cx.background_spawn(async move { first_place(targets, owner) });
         cx.spawn(async move |this, cx| {
-            let place = task.await;
+            let found = task.await;
             let _ = this.update(cx, |ui, cx| {
                 // 检查期间可能已切换标签、项目或打开确认框。
                 if ui.active() != Some(id)
@@ -56,12 +65,12 @@ impl Workspace {
                 {
                     return;
                 }
-                match place {
-                    Some(Place::Document(file)) => {
+                match found {
+                    Some((_, line, Place::Document(file))) => {
                         ui.open_target(file, line.map(Destination::line), cx);
                     }
-                    Some(Place::Folder) => cx.open_with_system(&path),
-                    Some(Place::Elsewhere) => cx.reveal_path(&path),
+                    Some((path, _, Place::Folder)) => cx.open_with_system(&path),
+                    Some((path, _, Place::Elsewhere)) => cx.reveal_path(&path),
                     None => ui.show(
                         ui.t(
                             "文件不存在，或位于不支持的网络、链接目录",
@@ -102,5 +111,13 @@ fn terminal_paths_edit_project_text_and_only_locate_everything_else() -> anyhow:
     ));
     assert!(matches!(open(&root), Some(Place::Folder)));
     assert!(open(&root.join("missing.rs")).is_none());
+    // 硬换行拼接错误时退回单行识别的路径。
+    let joined = (root.join("src/main.rsnext"), Some(1));
+    let single = (root.join("src/main.rs"), Some(2));
+    let project = Some((1, root.clone()));
+    let (path, line, _) =
+        first_place(vec![joined.clone(), single.clone()], project.clone()).unwrap();
+    assert_eq!((path, line), single);
+    assert!(first_place(vec![joined], project).is_none());
     Ok(())
 }

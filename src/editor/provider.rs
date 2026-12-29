@@ -6,6 +6,7 @@ mod roles;
 mod view;
 use super::{Draft, Editor, Line, Tool, Workspace};
 use crate::{
+    find::{Caret, Input},
     model::{Language, Provider},
     provider::{self, ClaudeRole, KeyChange, Managed, strip_one_m},
 };
@@ -77,65 +78,85 @@ impl Field {
 #[derive(Default)]
 pub(crate) struct KeyInput {
     pub(crate) value: Zeroizing<String>,
-    pub(crate) cursor: usize,
-    pub(crate) all: bool,
+    caret: Caret,
 }
 
 impl KeyInput {
+    pub(crate) fn select_all(&mut self) {
+        self.caret.select_all(self.value.len());
+    }
+
+    pub(crate) fn press(&mut self, position: gpui::Point<gpui::Pixels>) {
+        self.caret.press(position);
+    }
+
+    pub(crate) fn input<'a>(&'a self, hint: &'a str, active: bool) -> Input<'a> {
+        Input {
+            text: &self.value,
+            caret: &self.caret,
+            hint,
+            // 密钥只接受可见 ASCII，组字内容不参与显示。
+            preedit: "",
+            mask: true,
+            active,
+            bubble: false,
+            size: 14.,
+        }
+    }
+
+    fn remove_selection(&mut self) -> bool {
+        let range = self.caret.selection(self.value.len());
+        self.caret.place(range.start);
+        self.value.drain(range.clone());
+        !range.is_empty()
+    }
+
     pub(crate) fn insert(&mut self, input: &str) -> bool {
         let input = input.trim();
-        let used = if self.all { 0 } else { self.value.len() };
+        let len = self.value.len();
+        let used = len - self.caret.selection(len).len();
         if input.is_empty()
             || !input.bytes().all(|b| b.is_ascii_graphic())
             || used + input.len() > Field::Key.limit()
         {
             return false;
         }
-        if self.all {
-            *self = Self::default();
-        }
+        self.remove_selection();
         if self.value.is_empty() {
             self.value.reserve_exact(Field::Key.limit());
         }
-        self.value.insert_str(self.cursor, input);
-        self.cursor += input.len();
+        let at = self.caret.at(self.value.len());
+        self.value.insert_str(at, input);
+        self.caret.place(at + input.len());
         true
     }
+
     pub(crate) fn edit(&mut self, key: &str) -> bool {
+        if matches!(key, "backspace" | "delete") && self.remove_selection() {
+            return true;
+        }
         let len = self.value.len();
-        match key {
-            "left" => {
-                self.cursor = if self.all {
-                    0
-                } else {
-                    self.cursor.saturating_sub(1)
-                }
-            }
-            "right" => {
-                self.cursor = if self.all {
-                    len
-                } else {
-                    (self.cursor + 1).min(len)
-                }
-            }
-            "home" => self.cursor = 0,
-            "end" => self.cursor = len,
-            "backspace" | "delete" if self.all => {
-                *self = Self::default();
+        let range = self.caret.selection(len);
+        let at = self.caret.at(len);
+        let at = match key {
+            "left" if !range.is_empty() => range.start,
+            "right" if !range.is_empty() => range.end,
+            "left" => at.saturating_sub(1),
+            "right" => (at + 1).min(len),
+            "home" => 0,
+            "end" => len,
+            "backspace" if at > 0 => {
+                self.value.remove(at - 1);
+                self.caret.place(at - 1);
                 return true;
             }
-            "backspace" if self.cursor > 0 => {
-                self.cursor -= 1;
-                self.value.remove(self.cursor);
-                return true;
-            }
-            "delete" if self.cursor < len => {
-                self.value.remove(self.cursor);
+            "delete" if at < len => {
+                self.value.remove(at);
                 return true;
             }
             _ => return false,
-        }
-        self.all = false;
+        };
+        self.caret.place(at);
         false
     }
 }
@@ -477,11 +498,7 @@ impl Form {
                 .fields
                 .get_mut(&self.active)
                 .expect("active provider field");
-            let used = if line.all {
-                0
-            } else {
-                line.query.chars().count()
-            };
+            let used = line.retained(|text| text.chars().count());
             if input.chars().any(char::is_control)
                 || used + input.chars().count() > self.active.limit()
             {
@@ -775,14 +792,21 @@ impl Workspace {
             }
             "a" if ctrl => {
                 if form.active == Field::Key {
-                    form.key.all = true;
+                    form.key.select_all();
                 } else if let Some(line) = form.fields.get_mut(&form.active) {
-                    line.all = true;
+                    line.select_all();
                 }
             }
             "c" if ctrl => {
-                if form.active != Field::Key && form.fields[&form.active].all {
-                    cx.write_to_clipboard(ClipboardItem::new_string(form.value(form.active)));
+                if form.active != Field::Key && form.fields[&form.active].selected() {
+                    let line = &form.fields[&form.active];
+                    // 完整选中时连同模型后缀一起复制，局部选区只复制所见文字。
+                    let copied = if line.retained(str::len) == 0 {
+                        form.value(form.active)
+                    } else {
+                        line.selected_text().to_owned()
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied));
                 }
             }
             "v" if ctrl => self.paste(cx),
@@ -833,7 +857,7 @@ mod tests {
         assert_eq!(form.get(label), "base");
         assert_eq!(form.get(role), "base");
         form.active = label;
-        form.fields.get_mut(&label).unwrap().all = true;
+        form.fields.get_mut(&label).unwrap().select_all();
         form.insert("Custom name").unwrap();
         form.replace_models(vec!["replacement".into()]);
         form.select(0);
@@ -936,7 +960,7 @@ mod tests {
         f.insert("new-synthetic").unwrap();
         assert!(f.can_fetch() && !f.remove_key);
         assert!(f.insert("two words").is_err());
-        f.key.all = true;
+        f.key.select_all();
         f.edit("delete");
         assert!(!f.can_fetch());
     }

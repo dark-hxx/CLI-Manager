@@ -1,8 +1,12 @@
-//! Match only the token under the pointer. Screen coordinates include scrollback;
-//! a hard newline never joins two independent pieces of terminal output.
+//! Match only the token under the pointer. Screen coordinates include scrollback.
+//! AI CLIs wrap long tokens themselves; see `joint` for when such a newline is undone.
 use super::*;
 use crate::wsl::Place;
-use alacritty_terminal::index::{Boundary, Column, Line, Point as CellPoint};
+use alacritty_terminal::{
+    grid::Row,
+    index::{Column, Line, Point as CellPoint},
+    term::cell::Cell,
+};
 use gpui::{CursorStyle, DispatchPhase, Entity, Hitbox};
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -17,7 +21,12 @@ mod tests;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Target {
     Web(Url),
-    File { path: PathBuf, line: Option<usize> },
+    File {
+        path: PathBuf,
+        line: Option<usize>,
+        /// 按硬换行拼接时，指针所在行单独识别的结果。拼接后的文件不存在才使用。
+        single: Option<(PathBuf, Option<usize>)>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -78,31 +87,117 @@ fn resolve(
     web(term, at).or_else(|| (!explicit).then(|| file(term, at, cwd, wsl)).flatten())
 }
 
-/// 路径可以含空格，因此按软换行还原整行，再从指针处判断边界。
+fn soft_wrapped(term: &Term<impl EventListener>, line: Line) -> bool {
+    term.grid()[line][term.last_column()]
+        .flags
+        .contains(Flags::WRAPLINE)
+}
+
+/// 本行与下一行相接时，返回本行末格和下一行首格的列号。
+///
+/// Claude Code、Codex 等会自行断开长链接并补缩进，终端不会留下软换行标记。
+/// 只有形状符合这种断行才拼接，没有缩进的下一行一律视为独立输出。
+fn joint(term: &Term<impl EventListener>, line: Line) -> Option<(Column, Column)> {
+    let last = term.last_column();
+    if line >= term.bottommost_line() {
+        return None;
+    }
+    if soft_wrapped(term, line) {
+        return Some((last, Column(0)));
+    }
+    let row: &Row<Cell> = &term.grid()[line];
+    let next: &Row<Cell> = &term.grid()[line + 1];
+    let blank = |cell: &Cell| cell.c == ' ' && !cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+    let mut columns = (0..term.columns()).map(Column);
+    let indent = columns.clone().find(|&c| !blank(&row[c]))?;
+    let tail = columns.clone().rfind(|&c| !blank(&row[c]))?;
+    let head = columns.find(|&c| !blank(&next[c]))?;
+    let (from, to) = (row[tail].hyperlink(), next[head].hyperlink());
+    if from.is_some() || to.is_some() {
+        // 没有 id 的 OSC 8 每次都是新链接，相等说明 CLI 声明了它们是同一个。
+        return (from == to).then_some((tail, head));
+    }
+    let word: String = (head.0..term.columns())
+        .map(|c| next[Column(c)].c)
+        .take_while(|c| !c.is_whitespace())
+        .collect();
+    // 宽字符放不下时，最后一列会空出来。
+    let full = tail == last || (tail + 1 == last && next[head].flags.contains(Flags::WIDE_CHAR));
+    // Codex 只在 `-` 和 `/` 后断行，此时下一段一定放不进本行剩余的位置。
+    let part = word.find(['-', '/']).map_or(word.as_str(), |i| &word[..=i]);
+    let broken =
+        matches!(row[tail].c, '-' | '/') && tail.0 + 1 + part.chars().count() > term.columns();
+    let token = (0..tail.0)
+        .rev()
+        .find(|&c| blank(&row[Column(c)]))
+        .map_or(0, |c| c + 1);
+    let frame = |c: char| ('\u{2500}'..='\u{259f}').contains(&c);
+    if !(full || broken)
+        || head.0 == 0
+        || head < indent
+        || head.0 > token
+        || frame(row[tail].c)
+        || frame(next[head].c)
+    {
+        return None;
+    }
+    (!path::starts_item(&word)).then_some((tail, head))
+}
+
+/// 路径可以含空格，因此先还原整行，再从指针处判断边界。
 fn file(
     term: &Term<impl EventListener>,
     at: CellPoint,
     cwd: &Path,
     wsl: Option<&Place>,
 ) -> Option<Link> {
+    let single = file_in(term, at, cwd, wsl, false);
+    let Some(mut joined) = file_in(term, at, cwd, wsl, true) else {
+        return single;
+    };
+    if let Target::File { single: other, .. } = &mut joined.target
+        && let Some(Link {
+            target: Target::File { path, line, .. },
+            start,
+            end,
+        }) = single
+        && (start, end) != (joined.start, joined.end)
+    {
+        *other = Some((path, line));
+    }
+    Some(joined)
+}
+
+fn file_in(
+    term: &Term<impl EventListener>,
+    at: CellPoint,
+    cwd: &Path,
+    wsl: Option<&Place>,
+    hard: bool,
+) -> Option<Link> {
     let grid = term.grid();
     let last = term.last_column();
-    let wraps = |line: Line| grid[line][last].flags.contains(Flags::WRAPLINE);
+    let joint = |line| joint(term, line).filter(|_| hard || soft_wrapped(term, line));
     let rows = (LIMIT / term.columns()).max(1) as i32;
     let mut first = at.line;
-    while first > term.topmost_line() && at.line - first < rows && wraps(first - 1) {
+    while first > term.topmost_line() && at.line - first < rows && joint(first - 1).is_some() {
         first -= 1;
     }
     let mut end = at.line;
-    while end < term.bottommost_line() && end - at.line < rows && wraps(end) {
+    while end < term.bottommost_line() && end - at.line < rows && joint(end).is_some() {
         end += 1;
     }
     let mut text = String::new();
     let mut cells = Vec::new();
     let mut pointer = None;
     let mut line = first;
+    let mut head = Column(0);
     while line <= end {
-        for column in 0..term.columns() {
+        let (tail, next) = (line < end)
+            .then(|| joint(line))
+            .flatten()
+            .unwrap_or((last, Column(0)));
+        for column in head.0..=tail.0 {
             let p = CellPoint::new(line, Column(column));
             let cell = &grid[p];
             if cell
@@ -125,6 +220,7 @@ fn file(
             }
         }
         line += 1;
+        head = next;
     }
     let found = path::find(&text, pointer?, cwd, wsl)?;
     let start = cells.iter().find(|(i, _)| *i == found.range.start)?.1;
@@ -133,6 +229,7 @@ fn file(
         target: Target::File {
             path: found.path,
             line: found.line,
+            single: None,
         },
         start,
         end,
@@ -142,8 +239,8 @@ fn file(
 fn web(term: &Term<impl EventListener>, at: CellPoint) -> Option<Link> {
     let grid = term.grid();
     let osc = grid[at].hyperlink();
-    let belongs = |p| {
-        let cell: &alacritty_terminal::term::cell::Cell = &grid[p];
+    let belongs = |p: CellPoint| {
+        let cell: &Cell = &grid[p];
         if cell.flags.contains(Flags::HIDDEN) || cell.hyperlink() != osc {
             return false;
         }
@@ -159,17 +256,22 @@ fn web(term: &Term<impl EventListener>, at: CellPoint) -> Option<Link> {
         return None;
     }
     let mut start = at;
-    let mut end = at;
+    let mut end;
     let mut count = 1;
     let mut possible_url = matches!(grid[at].c, 'h' | 'H');
     loop {
-        let prev = start.sub(term, Boundary::Grid, 1);
-        if prev == start
-            || (prev.line != start.line && !grid[prev].flags.contains(Flags::WRAPLINE))
-            || !belongs(prev)
-        {
+        let left = (start.column.0 > 0)
+            .then(|| CellPoint::new(start.line, start.column - 1))
+            .filter(|&p| belongs(p));
+        let Some(prev) = left.or_else(|| {
+            let line = (start.line > term.topmost_line()).then(|| start.line - 1)?;
+            let (tail, head) = joint(term, line)?;
+            (head == start.column)
+                .then(|| CellPoint::new(line, tail))
+                .filter(|&p| belongs(p))
+        }) else {
             break;
-        }
+        };
         start = prev;
         possible_url |= matches!(grid[start].c, 'h' | 'H');
         count += 1;
@@ -181,31 +283,40 @@ fn web(term: &Term<impl EventListener>, at: CellPoint) -> Option<Link> {
     if osc.is_none() && !possible_url {
         return None;
     }
+    let mut run = vec![start];
+    end = start;
     loop {
-        let next = end.add(term, Boundary::Grid, 1);
-        if next == end
-            || (next.line != end.line && !grid[end].flags.contains(Flags::WRAPLINE))
-            || !belongs(next)
-        {
+        let right = (end.column < term.last_column())
+            .then(|| CellPoint::new(end.line, end.column + 1))
+            .filter(|&p| belongs(p));
+        let Some(next) = right.or_else(|| {
+            let (tail, head) = joint(term, end.line)?;
+            (tail == end.column)
+                .then(|| CellPoint::new(end.line + 1, head))
+                .filter(|&p| belongs(p))
+        }) else {
             break;
-        }
+        };
         end = next;
-        count += 1;
-        if count > LIMIT {
+        run.push(end);
+        if run.len() > LIMIT {
             return None;
         }
     }
     // An explicit OSC 8 target takes precedence, even if the label looks like another URL.
     if let Some(link) = osc {
         let target = web_url(link.uri()).map(Target::Web).or_else(|| {
-            path::from_uri(link.uri()).map(|(path, line)| Target::File { path, line })
+            path::from_uri(link.uri()).map(|(path, line)| Target::File {
+                path,
+                line,
+                single: None,
+            })
         })?;
         return Some(Link { target, start, end });
     }
     let mut text = String::new();
     let mut cells = Vec::new();
-    for offset in 0..count {
-        let p = start.add(term, Boundary::Grid, offset);
+    for p in run {
         let cell = &grid[p];
         if cell
             .flags
@@ -276,7 +387,10 @@ impl Workspace {
     pub(super) fn open_terminal_link(&mut self, id: u64, link: Link, cx: &mut Context<Self>) {
         match link.target {
             Target::Web(url) => cx.open_url(url.as_str()),
-            Target::File { path, line } => self.open_terminal_path(id, path, line, cx),
+            Target::File { path, line, single } => {
+                let targets = std::iter::once((path, line)).chain(single).collect();
+                self.open_terminal_path(id, targets, cx);
+            }
         }
     }
 }
@@ -323,11 +437,17 @@ pub(super) fn highlight(
     let wide = usize::from(term.grid()[link.end].flags.contains(Flags::WIDE_CHAR));
     let lines = (first.max(0)..=last.min(term.screen_lines() as i32 - 1))
         .map(|row| {
-            let col = if row == first { link.start.column.0 } else { 0 };
+            let line = Line(row - offset);
+            // 硬换行两侧的空白和缩进不属于链接。
+            let col = if row == first {
+                link.start.column.0
+            } else {
+                joint(term, line - 1).map_or(0, |(_, head)| head.0)
+            };
             let end = if row == last {
                 link.end.column.0 + 1 + wide
             } else {
-                term.columns()
+                joint(term, line).map_or(term.columns(), |(tail, _)| tail.0 + 1)
             };
             geo.cells(col, row as usize, end - col)
         })
