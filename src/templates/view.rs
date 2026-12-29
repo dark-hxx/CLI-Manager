@@ -1,4 +1,5 @@
 use super::*;
+use gpui::{MouseButton, MouseDownEvent};
 
 impl Workspace {
     pub(super) fn template_input(
@@ -52,10 +53,11 @@ impl Workspace {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |ui, _, window, cx| {
+                cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
                     window.focus(&ui.focus, cx);
                     if ui.templates.focus != Some(field) {
                         ui.preedit.clear();
+                        ui.templates.lines[field as usize].press(e.position);
                     }
                     ui.templates.focus(Some(field));
                     cx.notify();

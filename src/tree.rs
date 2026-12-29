@@ -456,10 +456,10 @@ impl Workspace {
             "escape" => self.reset_input(),
             "enter" => self.save_tree_edit(cx),
             "v" if key.modifiers.control => self.paste(cx),
-            "a" if key.modifiers.control => draft.line.all = true,
-            "c" if key.modifiers.control && draft.line.all => {
-                cx.write_to_clipboard(ClipboardItem::new_string(draft.line.query.clone()))
-            }
+            "a" if key.modifiers.control => draft.line.select_all(),
+            "c" if key.modifiers.control && draft.line.selected() => cx.write_to_clipboard(
+                ClipboardItem::new_string(draft.line.selected_text().to_owned()),
+            ),
             name => draft.line.edit(name),
         }
         cx.notify();

@@ -4,7 +4,10 @@ use crate::{
     style::{BRANCH, Theme, col, icon, row, text},
     workspace::{Page, Workspace},
 };
-use gpui::{AppContext, Context, Div, FontWeight, Keystroke, prelude::*, px, rgb, uniform_list};
+use gpui::{
+    AppContext, ClipboardItem, Context, Div, FontWeight, Keystroke, prelude::*, px, rgb,
+    uniform_list,
+};
 use std::{ops::Range, sync::Arc};
 
 pub(super) struct Draft {
@@ -94,7 +97,10 @@ impl Workspace {
             "enter" if ctrl => draft.confirming = !draft.message.query.trim().is_empty(),
             "enter" => (),
             "v" if ctrl => self.paste(cx),
-            "a" if ctrl => draft.message.all = true,
+            "a" if ctrl => draft.message.select_all(),
+            "c" if ctrl && draft.message.selected() => cx.write_to_clipboard(
+                ClipboardItem::new_string(draft.message.selected_text().to_owned()),
+            ),
             name @ ("delete" | "backspace" | "home" | "end" | "left" | "right") => {
                 draft.message.edit(name)
             }

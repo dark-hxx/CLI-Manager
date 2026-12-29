@@ -23,8 +23,8 @@ use crate::{
     workspace::{Confirm, Page, Workspace},
 };
 use gpui::{
-    ClipboardItem, Div, FontWeight, Keystroke, ScrollStrategy, UniformListScrollHandle, div,
-    prelude::*, px, rgb, uniform_list,
+    ClipboardItem, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, ScrollStrategy,
+    UniformListScrollHandle, div, prelude::*, px, rgb, uniform_list,
 };
 use order::ProviderDrag;
 use std::{collections::HashMap, ops::Range};
@@ -260,7 +260,7 @@ impl Workspace {
         }
         if self.in_catalog() && self.catalog.editing_home {
             let field = &mut self.catalog.home_path;
-            let retained = if field.all { 0 } else { field.query.len() };
+            let retained = field.retained(str::len);
             if retained.saturating_add(text.len()) > 4096 || text.chars().any(char::is_control) {
                 self.catalog.home_error = Some(self.t(
                     "路径过长或包含换行，请检查输入",
@@ -402,7 +402,7 @@ impl Workspace {
             self.cursor = None;
             self.catalog.searching = true;
             self.catalog.keyboard_focus = false;
-            self.catalog.search.all = !self.catalog.search.query.is_empty();
+            self.catalog.search.select_all();
         } else if !ctrl && matches!(name, "up" | "down" | "enter") {
             self.provider_list_key(key, cx);
         } else if self.catalog.searching {
@@ -413,11 +413,11 @@ impl Workspace {
                     self.reset_input();
                 }
                 "tab" => self.reset_input(),
-                "a" if ctrl => self.catalog.search.all = true,
+                "a" if ctrl => self.catalog.search.select_all(),
                 "v" if ctrl => self.paste(cx),
-                "c" if ctrl && self.catalog.search.all => {
+                "c" if ctrl && self.catalog.search.selected() => {
                     cx.write_to_clipboard(ClipboardItem::new_string(
-                        self.catalog.search.query.clone(),
+                        self.catalog.search.selected_text().to_owned(),
                     ));
                 }
                 "left" | "right" | "home" | "end" | "backspace" | "delete" => {
@@ -750,12 +750,16 @@ impl Workspace {
                             .min_w_0()
                             .truncate(),
                         )
-                        .on_click(cx.listener(|ui, _, window, cx| {
-                            window.focus(&ui.focus, cx);
-                            ui.catalog.searching = true;
-                            ui.catalog.keyboard_focus = false;
-                            cx.notify();
-                        })),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|ui, e: &MouseDownEvent, window, cx| {
+                                window.focus(&ui.focus, cx);
+                                ui.catalog.searching = true;
+                                ui.catalog.keyboard_focus = false;
+                                ui.catalog.search.press(e.position);
+                                cx.notify();
+                            }),
+                        ),
                 )
             })
             .when(!empty, |el| {
@@ -1389,7 +1393,7 @@ mod tests {
         };
         assert_eq!(ids(Tool::Codex), [1]);
         assert_eq!(ids(Tool::Claude), [2]);
-        catalog.search.all = true;
+        catalog.search.select_all();
         catalog.search.insert("团", 80);
         assert_eq!(catalog.visible(&prefs, Tool::Codex).len(), 1);
         catalog.search.insert("员", 80);

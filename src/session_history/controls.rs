@@ -5,7 +5,8 @@ use crate::tree::{
 };
 use crate::{editor::tool_icon, style::*};
 use gpui::{
-    ClipboardItem, Div, Keystroke, MouseButton, MouseMoveEvent, anchored, deferred, px, rgb,
+    ClipboardItem, Div, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    anchored, deferred, px, rgb,
 };
 
 impl Sessions {
@@ -307,15 +308,21 @@ impl Workspace {
             .border_color(rgb(if active { p.accent } else { surface }))
             .cursor_text()
             .when(search, |r| r.child(icon(SEARCH, 13., p.sub).ml(px(10.))))
-            .on_click(cx.listener(move |ui, _, w, cx| {
-                w.focus(&ui.focus, cx);
-                ui.preedit.clear();
-                ui.sessions.field = Some(field);
-                if field != Field::Project {
-                    ui.sessions.picker = None
-                }
-                cx.notify();
-            }));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |ui, e: &MouseDownEvent, w, cx| {
+                    w.focus(&ui.focus, cx);
+                    if !active {
+                        ui.preedit.clear();
+                        ui.sessions.field_mut(field).press(e.position);
+                    }
+                    ui.sessions.field = Some(field);
+                    if field != Field::Project {
+                        ui.sessions.picker = None
+                    }
+                    cx.notify();
+                }),
+            );
         let frame = if active {
             frame.child(
                 self.line_field(line, hint, p, cx)
@@ -391,7 +398,7 @@ impl Workspace {
         self.sessions.narrow_detail = false;
         self.sessions.picker = None;
         self.sessions.field = Some(Field::Global);
-        self.sessions.field_mut(Field::Global).all = true;
+        self.sessions.field_mut(Field::Global).select_all();
         cx.notify();
     }
 
@@ -445,7 +452,7 @@ impl Workspace {
                 self.sessions.narrow_detail = field == Field::Local;
                 self.sessions.picker = None;
                 self.sessions.field = Some(field);
-                self.sessions.field_mut(field).all = true;
+                self.sessions.field_mut(field).select_all();
             }
             "enter" if field == Some(Field::Project) => {
                 if let Some(id) = self
@@ -508,12 +515,12 @@ impl Workspace {
                     self.select_history(id, cx);
                 }
             }
-            // 输入框全选时复制输入内容，否则以正文里可见的选区为准。
+            // 输入框有选区时复制其中内容，否则以正文里可见的选区为准。
             "c" if ctrl
                 && !key.modifiers.alt
                 && !field.is_some_and(|f| {
                     let line = self.sessions.field_mut(f);
-                    line.all && !line.query.is_empty()
+                    line.selected()
                 })
                 && self.copy_transcript_selection(cx) => {}
             _ => {
@@ -533,7 +540,7 @@ impl Workspace {
     ) -> bool {
         let line = self.sessions.field_mut(field);
         match name {
-            "a" if ctrl => line.all = true,
+            "a" if ctrl => line.select_all(),
             "v" if ctrl => {
                 if let Some(value) = cx.read_from_clipboard().and_then(|v| v.text()) {
                     self.history_insert(&value, cx);
@@ -541,9 +548,14 @@ impl Workspace {
             }
             "c" | "x" if ctrl => {
                 if !line.query.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(line.query.clone()));
-                    if name == "x" && line.all {
-                        *line = Line::default();
+                    let copied = if line.selected() {
+                        line.selected_text()
+                    } else {
+                        &line.query
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(copied.to_owned()));
+                    if name == "x" && line.selected() {
+                        line.edit("delete");
                         self.history_edited(field, cx);
                     }
                 }
