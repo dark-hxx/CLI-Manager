@@ -225,7 +225,7 @@ pub(crate) struct Buffer {
     pub anchor: usize,
     pub newline: &'static str,
     pub widest: usize,
-    pub(super) revision: u64,
+    pub(crate) revision: u64,
     undo: Vec<Change>,
     redo: Vec<Change>,
 }

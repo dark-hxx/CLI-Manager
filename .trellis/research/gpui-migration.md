@@ -37,7 +37,8 @@ FileExplorerSidebar、PathCopyMenu 与 7acd79f4、c1163a2d、1b39e584：区分�
 
 **2026-12-15 · TEMP / 供应商与扩展复核**（[验证与回退](../../verification.md)）：只读对照 CLI-Manager `local-master` befe1c59 的组件、写回链路与 15cdd4dc、9b933639、f71f4974、38b2c468，原版工作区有本地差异。未操作用户的原版窗口。下方早期清单不是最新状态。
 
-- **供应商**：NativeProviderCard、NativeProviderCommonConfigSection 及 NativeProviderSettingsPage。原 FarDock 已有行内开关；[卡片](../../src/providers/card.rs)补厂商标志、状态解释和悬停菜单，显示继承和映射后的请求模型。[通用配置](../../src/providers/common.rs)用转义输入与原文预览，校验不写回。就绪、工作区默认、实际启动快照不能混为一谈。
+- **供应商**：NativeProviderCard、NativeProviderCommonConfigSection 及 NativeProviderSettingsPage。原 FarDock 已有行内开关；[卡片](../../src/providers/card.rs)补厂商标志、状态解释和悬停菜单，显示继承和映射后的请求模型。就绪、工作区默认、实际启动快照不能混为一谈。
+- **2026-12-29 · 1.5.12 通用配置（CommonConfig）**：对照 NativeProviderCommonConfigSection、useNativeProviderCommonConfig 和 NativeProviderCodeEditor，[通用配置](../../src/providers/common.rs)已用目录内原生多行编辑替代早期转义输入。焦点、展开和草稿分开管理；校验不写回，写队列确认后才标记已保存。用户确认本轮只修编辑与展示，不恢复旧数据；刷新从当前工作区已保存值重建草稿，不把旧版 Hook、审核记录、项目授权或 CLI Home 当成配置来源。[验证](../../verification.md)
 - **MCP**：GlobalMcpPanel、NativeMcpPanel、mcpSaving.tsx 与 src-tauri 的 extensions/native.rs。按[选择和确认](../../src/extensions/controls.rs)分离本地意图、最后托管定义与当前原件。只读预览通过同一冲突检查单独生成选中片段，不暴露原件或授予写权限；[写回](../../src/extensions/native.rs)逐 CLI 核对。同一 Home 的 Claude 默认配置和显式环境变量有不同文件位置。Codex 采用 toml_edit 保留无关表和注释。
 - **Skills**：GlobalSkillsPanel、ExtensionCliToggle、ExtensionCompactRow、ExtensionSortableList。两表按[过滤后仍可见的槽位排序](../../src/extensions/order.rs)。[来源与安装结果](../../src/extensions/records.rs)按引用和真实目标记录，区分本地引用、复制成功、文件一致、冲突与 CLI 实际加载；不推测旧来源，不做卸载、恢复或链接。仅本机 Claude Code / Codex，不覆盖 Grok 与原版全部管理能力。
 

@@ -272,7 +272,7 @@ impl Settings {
         Ok(())
     }
 
-    fn assign_common(&mut self, tool: Tool, common: String) {
+    pub(crate) fn assign_common(&mut self, tool: Tool, common: String) {
         match tool {
             Tool::Codex => self.codex_common = common,
             Tool::Claude => self.claude_common = common,

@@ -106,7 +106,10 @@ impl Catalog {
         self.key_dialog = None;
         self.layer = Layer::Effective;
         self.shell_choice = None;
-        self.common = None;
+        // 搜索、打开详情和返回都会重置输入焦点，不应顺带销毁通用配置草稿。
+        if let Some(draft) = &mut self.common {
+            draft.focused = false;
+        }
     }
 
     fn reset_results(&mut self) {
@@ -232,9 +235,10 @@ impl Workspace {
             return true;
         }
         if self.in_catalog()
+            && self.catalog.common_input()
             && let Some(draft) = &mut self.catalog.common
         {
-            draft.insert(text);
+            draft.insert(text, self.prefs.lang);
             return true;
         }
         if self.in_catalog() && self.catalog.editing_home {
@@ -254,7 +258,7 @@ impl Workspace {
             return true;
         }
         if !self.in_catalog() || !self.catalog.searching {
-            return false;
+            return self.in_catalog() && self.catalog.common.is_some();
         }
         self.catalog.search.insert(text, 80);
         self.catalog.reset_results();
@@ -276,7 +280,10 @@ impl Workspace {
             return self.document_key(key, cx);
         }
         let surface_shortcut = key.modifiers.control && matches!(name, "1" | "2" | "3");
-        if self.catalog.common.is_some() && !surface_shortcut {
+        if self.catalog.common_input()
+            && !surface_shortcut
+            && !(key.modifiers.control && name == "f")
+        {
             return self.common_key(key, cx);
         }
         let toggle = self.catalog.detail.map(|(id, _)| id).or_else(|| {
@@ -368,6 +375,8 @@ impl Workspace {
         } else if ctrl && name == "n" {
             self.start_provider_editor(self.provider_tool, None, cx);
         } else if ctrl && name == "f" {
+            self.preedit.clear();
+            self.cursor = None;
             self.catalog.searching = true;
             self.catalog.keyboard_focus = false;
             self.catalog.search.all = !self.catalog.search.query.is_empty();
@@ -725,7 +734,13 @@ impl Workspace {
             })
     }
 
-    pub(crate) fn provider_catalog(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+    pub(crate) fn provider_catalog(
+        &self,
+        p: Theme,
+        width: f32,
+        height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let compact = width < 800.;
         let tool = self.provider_tool;
         let heading = self.settings_heading(
@@ -738,7 +753,7 @@ impl Workspace {
         ).child(row().gap(px(10.)).flex_none()
         .child(self.provider_navigation(p,cx))
         .child(div().flex_1())
-        .when(self.catalog.surface == Surface::Catalog && self.catalog.common.is_none(),
+        .when(self.catalog.surface == Surface::Catalog,
             |el| el.child(self.search_providers(compact, p,cx))));
         let tabs = p
             .segmented()
@@ -775,10 +790,11 @@ impl Workspace {
             Surface::Routes => return page.child(body.child(self.provider_routes(p, cx))),
             Surface::Catalog => {}
         }
-        let body = body.child(self.common_panel(tool, p, cx));
-        if self.catalog.common.is_some() {
-            return page.child(body);
-        }
+        // 小窗口或校验提示占用高度时，仍可滚到供应商卡片。
+        let body = body
+            .id("provider-catalog-body")
+            .overflow_y_scroll()
+            .child(self.common_panel(tool, height, p, cx));
         let indices = self.catalog.visible(&self.prefs, tool);
         let count = indices.len();
         let filtering = !self.catalog.search.query.trim().is_empty();
@@ -859,7 +875,7 @@ impl Workspace {
             };
             body.child(
                 col()
-                    .min_h_0()
+                    .min_h(px(126.))
                     .id("provider-empty")
                     .overflow_y_scroll()
                     .items_center()
@@ -913,7 +929,7 @@ impl Workspace {
                 )
                 .track_scroll(&self.catalog.scroll)
                 .flex_1()
-                .min_h_0()
+                .min_h(px(96.))
                 .on_drag_move(cx.listener(Self::scroll_provider_drag)),
             )
         };

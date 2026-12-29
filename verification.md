@@ -1,3 +1,9 @@
+# Windows · 2026-12-29 · 1.5.12 供应商通用配置
+
+- `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo build --locked --bin cli-manager`、`cargo test --workspace --locked`（850 通过、23 忽略）及全目标 Clippy 检查通过，8 项既有警告均在未改动文件。新增测试覆盖草稿与输入焦点、折行和块折叠、上下移动、空内容、非对象 JSON、错误 TOML、敏感值拦截、写入回执失败回滚与重试。
+- 独立 Windows 桌面、合成配置和隔离 Home：中文深色实窗内编辑、折叠、搜索、打开详情返回、刷新取消、校验保存，复核工作区文件及重启后内容。Claude 错误 JSON 禁止保存，切换前确认放弃；Codex 错误 TOML 定位到行。英文浅色复测窄窗、长行注释续行着色、内外滚动和供应商列表。
+- 写失败用单测注入回执，未模拟真实磁盘故障。折叠按常见 TOML 表头与多行 JSON 块识别，不等同完整 Monaco 语法树。未测试 macOS、中文输入法组字或真实账号。无数据迁移，不操作已安装程序及全局 CLI 配置。
+
 # Windows · 2026-12-29 · 1.5.11 Codex 项目续聊
 
 - `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo test --workspace --locked`（845 通过、23 忽略）及 Clippy 全目标检查通过，8 项既有警告在未改动文件中。合成用例覆盖同一旧表名切两套地址及密钥、参数误识别、错误目录、子代理、记录缺失、同名令牌遮蔽和异址/项目认证冲突。

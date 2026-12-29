@@ -144,6 +144,7 @@ impl Workspace {
         cx.notify();
     }
     pub(crate) fn finish_document_save(&mut self, ok: bool) {
+        self.finish_common_save(ok);
         let Some(d) = &mut self.catalog.document else {
             return;
         };

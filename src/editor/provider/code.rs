@@ -34,6 +34,7 @@ impl Slot {
 pub(crate) struct Code {
     pub buffer: Buffer,
     scroll: UniformListScrollHandle,
+    wrap: Option<super::wrap::Wrap>,
     pub error: bool,
     pub touched: bool,
 }
@@ -48,6 +49,7 @@ impl Code {
         Self {
             buffer: Buffer::document(raw),
             scroll: Default::default(),
+            wrap: None,
             error: false,
             touched: false,
         }
@@ -55,11 +57,30 @@ impl Code {
     pub fn raw(&self) -> &str {
         &self.buffer.text
     }
+    pub(crate) fn wrap_config(&mut self, width: f32, toml: bool) {
+        let wrap = self.wrap.get_or_insert_with(Default::default);
+        wrap.refresh(&self.buffer, width, toml);
+    }
+    fn visual(&self, i: usize) -> Option<(usize, Range<usize>)> {
+        match &self.wrap {
+            Some(w) => w.rows.get(i).cloned(),
+            None => self.buffer.lines.get(i).cloned().map(|line| (i, line)),
+        }
+    }
+    fn reveal(&mut self) {
+        if let Some(w) = &mut self.wrap {
+            w.reveal(&self.buffer);
+            self.scroll
+                .scroll_to_item(w.at(self.buffer.caret), gpui::ScrollStrategy::Nearest);
+        } else {
+            self.buffer.reveal_in(&self.scroll);
+        }
+    }
     pub fn insert(&mut self, s: &str) {
         let b = &mut self.buffer;
         self.error = b.edit(s).is_err();
         self.touched |= !self.error;
-        b.reveal_in(&self.scroll);
+        self.reveal();
     }
     pub fn key(&mut self, k: &Keystroke, cx: &mut Context<Workspace>) -> bool {
         let ctrl = k.modifiers.control;
@@ -96,12 +117,23 @@ impl Code {
                 }
                 self.insert("");
             }
+            "up" | "down" | "pageup" | "pagedown" if self.wrap.is_some() => {
+                let height = f32::from(self.scroll.0.borrow().base_handle.bounds().size.height);
+                if let Some(wrap) = &self.wrap {
+                    wrap.vertical(
+                        b,
+                        name,
+                        k.modifiers.shift,
+                        (height / b.line_height()) as usize,
+                    );
+                }
+            }
             "left" | "right" | "up" | "down" | "pageup" | "pagedown" | "home" | "end" => {
                 b.navigate(name, k.modifiers.shift, ctrl)
             }
             _ => return false,
         }
-        self.buffer.reveal_in(&self.scroll);
+        self.reveal();
         cx.notify();
         true
     }
@@ -148,6 +180,9 @@ impl Workspace {
             }
             form.codes.get_mut(&field)
         } else {
+            if slot == Slot::Common && activate {
+                self.catalog.activate_common();
+            }
             self.catalog.code_mut(slot)
         }
     }
@@ -178,9 +213,10 @@ impl Workspace {
             }
         };
         let handle = code.scroll.0.borrow().base_handle.clone();
+        let hint = (slot == Slot::Common).then(|| scroll_hint(&handle, p));
         let list = uniform_list(
             format!("code-{slot:?}"),
-            b.lines.len(),
+            code.wrap.as_ref().map_or(b.lines.len(), |w| w.rows.len()),
             cx.processor(move |ui, range: Range<usize>, _, cx| {
                 let current = if slot == Slot::Startup {
                     ui.editor.as_ref().map(|e| &e.startup)
@@ -203,10 +239,19 @@ impl Workspace {
                 let width =
                     f32::from(code.scroll.0.borrow().base_handle.bounds().size.width).max(80.);
                 range
-                    .filter(|&i| i < b.lines.len())
-                    .map(|i| {
+                    .filter_map(|i| {
+                        let (index, span) = code.visual(i)?;
+                        let caret = code
+                            .wrap
+                            .as_ref()
+                            .map_or_else(|| b.row(), |w| w.at(b.caret));
+                        let fold = code
+                            .wrap
+                            .as_ref()
+                            .filter(|_| span.start == b.lines[index].start)
+                            .and_then(|w| w.fold_state(index));
                         let line = ui
-                            .buffer_line(b, i, active && i == b.row(), p, cx)
+                            .buffer_line(b, (index, span), active && i == caret, p, cx)
                             .id(format!("{slot:?}-{i}"))
                             .min_w(px(width))
                             .pr(px(25.))
@@ -218,14 +263,17 @@ impl Workspace {
                                     w.focus(&ui.focus, cx);
                                     ui.preedit.clear();
                                     if let Some(d) = ui.code_mut(slot, true)
-                                        && i < d.buffer.lines.len()
+                                        && let Some((line, range)) = d.visual(i)
                                     {
-                                        let at =
-                                            d.buffer.position_in(&d.scroll, i, e.position.x.into());
+                                        let at = d.buffer.position_in(
+                                            &d.scroll,
+                                            range,
+                                            e.position.x.into(),
+                                        );
                                         d.buffer.jump(at, e.modifiers.shift);
                                         if e.click_count >= 2 {
-                                            d.buffer.anchor = d.buffer.lines[i].start;
-                                            d.buffer.caret = d.buffer.lines[i].end;
+                                            d.buffer.anchor = d.buffer.lines[line].start;
+                                            d.buffer.caret = d.buffer.lines[line].end;
                                         }
                                     }
                                     cx.notify();
@@ -234,21 +282,51 @@ impl Workspace {
                             .on_mouse_move(cx.listener(move |ui, e: &MouseMoveEvent, _, cx| {
                                 if e.pressed_button == Some(MouseButton::Left)
                                     && let Some(d) = ui.code_mut(slot, false)
-                                    && i < d.buffer.lines.len()
+                                    && let Some((_, range)) = d.visual(i)
                                 {
                                     let at =
-                                        d.buffer.position_in(&d.scroll, i, e.position.x.into());
+                                        d.buffer.position_in(&d.scroll, range, e.position.x.into());
                                     d.buffer.jump(at, true);
                                     cx.notify();
                                 }
                             }));
-                        row().h(px(b.line_height())).child(line)
+                        Some(
+                            row()
+                                .relative()
+                                .h(px(b.line_height()))
+                                .child(line)
+                                .when_some(fold, |row, folded| {
+                                    row.child(
+                                        p.icon_button(
+                                            ("common-fold", index),
+                                            if folded { CHEVRON } else { "ChevronDown" },
+                                        )
+                                        .absolute()
+                                        .left(px(2.))
+                                        .top_0()
+                                        .size(px(17.))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |ui, _, window, cx| {
+                                                cx.stop_propagation();
+                                                window.focus(&ui.focus, cx);
+                                                if let Some(code) = ui.code_mut(slot, true)
+                                                    && let Some(wrap) = &mut code.wrap
+                                                {
+                                                    wrap.toggle(&mut code.buffer, index);
+                                                }
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        )
                     })
                     .collect()
             }),
         )
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .with_width_from_item(Some(b.widest))
+        .with_width_from_item(code.wrap.is_none().then_some(b.widest))
         .track_scroll(&code.scroll)
         .flex_1()
         .min_h_0();
@@ -282,12 +360,13 @@ impl Workspace {
                             ui.preedit.clear();
                             if let Some(d) = ui.code_mut(slot, true) {
                                 d.buffer.jump(d.buffer.text.len(), false);
-                                d.buffer.reveal_in(&d.scroll);
+                                d.reveal();
                             }
                             cx.notify();
                         }),
                     )
-                    .child(list),
+                    .child(list)
+                    .when_some(hint, |el, hint| el.relative().child(hint)),
             )
             .when(code.error, |el| {
                 el.child(text(

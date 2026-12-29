@@ -79,7 +79,7 @@ impl Layout {
     }
 }
 
-fn fit(rest: &str, columns: usize) -> (usize, usize, usize) {
+pub(crate) fn fit(rest: &str, columns: usize) -> (usize, usize, usize) {
     if rest.len() <= columns && rest.is_ascii() && !rest.contains('\t') {
         return (
             rest.len(),
