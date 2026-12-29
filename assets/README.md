@@ -16,3 +16,24 @@
 - `material.rs` 是从 `@baybreezy/file-extension-icon` 0.0.5 的 Material 文件名、后缀和目录映射生成的有序静态表。用 `getMaterialFileIcon` 和 `getMaterialFolderIcon` 的两种展开状态解码 SVG，保留原始 viewBox，缺失时由原始宽高补齐，统一为 48 像素画布。文件与 Git 共用，状态徽标另画。
 
 上述生成数据按键排序，编译时直接嵌入，不从工作目录读取，也不需要 Node 或 `master` 分支参与构建。更新后运行 `cargo test --locked artwork::tests`，检查索引、非空像素和 GPUI 解码。
+
+## 附带插件
+
+`plugins/` 下的 `.fdplug` 编译时嵌入主程序，由 [bundled.rs](../src/plugins/bundled.rs) 在首次启动时安装。源码在独立的[插件仓库](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins)，本仓库只保留打包结果。内置主题的清单还会在插件登记读完之前直接使用，作为所选主题不可用时的后备。
+
+| 插件 | 版本 | SHA-256 |
+| --- | --- | --- |
+| `cli-manager.conversation` 对话模式 | 1.1.0 | `84c26f0f62957dac410379d2f9672ea2ca88fc16be3fc7f070e07fcccbf61eaa` |
+| `cli-manager.themes` 内置主题 | 1.0.0 | `a2da4659a41407054216422bf31e727987b150f47428b706d17765e7841e24c1` |
+
+打包结果是确定的，可用同一份源码复核。更新时在插件仓库改好并提高版本号，重新打包后覆盖这里的文件，再同步 `bundled.rs` 与上表：
+
+```bash
+python plugin-sdk/plugin.py pack <插件仓库>/plugins/cli-manager.conversation --output target/bundled
+```
+
+版本号不变时，已安装的用户收不到更新。
+
+## 像素小宠物
+
+[paint.rs](../src/conversation/pet/paint.rs) 与 [bee.rs](../src/conversation/pet/bee.rs) 中的点阵由 [Tap Code](https://github.com/tapaixx/tapcode) `app/assets/mascots` 的 SVG 逐格转换。其中 Antigravity 的蜂后原样取自 Antigravity CLI 自带的图案，属于 Google，不在 Tap Code 的许可范围内。动作规则与平滑绘制（[motion.rs](../src/conversation/pet/motion.rs)、`paint.rs`）移植自 Red Code 桌面版，由其作者提供。许可与商标说明见 [THIRD-PARTY.txt](THIRD-PARTY.txt)。

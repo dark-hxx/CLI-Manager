@@ -131,6 +131,7 @@ impl Files {
         self.loading_document = false;
         self.preview = None;
         self.typing = false;
+        self.active_diff = None;
         if self.active_draft.take().is_some() {
             self.reclaim_documents();
         }
@@ -202,12 +203,21 @@ impl Files {
 
 impl Workspace {
     pub(crate) fn file_pane_visible(&self) -> bool {
-        self.page == crate::workspace::Page::Desk
-            && self.files.active_draft.as_ref().is_some_and(|k| {
-                Some(k.project) == self.project_id()
-                    && Some(k.root.as_path()) == self.project_dir()
-                    && self.files.drafts.contains_key(k)
-            })
+        if self.page != crate::workspace::Page::Desk {
+            return false;
+        }
+        if self.files.active_diff.as_ref().is_some_and(|key| {
+            Some(key.project) == self.project_id()
+                && Some(key.root.as_path()) == self.project_dir()
+                && self.files.diff_tabs.contains_key(key)
+        }) {
+            return true;
+        }
+        self.files.active_draft.as_ref().is_some_and(|k| {
+            Some(k.project) == self.project_id()
+                && Some(k.root.as_path()) == self.project_dir()
+                && self.files.drafts.contains_key(k)
+        })
     }
 
     pub(super) fn file_keys(&self) -> Vec<Key> {
@@ -218,6 +228,8 @@ impl Workspace {
     pub(crate) fn has_file_tabs(&self) -> bool {
         self.files.drafts.keys().any(|k| {
             Some(k.project) == self.project_id() && Some(k.root.as_path()) == self.project_dir()
+        }) || self.files.diff_tabs.keys().any(|k| {
+            Some(k.project) == self.project_id() && Some(k.root.as_path()) == self.project_dir()
         })
     }
 
@@ -227,11 +239,15 @@ impl Workspace {
         {
             return;
         }
+        self.files.active_diff = None;
         self.open_target(key.path, None, cx);
     }
 
     fn focus_document(&mut self, key: Key, cx: &mut Context<Self>) {
         self.reset_input();
+        self.files.open_serial = self.files.open_serial.wrapping_add(1);
+        self.files.loading_document = false;
+        self.files.active_diff = None;
         if let Some(d) = self.files.drafts.get_mut(&key) {
             d.visited = self.files.open_serial;
         }
@@ -276,6 +292,8 @@ impl Workspace {
             source.as_deref().cloned().zip(doc.stamp)
         } else {
             self.reset_input();
+            self.files.open_serial = self.files.open_serial.wrapping_add(1);
+            self.files.active_diff = None;
             None
         };
         self.files.loading_document = true;
@@ -341,7 +359,23 @@ impl Workspace {
     }
 
     pub(crate) fn resume_file_pane(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.last_document() {
+        let document = self.last_document();
+        let diff = self
+            .files
+            .diff_tabs
+            .values()
+            .filter(|tab| {
+                Some(tab.key.project) == self.project_id()
+                    && Some(tab.key.root.as_path()) == self.project_dir()
+            })
+            .max_by_key(|tab| tab.visited);
+        if let Some(diff) = diff
+            && document
+                .as_ref()
+                .is_none_or(|key| diff.visited > self.files.drafts[key].visited)
+        {
+            self.activate_diff(diff.key.clone(), cx);
+        } else if let Some(key) = document {
             self.activate_file(key, cx);
         }
     }
@@ -359,7 +393,7 @@ impl Workspace {
             .tooltip(p.tip(self.t("关闭文件编辑器", "Close file editor")))
             .on_click(cx.listener(|ui, _, _, cx| {
                 cx.stop_propagation();
-                ui.request_close_documents(ui.file_keys(), cx);
+                ui.request_close_file_session(cx);
             }));
         let tab = row()
             .id("editor-session")
@@ -381,14 +415,8 @@ impl Workspace {
         Some(row().flex_none().child(tab))
     }
 
-    pub(crate) fn file_pane(&self, cx: &Context<Self>) -> Option<Div> {
-        if !self.file_pane_visible() {
-            return None;
-        }
-        let p = self.document_theme();
-        let key = self.files.active_draft.as_ref()?;
-        let draft = self.files.drafts.get(key)?;
-        let tabs = row()
+    pub(super) fn document_tabs(&self, p: Theme, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        row()
             .id("document-tabs")
             .w_full()
             .h(px(32.))
@@ -399,7 +427,7 @@ impl Workspace {
             .overflow_x_scroll()
             .track_scroll(&self.files.tab_scroll)
             .children(self.file_keys().into_iter().map(|k| {
-                let active = &k == key;
+                let active = self.files.active_draft.as_ref() == Some(&k);
                 let name = k
                     .path
                     .file_name()
@@ -468,7 +496,86 @@ impl Workspace {
                         window.focus(&ui.focus, cx);
                         ui.activate_file(k.clone(), cx);
                     }))
-            }));
+            }))
+            .children(
+                self.files
+                    .diff_tabs
+                    .values()
+                    .filter(|tab| {
+                        Some(tab.key.project) == self.project_id()
+                            && Some(tab.key.root.as_path()) == self.project_dir()
+                    })
+                    .map(|tab| {
+                        let k = tab.key.clone();
+                        let close = k.clone();
+                        let middle = k.clone();
+                        let active = self.files.active_diff.as_ref() == Some(&k);
+                        let group = match k.group {
+                            super::DiffGroup::Staged => self.t("已暂存", "Staged"),
+                            super::DiffGroup::Working => self.t("未暂存", "Unstaged"),
+                        };
+                        let name = format!(
+                            "{} · {}",
+                            k.path.file_name().unwrap_or_default().to_string_lossy(),
+                            group
+                        );
+                        row()
+                            .id(format!("diff:{:?}:{}", k.group, k.path.display()))
+                            .h(px(28.))
+                            .rounded_t_md()
+                            .flex_none()
+                            .max_w(px(240.))
+                            .gap(px(6.))
+                            .px(px(9.))
+                            .cursor_pointer()
+                            .border_r_1()
+                            .border_color(rgb(p.line))
+                            .when(active, |el| {
+                                el.bg(rgb(p.bg)).border_t_2().border_color(rgb(p.accent))
+                            })
+                            .when(!active, |el| el.hover(move |s| s.bg(rgb(p.hover))))
+                            .child(icon(CODE, 14., p.blue))
+                            .child(
+                                text(name, 12., if active { p.text } else { p.sub })
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(
+                                p.icon_button("close-diff", CROSS)
+                                    .size(px(18.))
+                                    .tooltip(p.tip(self.t("关闭差异", "Close diff")))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        cx.stop_propagation();
+                                        ui.close_git_diff(&close, cx);
+                                    })),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |ui, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    ui.close_git_diff(&middle, cx);
+                                }),
+                            )
+                            .on_click(cx.listener(move |ui, _, window, cx| {
+                                window.focus(&ui.focus, cx);
+                                ui.activate_diff(k.clone(), cx);
+                            }))
+                    }),
+            )
+    }
+
+    pub(crate) fn file_pane(&self, cx: &Context<Self>) -> Option<Div> {
+        if !self.file_pane_visible() {
+            return None;
+        }
+        let p = self.document_theme();
+        if let Some(key) = self.files.active_diff.as_ref()
+            && let Some(tab) = self.files.diff_tabs.get(key)
+        {
+            return Some(self.diff_tab_pane(tab, p, cx));
+        }
+        let key = self.files.active_draft.as_ref()?;
+        let draft = self.files.drafts.get(key)?;
         Some(
             col()
                 .flex_1()
@@ -477,7 +584,7 @@ impl Workspace {
                 .overflow_hidden()
                 .bg(rgb(p.bg))
                 .child(self.document_header(key, draft, p, cx))
-                .child(tabs)
+                .child(self.document_tabs(p, cx))
                 .child(match &draft.body {
                     Body::Image(picture) => picture.panel(p),
                     Body::Dormant { .. } => {
@@ -612,9 +719,7 @@ impl Workspace {
                 p.icon_button("close-editor", CROSS)
                     .size(px(22.))
                     .tooltip(p.tip(self.t("关闭文件编辑器", "Close file editor")))
-                    .on_click(
-                        cx.listener(|ui, _, _, cx| ui.request_close_documents(ui.file_keys(), cx)),
-                    ),
+                    .on_click(cx.listener(|ui, _, _, cx| ui.request_close_file_session(cx))),
             )
     }
     pub(crate) fn copy_document_reference(&mut self, context: bool, cx: &mut Context<Self>) {

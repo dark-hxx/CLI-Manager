@@ -4,7 +4,12 @@ use serde::{
     Deserialize, Deserializer,
     de::{SeqAccess, Visitor},
 };
-use std::{collections::VecDeque, fmt, path::PathBuf};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, VecDeque},
+    fmt,
+    path::PathBuf,
+};
 
 const MAX_LINE: usize = 256 * 1024;
 const MAX_TURNS: usize = 120;
@@ -13,6 +18,92 @@ const MAX_TEXT: usize = 4_096;
 pub(super) struct Turn {
     pub user: bool,
     pub text: String,
+    // 普通历史不分配预览身份，也不计算记录哈希。
+    metadata: Option<AnswerMetadata>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Answer {
+    pub text: String,
+    pub key: String,
+    pub timestamp: Option<String>,
+    /// 传入 JSONL 切片内从 1 开始的源行号；尾读时不是全局消息索引。
+    pub source_index: usize,
+}
+
+struct AnswerMetadata {
+    key: String,
+    timestamp: Option<String>,
+    source_index: usize,
+}
+
+#[derive(Default)]
+struct AnswerKeys(HashMap<[u8; 32], usize>);
+
+impl AnswerKeys {
+    fn record(
+        &mut self,
+        tool: Tool,
+        record: &Record,
+        line: &[u8],
+        source_index: usize,
+    ) -> Option<AnswerMetadata> {
+        let (namespace, native_id, message) = match (tool, record.kind.as_str()) {
+            (Tool::Claude, "assistant") => (
+                "claude:uuid",
+                record.uuid.as_ref().and_then(serde_json::Value::as_str),
+                record
+                    .message
+                    .as_ref()
+                    .filter(|message| message.role.as_deref() == Some("assistant"))?,
+            ),
+            (Tool::Codex, "response_item")
+                if record.payload.as_ref()?.role.as_deref() == Some("assistant") =>
+            {
+                let message = record.payload.as_ref()?;
+                ("codex:id", message.id.as_deref(), message)
+            }
+            (Tool::Codex, "event_msg")
+                if record.payload.as_ref()?.kind.as_deref() == Some("agent_message") =>
+            {
+                let message = record.payload.as_ref()?;
+                ("codex:id", message.id.as_deref(), message)
+            }
+            _ => return None,
+        };
+        let key = if let Some(id) = native_id.filter(|id| !id.trim().is_empty()) {
+            format!("{namespace}:{id}")
+        } else {
+            // 哈希完整源记录而不是清洗/截断后的正文，时间戳等差异仍参与身份。
+            // 完全相同记录的重复序号仅属于当前切片，尾窗移过重复项时不能保证身份不变。
+            let digest: [u8; 32] = Sha256::digest(line).into();
+            let ordinal = self.0.entry(digest).or_default();
+            *ordinal += 1;
+            let hash = digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            format!("record:{namespace}:{hash}:{ordinal}")
+        };
+        let timestamp = record
+            .timestamp
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                message
+                    .timestamp
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(str::to_owned);
+        Some(AnswerMetadata {
+            key,
+            timestamp,
+            source_index,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -31,6 +122,8 @@ struct Record {
     #[serde(rename = "type")]
     kind: String,
     cwd: Option<String>,
+    uuid: Option<serde_json::Value>,
+    timestamp: Option<serde_json::Value>,
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
     #[serde(rename = "isMeta", default)]
@@ -44,6 +137,7 @@ struct Record {
 #[derive(Deserialize)]
 struct Message {
     id: Option<String>,
+    timestamp: Option<serde_json::Value>,
     model_provider: Option<serde_json::Value>,
     #[serde(alias = "parentThreadId")]
     parent_thread_id: Option<String>,
@@ -129,6 +223,7 @@ fn append(
     body: String,
     limited: &mut bool,
     max_text: usize,
+    metadata: Option<AnswerMetadata>,
 ) {
     if !displayed(&body) {
         return;
@@ -149,11 +244,15 @@ fn append(
         *limited = true;
         turns.pop_front();
     }
-    turns.push_back(Turn { user, text });
+    turns.push_back(Turn {
+        user,
+        text,
+        metadata,
+    });
 }
 
 pub(super) fn parse(tool: Tool, bytes: &[u8], current: impl Fn() -> bool) -> Conversation {
-    parse_with_limit(tool, bytes, current, MAX_TEXT, MAX_LINE)
+    parse_with_limit(tool, bytes, current, MAX_TEXT, MAX_LINE, None)
 }
 
 // 只用于普通头部缺少身份的慢路径；允许大型 session_meta，正文仍按原预算截断。
@@ -168,6 +267,7 @@ pub(super) fn extended_header(
         current,
         MAX_TEXT,
         super::transcript::LINE_LIMIT,
+        None,
     )
 }
 
@@ -190,8 +290,9 @@ pub(crate) fn assistant_answers(
     session: &str,
     bytes: &[u8],
     current: impl Fn() -> bool,
-) -> Option<(Vec<String>, bool)> {
-    let mut data = parse_with_limit(tool, bytes, current, 64 * 1024, MAX_LINE);
+) -> Option<(Vec<Answer>, bool)> {
+    let mut keys = AnswerKeys::default();
+    let mut data = parse_with_limit(tool, bytes, current, 64 * 1024, MAX_LINE, Some(&mut keys));
     // 尾部切片可能不含头部；完整记录中的任何身份冲突均不可忽略。
     data.identity.observe(Some(session));
     if data.identity.value() != Some(session) || data.parent_id.is_some() {
@@ -201,7 +302,15 @@ pub(crate) fn assistant_answers(
         .turns
         .into_iter()
         .filter(|t| !t.user)
-        .map(|t| t.text)
+        .filter_map(|t| {
+            let metadata = t.metadata?;
+            Some(Answer {
+                text: t.text,
+                key: metadata.key,
+                timestamp: metadata.timestamp,
+                source_index: metadata.source_index,
+            })
+        })
         .collect();
     Some((answers, data.limited || data.malformed != 0))
 }
@@ -212,6 +321,7 @@ fn parse_with_limit(
     current: impl Fn() -> bool,
     max_text: usize,
     max_line: usize,
+    mut answer_keys: Option<&mut AnswerKeys>,
 ) -> Conversation {
     let mut data = Conversation::default();
     let mut events = VecDeque::new();
@@ -239,6 +349,9 @@ fn parse_with_limit(
         if record.meta || record.side {
             continue;
         }
+        let metadata = answer_keys
+            .as_deref_mut()
+            .and_then(|keys| keys.record(tool, &record, line, i + 1));
         let msg = match (tool, record.kind.as_str()) {
             (Tool::Claude, "user" | "assistant") => {
                 let Some(msg) = record.message else {
@@ -318,7 +431,14 @@ fn parse_with_limit(
                     _ => continue,
                 };
                 if let Some(body) = event.message {
-                    append(&mut events, user, body, &mut event_limit, max_text);
+                    append(
+                        &mut events,
+                        user,
+                        body,
+                        &mut event_limit,
+                        max_text,
+                        metadata,
+                    );
                 }
                 continue;
             }
@@ -335,6 +455,7 @@ fn parse_with_limit(
             msg.content.0,
             &mut data.limited,
             max_text,
+            metadata,
         );
     }
     // Codex 常同时写 response_item 和 event_msg；后者仅供缺少正式消息的旧记录使用。
@@ -343,4 +464,251 @@ fn parse_with_limit(
         data.limited |= event_limit;
     }
     data
+}
+
+#[cfg(test)]
+mod answer_metadata_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    const SESSION: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn claude(id: Option<&str>, timestamp: Option<&str>, text: &str) -> Value {
+        json!({
+            "type": "assistant", "sessionId": SESSION, "uuid": id,
+            "timestamp": timestamp, "message": {"role": "assistant", "content": text}
+        })
+    }
+
+    fn response(id: Option<&str>, text: &str) -> Value {
+        json!({"type": "response_item", "payload": {
+            "id": id, "type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": text}]
+        }})
+    }
+
+    fn bytes(records: &[Value]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for record in records {
+            serde_json::to_writer(&mut bytes, record).unwrap();
+            bytes.push(b'\n');
+        }
+        bytes
+    }
+
+    fn answers(tool: Tool, records: &[Value]) -> (Vec<Answer>, bool) {
+        assistant_answers(tool, SESSION, &bytes(records), || true).unwrap()
+    }
+
+    #[test]
+    fn native_ids_distinguish_repeated_text_and_survive_rewrites_and_tail_moves() {
+        let records = [
+            claude(Some("first"), Some("2026-12-28T01:00:00Z"), "same"),
+            claude(Some("second"), Some("2026-12-28T01:01:00Z"), "same"),
+        ];
+        let (full, limited) = answers(Tool::Claude, &records);
+        assert!(!limited);
+        assert_eq!(full[0].text, full[1].text);
+        assert_ne!(full[0].key, full[1].key);
+        assert_eq!(full[0].key, "claude:uuid:first");
+        assert_eq!(full[1].timestamp.as_deref(), Some("2026-12-28T01:01:00Z"));
+        assert_eq!((full[0].source_index, full[1].source_index), (1, 2));
+        let (tail, _) = answers(Tool::Claude, &records[1..]);
+        assert_eq!(tail[0].key, full[1].key);
+        assert_eq!(tail[0].source_index, 1);
+        let (rewritten, _) = answers(
+            Tool::Claude,
+            &[claude(Some("second"), None, "updated body")],
+        );
+        assert_eq!(rewritten[0].key, full[1].key);
+        assert_ne!(rewritten[0].text, full[1].text);
+    }
+
+    #[test]
+    fn codex_payload_id_and_available_timestamps_are_preserved() {
+        let mut first = response(Some("msg-1"), "same");
+        first["timestamp"] = json!("2026-12-28T01:00:00Z");
+        let mut second = response(Some("msg-2"), "same");
+        second["payload"]["timestamp"] = json!("2026-12-28T01:01:00Z");
+        let (items, _) = answers(Tool::Codex, &[first, second]);
+        assert_eq!(items[0].key, "codex:id:msg-1");
+        assert_ne!(items[0].key, items[1].key);
+        assert_eq!(items[0].timestamp.as_deref(), Some("2026-12-28T01:00:00Z"));
+        assert_eq!(items[1].timestamp.as_deref(), Some("2026-12-28T01:01:00Z"));
+    }
+
+    #[test]
+    fn fallback_hashes_full_record_and_numbers_only_identical_records() {
+        let first = claude(None, Some("2026-12-28T01:00:00Z"), "same");
+        let second = claude(None, Some("2026-12-28T01:01:00Z"), "same");
+        let records = [first.clone(), second.clone(), first.clone()];
+        let (items, _) = answers(Tool::Claude, &records);
+        assert_eq!(items.len(), 3);
+        assert!(items[0].key.starts_with("record:claude:uuid:"));
+        assert!(items[0].key.ends_with(":1"));
+        assert!(items[2].key.ends_with(":2"));
+        assert_ne!(items[0].key, items[1].key);
+        assert_ne!(items[0].key, items[2].key);
+        assert_eq!(items, answers(Tool::Claude, &records).0);
+        let (shifted, _) = answers(Tool::Claude, &[json!({"type": "ignored"}), first]);
+        assert_eq!(shifted[0].key, items[0].key);
+        assert_eq!(shifted[0].source_index, 2);
+        let (tail, _) = answers(Tool::Claude, &records[1..]);
+        assert_eq!(tail[0].key, items[1].key);
+        // 无原生 ID 且字节完全相同的重复记录在尾窗移动后无法区分，这是局部 ordinal 的边界。
+        assert_eq!(tail[1].key, items[0].key);
+        assert_ne!(tail[1].key, items[2].key);
+    }
+
+    #[test]
+    fn fallback_hash_does_not_use_truncated_or_cleaned_text() {
+        let prefix = "x".repeat(64 * 1024);
+        let (items, limited) = answers(
+            Tool::Claude,
+            &[
+                claude(None, None, &format!("{prefix}a")),
+                claude(None, None, &format!("{prefix}b")),
+            ],
+        );
+        assert!(limited);
+        assert_eq!(items[0].text, items[1].text);
+        assert_ne!(items[0].key, items[1].key);
+        let (items, _) = answers(
+            Tool::Claude,
+            &[claude(None, None, " same "), claude(None, None, "same")],
+        );
+        assert_eq!(items[0].text, items[1].text);
+        assert_ne!(items[0].key, items[1].key);
+    }
+
+    #[test]
+    fn missing_or_non_string_metadata_does_not_invent_time_or_drop_messages() {
+        let mut record = claude(Some(""), None, "answer");
+        record["timestamp"] = json!(12345);
+        record["uuid"] = json!({"unsupported": true});
+        let (items, limited) = answers(Tool::Claude, &[record]);
+        assert!(!limited);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].key.starts_with("record:"));
+        assert_eq!(items[0].timestamp, None);
+    }
+
+    #[test]
+    fn source_indices_include_filtered_invalid_and_blank_source_lines() {
+        let records = [
+            claude(Some("shown"), None, "answer"),
+            claude(Some("empty"), None, "  "),
+            claude(Some("internal"), None, "<system-reminder>hidden"),
+            json!({"type": "user", "sessionId": SESSION,
+                "message": {"role": "user", "content": "question"}}),
+        ];
+        let mut input = b"\xef\xbb\xbf\nnot json\n".to_vec();
+        input.extend(bytes(&records));
+        let (items, limited) = assistant_answers(Tool::Claude, SESSION, &input, || true).unwrap();
+        assert!(limited);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source_index, 3);
+    }
+
+    #[test]
+    fn codex_response_items_still_take_precedence_over_legacy_events() {
+        let event = json!({"type": "event_msg", "timestamp": "event-time", "payload": {
+            "type": "agent_message", "id": "event-id", "message": "answer"
+        }});
+        let (fallback, _) = answers(Tool::Codex, std::slice::from_ref(&event));
+        assert_eq!(fallback[0].key, "codex:id:event-id");
+        assert_eq!(fallback[0].timestamp.as_deref(), Some("event-time"));
+        let (formal, _) = answers(
+            Tool::Codex,
+            &[event.clone(), response(Some("formal"), "answer")],
+        );
+        assert_eq!(formal.len(), 1);
+        assert_eq!(formal[0].key, "codex:id:formal");
+        assert_eq!(formal[0].source_index, 2);
+        // 普通历史按“任何正式消息”决定是否回退，不能改成只看助手消息。
+        let user = json!({"type": "response_item", "payload": {
+            "type": "message", "role": "user", "content": "question"
+        }});
+        assert!(answers(Tool::Codex, &[event, user]).0.is_empty());
+    }
+
+    #[test]
+    fn identity_conflicts_and_codex_parent_sessions_remain_rejected() {
+        let mut other = claude(Some("other"), None, "other answer");
+        other["sessionId"] = json!("22222222-2222-4222-8222-222222222222");
+        assert!(assistant_answers(Tool::Claude, SESSION, &bytes(&[other]), || true).is_none());
+        let child = json!({"type": "session_meta", "payload": {
+            "id": SESSION, "parent_thread_id": "22222222-2222-4222-8222-222222222222"
+        }});
+        assert!(
+            assistant_answers(
+                Tool::Codex,
+                SESSION,
+                &bytes(&[child, response(Some("child-answer"), "hidden")]),
+                || true,
+            )
+            .is_none()
+        );
+        let mut side = claude(Some("side"), None, "hidden");
+        side["isSidechain"] = json!(true);
+        let mut meta = claude(Some("meta"), None, "hidden");
+        meta["isMeta"] = json!(true);
+        assert!(answers(Tool::Claude, &[side, meta]).0.is_empty());
+    }
+
+    #[test]
+    fn turn_and_line_limits_and_cancellation_remain_bounded() {
+        let records = (0..=MAX_TURNS)
+            .map(|i| claude(Some(&format!("id-{i}")), None, "answer"))
+            .collect::<Vec<_>>();
+        let (items, limited) = answers(Tool::Claude, &records);
+        assert!(limited);
+        assert_eq!(items.len(), MAX_TURNS);
+        assert_eq!(items[0].source_index, 2);
+        assert_eq!(items[MAX_TURNS - 1].source_index, MAX_TURNS + 1);
+        let oversized = claude(Some("large"), None, &"x".repeat(MAX_LINE));
+        let (items, limited) = answers(Tool::Claude, &[oversized, records[0].clone()]);
+        assert!(limited);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source_index, 2);
+        let (items, _) =
+            assistant_answers(Tool::Claude, SESSION, &bytes(&records), || false).unwrap();
+        assert!(items.is_empty());
+        let calls = std::cell::Cell::new(0);
+        let input = bytes(&vec![claude(Some("id"), None, "answer"); 300]);
+        let (items, _) = assistant_answers(Tool::Claude, SESSION, &input, || {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(items.last().unwrap().source_index, 128);
+    }
+
+    #[test]
+    fn ordinary_history_projection_stays_unchanged_and_has_no_preview_metadata() {
+        let input = bytes(&[
+            json!({"type": "response_item", "payload": {
+                "type": "message", "role": "user", "content": "question"
+            }}),
+            response(
+                Some("answer"),
+                &format!(" {}\u{0001} ", "x".repeat(MAX_TEXT + 1)),
+            ),
+            json!({"type": "event_msg", "payload": {
+                "type": "agent_message", "message": "duplicate event"
+            }}),
+        ]);
+        let ordinary = parse(Tool::Codex, &input, || true);
+        assert!(ordinary.limited);
+        assert_eq!(ordinary.turns.len(), 2);
+        assert!(ordinary.turns[0].user);
+        assert!(!ordinary.turns[1].user);
+        assert_eq!(ordinary.turns[1].text, format!("{}…", "x".repeat(MAX_TEXT)));
+        assert!(ordinary.turns.iter().all(|t| t.metadata.is_none()));
+        let (preview, limited) = assistant_answers(Tool::Codex, SESSION, &input, || true).unwrap();
+        assert!(!limited);
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].text, "x".repeat(MAX_TEXT + 1));
+    }
 }

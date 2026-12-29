@@ -82,10 +82,63 @@ def paths(files):
 ICONS = ("package", "terminal", "folder", "code", "branch", "palette", "layers",
          "bot", "zap", "server", "activity", "settings")
 MOUNTS = ("plugin-card", "plugin-menu", "palette")
+THEME_COLORS = ("background sidebar navigation panel raised border hover pressed text secondary muted "
+                "accent active primary primaryHover onPrimary error success info")
+SYNTAX_COLORS = "keyword type function number string comment property operator"
+
+
+def contrast(a, b):
+    def luminance(color):
+        rgb = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in rgb)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def themes(items):
+    """The host derives omitted colors and repeats these checks on the result."""
+    def colors(table, mandatory, optional=""):
+        fields(table, mandatory, optional)
+        require(all(isinstance(c, str) and re.fullmatch("#[0-9A-Fa-f]{6}", c) for c in table.values()),
+                "theme colors use #rrggbb")
+
+    require(isinstance(items, list) and len(items) <= 64, "invalid or too many themes")
+    seen = set()
+    for item in items:
+        fields(item, "id title appearance colors", "description syntax terminal")
+        name = item["id"]
+        require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,48}", name) and name not in seen,
+                "invalid or duplicate theme id")
+        seen.add(name)
+        require(label(item["title"], 120) and (item.get("description", "") == "" or label(item["description"], 360)),
+                "invalid theme title")
+        table = item["colors"]
+        colors(table, "background text primary", THEME_COLORS)
+        colors(item.get("syntax", {}), "", SYNTAX_COLORS)
+        light = contrast(table["background"], "#000000") > contrast(table["background"], "#ffffff")
+        require(item["appearance"] == ("light" if light else "dark"),
+                "theme appearance must match its background")
+        surfaces = [table[k] for k in ("background", "panel", "sidebar") if k in table]
+        for key, minimum in (("text", 4.5), ("secondary", 3), ("muted", 2.5)):
+            require(key not in table or all(contrast(table[key], s) >= minimum for s in surfaces),
+                    f"theme {name}: {key} is hard to read")
+        require(contrast(table.get("onPrimary", "#ffffff"), table["primary"]) >= 3 or "onPrimary" not in table,
+                f"theme {name}: button label is hard to read")
+        if "terminal" in item:
+            palette = item["terminal"]
+            fields(palette, "background foreground cursor selection ansi")
+            ansi = palette["ansi"]
+            require(isinstance(ansi, list) and len(ansi) == 16, "terminal themes need 16 ANSI colors")
+            colors({**{k: v for k, v in palette.items() if k != "ansi"}, **{str(i): c for i, c in enumerate(ansi)}},
+                   "background foreground cursor selection", " ".join(map(str, range(16))))
+            require(contrast(palette["foreground"], palette["background"]) >= 4.5,
+                    f"theme {name}: terminal text is hard to read")
 
 
 def contributions(data, kind):
-    fields(data, "", "commands menus settings statusBar")
+    fields(data, "", "commands menus settings statusBar themes")
+    themes(data.get("themes", []))
     commands = data.get("commands", [])
     settings = data.get("settings", [])
     menus = data.get("menus", [])
@@ -151,6 +204,8 @@ def contributions(data, kind):
                     and op["activation"] in ("manual", "onDemand"), "invalid panel action")
         elif op == "native":
             require(kind == "native", "native action requires native plugin")
+        elif isinstance(op, dict) and "view" in op:
+            require(op == {"view": "conversation"} and not item.get("confirm"), "invalid view action")
         else:
             require(isinstance(op, dict) and len(op) == 1
                     and (label(op.get("notify"), 360)
@@ -215,6 +270,9 @@ def presentation(meta, c):
                 limits["settingGroup." + item["key"]] = 96
             for option in item.get("options", []):
                 limits["option." + item["key"] + "." + option["value"]] = 120
+    for item in c.get("themes", []):
+        limits["theme." + item["id"]] = 120
+        limits["themeDesc." + item["id"]] = 360
     if c.get("statusBar"):
         limits["status.text"] = 60
         if "offText" in c["statusBar"]:
@@ -280,6 +338,12 @@ def capabilities(m):
     require(not panels or {"host.services.v1", "ui.panel.v1"} <= set(required),
             "panel actions require panel and host services")
     provider = any(c["action"] == "terminal" for c in commands)
+    chat = any(isinstance(c["action"], dict) and "view" in c["action"] for c in commands)
+    require("terminal.conversation.v1" not in optional and (not chat or "terminal.conversation.v1" in required)
+            and (m["type"] != "resource" or "terminal.conversation.v1" not in seen),
+            "conversation views require terminal.conversation.v1")
+    require("ui.themes.v1" not in optional and (not data.get("themes") or "ui.themes.v1" in required),
+            "theme packs require ui.themes.v1")
     require("ui.panel.live.v1" not in seen or "ui.panel.v1" in seen, "live panels require ui.panel.v1")
     require("ui.panel.v1" not in seen or "host.services.v1" in seen, "panel requires host services")
     require("workspace.binding.v1" not in seen or

@@ -6,7 +6,7 @@ mod cache;
 pub(crate) mod context_composition;
 pub(crate) mod naming;
 mod parse;
-pub(crate) use parse::assistant_answers;
+pub(crate) use parse::{Answer, assistant_answers};
 mod reader;
 mod report;
 mod resume;
@@ -20,6 +20,7 @@ pub(crate) use usage::{Report as DailyReport, today_tokens};
 mod controls;
 mod recovery;
 mod scroll;
+pub(crate) use scroll::pane as scroll_pane;
 mod sidebar;
 mod sources;
 #[cfg(test)]

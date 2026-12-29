@@ -1,8 +1,8 @@
 //! Project fields share one shaped line for painting and mouse hit testing.
 use super::*;
 use gpui::{
-    ContentMask, ElementInputHandler, MouseDownEvent, Pixels, ShapedLine, TextAlign, TextRun,
-    canvas, fill,
+    ContentMask, ElementInputHandler, MouseDownEvent, MouseMoveEvent, Pixels, ShapedLine,
+    TextAlign, TextRun, canvas, fill,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -64,11 +64,19 @@ impl Workspace {
         } else {
             composition.end
         };
-        let selected = all && preedit.is_empty();
+        let selection = line.selection();
+        let selected = line.selected() && preedit.is_empty();
         let placeholder = value.is_empty();
         let shown = if placeholder { hint.to_owned() } else { value };
         let hit = Rc::new(RefCell::new(None::<Hit>));
         let geometry = hit.clone();
+        let dragging = Rc::new(RefCell::new(false));
+        let dragging_start = dragging.clone();
+        let dragging_move = dragging.clone();
+        let dragging_up = dragging.clone();
+        let dragging_up_out = dragging.clone();
+        let hit_down = hit.clone();
+        let hit_move = hit.clone();
         let focus = self.focus.clone();
         let view = cx.entity();
         let input = view.clone();
@@ -114,8 +122,13 @@ impl Workspace {
             move |bounds, (shaped, origin, rect), window, cx| {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     if active && selected && !placeholder {
+                        let start = shaped.x_for_index(selection.start);
+                        let end = shaped.x_for_index(selection.end);
                         window.paint_quad(fill(
-                            Bounds::new(origin, size(shaped.width, px(19.))),
+                            Bounds::new(
+                                point(origin.x + start, origin.y),
+                                size((end - start).max(px(1.)), px(19.)),
+                            ),
                             rgb(p.active),
                         ));
                     }
@@ -155,8 +168,9 @@ impl Workspace {
                     if let Some(editor) = &mut ui.editor
                         && editor.pending.is_none()
                     {
-                        if let Some(hit) = hit.borrow().as_ref() {
-                            editor.fields[index].place_caret(hit.position(event.position.x));
+                        if let Some(hit) = hit_down.borrow().as_ref() {
+                            editor.fields[index].begin_selection(hit.position(event.position.x));
+                            *dragging_start.borrow_mut() = true;
                         }
                         editor.index = index;
                         editor.proxy.blur();
@@ -166,6 +180,33 @@ impl Workspace {
                         cx.stop_propagation();
                         cx.notify();
                     }
+                }),
+            )
+            .on_mouse_move(cx.listener(move |ui, event: &MouseMoveEvent, _, cx| {
+                if *dragging_move.borrow()
+                    && event.pressed_button == Some(MouseButton::Left)
+                    && let Some(editor) = &mut ui.editor
+                    && editor.index == index
+                    && editor.pending.is_none()
+                    && let Some(hit) = hit_move.borrow().as_ref()
+                {
+                    editor.fields[index].extend_selection(hit.position(event.position.x));
+                    cx.notify();
+                }
+                if event.pressed_button.is_none() {
+                    *dragging_move.borrow_mut() = false;
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |_, _, _, _| {
+                    *dragging_up.borrow_mut() = false;
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |_, _, _, _| {
+                    *dragging_up_out.borrow_mut() = false;
                 }),
             )
     }

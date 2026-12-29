@@ -17,7 +17,7 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use conversation::Conversation;
-pub(crate) use conversation::{markdown, markdown_with};
+pub(crate) use conversation::markdown_with;
 use discovery::{Child, Listing};
 pub(crate) use discovery::{
     MAX_GENERATIONS, Source, extra_live, locate, native_filename, oversized_parent, valid_live_id,
@@ -389,6 +389,15 @@ impl Agents {
         (!pane.linked_manually && pane.source.file.as_os_str().is_empty()).then_some(&pane.source)
     }
 
+    /// 有人正等着这份记录：最多再过片刻就找下一次，不等常规间隔。仍受定位窗口限制。
+    pub(crate) fn hurry(&mut self, tab: u64) {
+        if let Some(pane) = self.panes.get_mut(&tab)
+            && pane.source.file.as_os_str().is_empty()
+        {
+            pane.check = pane.check.min(Instant::now() + Duration::from_millis(600));
+        }
+    }
+
     pub(crate) fn shutdown(&mut self) {
         self.channels.clear();
         self.panes.clear();
@@ -745,6 +754,8 @@ impl Workspace {
         pane.arm_close_timer(id, cx);
     }
 }
+
+pub(crate) use discovery::{antigravity_prompts, locate_named, same_cwd, written_since};
 
 pub(crate) fn locate_live(source: &Source) -> Option<Source> {
     discovery::locate(

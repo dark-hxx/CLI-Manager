@@ -96,6 +96,11 @@ impl Workspace {
         event: &KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
+        // 对话视图不处理的按键也不能落进看不见的终端。
+        if self.chat_shown(id) {
+            return false;
+        }
+        self.chat_yield(id);
         let key = &event.keystroke;
         let m = key.modifiers;
         if key.key.eq_ignore_ascii_case("c") && m.control && !m.shift && !m.alt && !m.platform {

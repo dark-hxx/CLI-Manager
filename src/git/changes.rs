@@ -16,6 +16,15 @@ pub(super) struct ChangeList {
     scroll: UniformListScrollHandle,
 }
 
+fn change_stats(stats: super::reader::LineStats) -> Option<(u64, u64)> {
+    match stats {
+        super::reader::LineStats::Counts { added, removed } if added > 0 || removed > 0 => {
+            Some((added, removed))
+        }
+        _ => None,
+    }
+}
+
 fn category(mark: &str) -> usize {
     match mark {
         "?" | "A" => 2,
@@ -108,6 +117,14 @@ impl Workspace {
                     return None;
                 };
                 let tag = change.mark;
+                let name_color = match tag {
+                    "M" => p.blue,
+                    "A" => p.green,
+                    "D" => p.muted,
+                    "U" | "?" => p.red,
+                    "T" => p.blue,
+                    _ => p.text,
+                };
                 let label = if self.git.changes.flat || *depth == 24 {
                     change.path.display().to_string()
                 } else {
@@ -122,13 +139,12 @@ impl Workspace {
                         .min_w_0()
                         .tooltip(p.tip(change.path.display().to_string()))
                         .child(crate::artwork::file(&label, 16.))
-                        .child(
-                            text(label, 12., if tag == "D" { p.red } else { p.text })
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
-                        )
-                        .child(crate::files::git_badge(tag, self, p)),
+                        .child(text(label, 12., name_color).flex_1().min_w_0().truncate())
+                        .child(crate::files::git_badge(tag, self, p))
+                        .when_some(change_stats(change.stats), |row, (added, removed)| {
+                            row.child(text(format!("+{added}"), 10., p.green).flex_none())
+                                .child(text(format!("−{removed}"), 10., p.red).flex_none())
+                        }),
                     change.path.clone(),
                     false,
                     p,
@@ -154,29 +170,53 @@ impl Workspace {
         };
         let key = (Some(group), path);
         let closed = self.git.changes.tree.folded.contains(&key);
+        let group_color = match group {
+            Group::Staged => p.green,
+            Group::Working => p.blue,
+            Group::Untracked => p.red,
+        };
+        let group_icon = match group {
+            Group::Staged => CHECK,
+            Group::Working => PEN,
+            Group::Untracked => ADD,
+        };
+        let group_bg = crate::settings::mix(p.bg, group_color, if heading { 9 } else { 0 });
         Some(
             line.child(
                 base.pl(px(crate::dock::tree_indent(depth.saturating_sub(1))))
-                    .when(heading, |r| r.bg(rgb(p.panel)))
+                    .when(heading, |r| {
+                        r.bg(rgb(group_bg))
+                            .border_l_2()
+                            .border_color(rgb(group_color))
+                    })
                     .when(!heading, |el| {
                         el.tooltip(p.tip(key.1.display().to_string()))
                     })
                     .child(icon(if closed { CHEVRON } else { DOWN }, 12., p.muted))
+                    .when(heading, |r| r.child(icon(group_icon, 12., group_color)))
                     .when(!heading, |r| {
                         r.child(crate::artwork::folder(&label, !closed, 16.))
                     })
                     .child(
-                        text(label, if heading { 11. } else { 12. }, p.sub)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD),
+                        text(
+                            label,
+                            if heading { 11. } else { 12. },
+                            if heading { group_color } else { p.sub },
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD),
                     )
                     .child(
-                        text(count.to_string(), 11., p.muted)
-                            .bg(rgb(p.panel))
-                            .px(px(5.))
-                            .rounded_md(),
+                        text(
+                            count.to_string(),
+                            11.,
+                            if heading { group_color } else { p.muted },
+                        )
+                        .bg(rgb(if heading { p.bg } else { p.panel }))
+                        .px(px(5.))
+                        .rounded_md(),
                     )
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         let list = &mut ui.git.changes;
@@ -418,6 +458,36 @@ impl Workspace {
 }
 
 #[test]
+fn only_available_nonzero_counts_are_shown() {
+    use super::reader::LineStats;
+    for stats in [
+        LineStats::Unavailable,
+        LineStats::NotApplicable,
+        LineStats::Binary,
+        LineStats::Counts {
+            added: 0,
+            removed: 0,
+        },
+    ] {
+        assert_eq!(change_stats(stats), None);
+    }
+    assert_eq!(
+        change_stats(LineStats::Counts {
+            added: 3,
+            removed: 0
+        }),
+        Some((3, 0))
+    );
+    assert_eq!(
+        change_stats(LineStats::Counts {
+            added: 0,
+            removed: 4
+        }),
+        Some((0, 4))
+    );
+}
+
+#[test]
 fn filtering_and_folding_preserve_change_scope() {
     let mut data = Snapshot::default();
     data.items.push(Item::Heading(Group::Working, 3));
@@ -431,6 +501,7 @@ fn filtering_and_folding_preserve_change_scope() {
             path: path.into(),
             mark,
             group: Group::Working,
+            stats: super::reader::LineStats::Unavailable,
         }));
     }
     let mut list = ChangeList::default();

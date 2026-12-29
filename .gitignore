@@ -3,6 +3,8 @@ target/
 /dist/
 /data/
 *.fdplug
+# 随主程序附带的插件包，见 assets/README.md。
+!/assets/plugins/*.fdplug
 /plugin-store/*.key
 /plugin-store/*.pem
 /plugin-store/.env
@@ -42,6 +44,7 @@ __pycache__/
 /.pi/
 
 # Local editor and tool state.
+/.alma/
 /.idea/
 /.serena/
 node_modules/

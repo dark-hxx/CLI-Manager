@@ -7,6 +7,7 @@
 *.json text eol=lf
 *.yaml text eol=lf
 *.rs text eol=lf
+*.fdplug binary
 
 # Trellis: retain appended text when journals meet across worktrees.
 # Union is not record-aware: concurrent uncommitted writers can reuse a

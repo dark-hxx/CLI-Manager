@@ -521,6 +521,7 @@ impl Settings {
         state.right_width = state.right_width.max(300);
         state.history_width = state.history_width.clamp(240, 540);
         state.appearance.prune_retired_shortcuts();
+        state.appearance.adopt_default_theme();
         state.sequence = state.validate()?;
         state.initialize_prices();
         if state.last.and_then(|id| state.project(id)).is_none() {

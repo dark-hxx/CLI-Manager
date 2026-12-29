@@ -6,7 +6,7 @@ pub(crate) struct DocumentMenu {
     cursor: usize,
 }
 
-pub(crate) struct CloseDocuments(Vec<Key>);
+pub(crate) struct CloseDocuments(Vec<Key>, Vec<DiffKey>);
 
 impl CloseDocuments {
     pub(crate) fn description(&self, ui: &Workspace) -> String {
@@ -16,12 +16,17 @@ impl CloseDocuments {
             .filter(|k| ui.files.drafts.get(k).is_some_and(|d| d.dirty()))
             .map(|k| k.path.display().to_string())
             .collect::<Vec<_>>();
-        format!(
-            "{} {}\n{}",
-            ui.t("未保存文件：", "Unsaved files:"),
-            dirty.len(),
-            dirty.into_iter().take(3).collect::<Vec<_>>().join("\n")
-        )
+        if dirty.is_empty() {
+            ui.t("关闭文件与差异标签？", "Close file and diff tabs?")
+                .to_owned()
+        } else {
+            format!(
+                "{} {}\n{}",
+                ui.t("未保存文件：", "Unsaved files:"),
+                dirty.len(),
+                dirty.into_iter().take(3).collect::<Vec<_>>().join("\n")
+            )
+        }
     }
 }
 
@@ -166,9 +171,28 @@ impl Workspace {
         .into_any_element()
     }
 
+    pub(super) fn request_close_file_session(&mut self, cx: &mut Context<Self>) {
+        let keys = self.file_keys();
+        let diffs = self
+            .files
+            .diff_tabs
+            .keys()
+            .filter(|key| {
+                Some(key.project) == self.project_id()
+                    && Some(key.root.as_path()) == self.project_dir()
+            })
+            .cloned()
+            .collect();
+        self.request_close_tabs(keys, diffs, cx);
+    }
+
     pub(super) fn request_close_documents(&mut self, keys: Vec<Key>, cx: &mut Context<Self>) {
+        self.request_close_tabs(keys, Vec::new(), cx);
+    }
+
+    fn request_close_tabs(&mut self, keys: Vec<Key>, diffs: Vec<DiffKey>, cx: &mut Context<Self>) {
         self.menu = None;
-        if keys.is_empty()
+        if (keys.is_empty() && diffs.is_empty())
             || keys
                 .iter()
                 .any(|k| self.files.drafts.get(k).is_none_or(|d| d.saving()))
@@ -178,11 +202,11 @@ impl Workspace {
         }
         if keys.iter().any(|k| self.files.drafts[k].dirty()) {
             self.ask(
-                crate::workspace::Confirm::CloseDocuments(CloseDocuments(keys)),
+                crate::workspace::Confirm::CloseDocuments(CloseDocuments(keys, diffs)),
                 cx,
             );
         } else {
-            self.finish_close_documents(CloseDocuments(keys), cx);
+            self.finish_close_documents(CloseDocuments(keys, diffs), cx);
         }
     }
 
@@ -197,16 +221,26 @@ impl Workspace {
         }) {
             return;
         }
+        let closing_active = self
+            .files
+            .active_draft
+            .as_ref()
+            .is_some_and(|key| request.0.contains(key))
+            || self
+                .files
+                .active_diff
+                .as_ref()
+                .is_some_and(|key| request.1.contains(key));
         for k in request.0 {
             self.files.drafts.remove(&k);
         }
-        if self.files.active_draft.is_some() {
-            if let Some(next) = self.last_document() {
-                self.activate_file(next, cx);
-            } else {
-                self.files.leave_pane();
-                self.reset_input();
-            }
+        for k in request.1 {
+            self.files.diff_tabs.remove(&k);
+        }
+        if closing_active {
+            self.files.leave_pane();
+            self.reset_input();
+            self.resume_file_pane(cx);
         }
         cx.notify();
     }
