@@ -126,6 +126,8 @@ struct View {
     snapshot: Option<Snapshot>,
     failed: bool,
     screen: Screen,
+    /// 状态行上最近一次读到的模型与上下文用量。
+    footer: (Option<screen::Engine>, Option<u8>),
     /// CLI 仍在前台。Windows 上它退出后，同一个 PTY 会回到 PowerShell。
     alive: bool,
     /// 见过 CLI 的进程或界面。终端先启动 Shell，再由它启动 CLI，此前不算退出。
@@ -193,6 +195,7 @@ impl View {
             snapshot: None,
             failed: false,
             screen: Screen::default(),
+            footer: (None, None),
             alive: true,
             begun: false,
             booting: true,
@@ -216,6 +219,22 @@ impl View {
             pet: pet::Pet::default(),
             width: Rc::default(),
         }
+    }
+
+    /// Codex 换到 Max、Ultra 时，用约两秒的动画盖住状态行。读不到时沿用上一次的。
+    fn keep_footer(&mut self, screen: &mut Screen) {
+        if screen.menu.is_some() {
+            return;
+        }
+        let (engine, context) = &mut self.footer;
+        if let Some(shown) = &screen.engine {
+            self.dial.caught_up(shown);
+            *engine = screen.engine.clone();
+        } else {
+            screen.engine.clone_from(engine);
+        }
+        *context = screen.context.or(*context);
+        screen.context = *context;
     }
 
     /// 记下 CLI 进程此刻在不在，返回有没有变化。
@@ -570,6 +589,9 @@ impl Workspace {
         if view.sending {
             // 刚填进输入行的编号清单看起来也像菜单。
             screen.menu = None;
+        }
+        if tool == Tool::Codex {
+            view.keep_footer(&mut screen);
         }
         let drawn = screen.ready || screen.busy || screen.asking || screen.menu.is_some();
         view.begun |= drawn;

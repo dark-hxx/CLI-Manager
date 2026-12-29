@@ -90,11 +90,13 @@ static CLAUDE_INPUT: LazyLock<Regex> = LazyLock::new(|| re(r#"^❯(?:\s+Try "[^"
 static CODEX_FOOTER: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\bfor shortcuts\b|\bfor agents\b|\bcontext left\b"));
 static CODEX_INPUT: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^›(?:\s+(?:Ask Codex to do anything|Message Codex))?$"));
+    LazyLock::new(|| re(r"^[›»](?:\s+(?:Ask Codex to do anything|Message Codex))?$"));
 
 /// 例：`GPT-6.3 Astra high · Standard · Context 0% used`。模型名里可能带有 `·`。
 static CODEX_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^(\S.{1,63}?)\s+(none|minimal|low|medium|high|xhigh|max|ultra)(?:\s+fast)?(?:\s+·.*)?$")
+    re(
+        r"^(\S.{1,63}?)\s+(none|minimal|low|medium|high|xhigh|max|ultra|persistent)(?:\s+fast)?(?:\s+·.*)?$",
+    )
 });
 /// 例：`▝▜█████▛▘  Opus 5.6 with high effort · Claude Max`，只在启动画面出现。
 static CLAUDE_ENGINE: LazyLock<Regex> = LazyLock::new(|| {
@@ -202,7 +204,8 @@ fn menu(lines: &[String]) -> Option<Menu> {
         || found.iter().enumerate().any(|(i, f)| f.number != i + 1)
         || found.iter().filter(|f| f.marked).count() != 1
         || below.clone().count() > 8
-        || below.any(|s| BUSY.is_match(s) || INPUT_FOOTER.is_match(s) || s.starts_with(['❯', '›']))
+        || below
+            .any(|s| BUSY.is_match(s) || INPUT_FOOTER.is_match(s) || s.starts_with(['❯', '›', '»']))
     {
         return None;
     }
@@ -496,7 +499,7 @@ pub(super) fn read(tool: Tool, lines: &[String], cursor: usize) -> Screen {
         .collect();
     let busy = shown
         .iter()
-        .any(|s| BUSY.is_match(s) && !s.starts_with(['❯', '›', '>']));
+        .any(|s| BUSY.is_match(s) && !s.starts_with(['❯', '›', '»', '>']));
     let menu = menu(lines);
     let at = lines.get(cursor).map_or("", |line| unbox(line).1);
     let below = lines
@@ -637,6 +640,31 @@ mod tests {
         // 长清单滚动后只剩一截，编号也不全：不当成菜单，免得选错。
         let scrolled = "  Select Model and Effort\n\n↑\n  8. GPT-6-Luna               Fast\n  9. GPT-5.6-Sol              Legacy\n      GPT-5.6-Terra           Legacy\n›     GPT-5.5                 Legacy\n\n  enter select · esc back\n";
         assert!(at(Tool::Codex, scrolled).menu.is_none());
+    }
+
+    #[test]
+    fn the_highest_codex_levels_change_how_its_footer_looks() {
+        // Codex 0.177.4 换到 Max、Ultra、Persistent 后的真实画面，光标在输入行。
+        let input = |mark: &str, footer: &str| {
+            let rows = format!(
+                "• Model changed\n────────\n{mark} Ask Codex to do anything\n────────\n{footer}\n  ← for agents · ? for shortcuts\n"
+            );
+            read(Tool::Codex, &lines(&rows), 2)
+        };
+        let effort = |screen: &Screen| screen.engine.as_ref().and_then(|e| e.effort.clone());
+        // 动画盖住模型那一行，输入行还在。
+        let playing = input("›", "              M            A            X");
+        assert!(playing.ready && playing.engine.is_none());
+        // Ultra 的输入行换了一个符号。
+        let ultra = input("»", "  GPT-6.3-Astra ultra · /work");
+        assert!(ultra.ready && ultra.menu.is_none());
+        assert_eq!(effort(&ultra).as_deref(), Some("ultra"));
+        let long = input("›", "  GPT-6.3-Astra persistent · /work");
+        assert_eq!(effort(&long).as_deref(), Some("persistent"));
+        // 回复里的编号清单在 Ultra 下也不是菜单。
+        let list =
+            "› 1. 一\n  2. 二\n\n» Ask Codex to do anything\n\n  GPT-6.3-Astra ultra · /work\n";
+        assert!(at(Tool::Codex, list).menu.is_none());
     }
 
     #[test]

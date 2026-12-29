@@ -30,8 +30,8 @@ use std::{
 const GLIDE: Duration = Duration::from_millis(150);
 /// 方向键停下多久就换。连按几下只发一次命令。
 const PAUSE: Duration = Duration::from_millis(600);
-/// Codex 的状态行要过一会儿才更新，这段时间先显示刚选的，单位毫秒。
-const SETTLE: u32 = 3000;
+/// 等 Codex 的状态行写出新值，最多等这么久，单位毫秒。换到 Max、Ultra 时它先播约两秒动画。
+const SETTLE: u32 = 8000;
 const TRACK: f32 = 28.;
 const THUMB: f32 = 18.;
 
@@ -75,6 +75,19 @@ impl Dial {
         self.dragging = false;
     }
 
+    /// 状态行已经写出刚选的值，之后以它为准。
+    pub(super) fn caught_up(&mut self, shown: &Engine) {
+        let effort = shown.effort.as_deref().unwrap_or_default();
+        if self.switched.as_ref().is_some_and(|switched| {
+            let model = switched.model.as_deref();
+            let wanted = switched.effort.as_deref();
+            model.is_none_or(|model| catalog::same(model, &shown.model))
+                && wanted.is_none_or(|wanted| wanted.eq_ignore_ascii_case(effort))
+        }) {
+            self.switched = None;
+        }
+    }
+
     /// 把手这一刻在哪里（0–1），以及是不是还在动。拖着走时紧跟指针。
     fn at(glide: &Cell<Option<Glide>>, to: f32, still: bool, now: Instant) -> (f32, bool) {
         let seen = |g: Glide| {
@@ -109,8 +122,8 @@ fn step(x: f32, left: f32, width: f32, count: usize) -> usize {
     (((x - left) / width.max(1.)).clamp(0., 1.) * last).round() as usize
 }
 
-/// 画一排方块与把手。颜色由淡灰渐变到 CLI 的颜色。
-fn squares(bounds: Bounds<Pixels>, at: f32, ink: u32, p: Theme, window: &mut Window) {
+/// 画一排方块与把手。颜色由淡灰渐变到 CLI 的颜色。`at` 为空时不在任何一档，只画底色。
+fn squares(bounds: Bounds<Pixels>, at: Option<f32>, ink: u32, p: Theme, window: &mut Window) {
     // 对齐到实际像素，任何缩放比例下方块都一样大、边缘清楚。
     let scale = window.scale_factor();
     let snap = |v: f32| (v * scale).round() / scale;
@@ -122,7 +135,7 @@ fn squares(bounds: Bounds<Pixels>, at: f32, ink: u32, p: Theme, window: &mut Win
     let right = f32::from(bounds.right()) - 2.;
     let bottom = f32::from(bounds.bottom()) - 5.;
     let width = (right - left).max(1.);
-    let lit = left + width * at;
+    let lit = left + width * at.unwrap_or(-1.);
     let base = mix(p.panel, p.text, 12);
     let shade = |t: f32| {
         let (from, middle) = (mix(p.panel, p.text, 16), mix(p.panel, ink, 55));
@@ -152,6 +165,7 @@ fn squares(bounds: Bounds<Pixels>, at: f32, ink: u32, p: Theme, window: &mut Win
         }
         x += cell;
     }
+    let Some(at) = at else { return };
     let thumb = Bounds::new(
         point(
             bounds.left() + (bounds.size.width - px(THUMB)) * at,
@@ -176,6 +190,8 @@ pub(super) struct Slider {
     levels: Vec<String>,
     at: usize,
     now: Option<usize>,
+    /// 现在用的不分强弱，不在滑杆上：它的名称。
+    off: Option<String>,
 }
 
 impl Workspace {
@@ -220,11 +236,13 @@ impl Workspace {
         let model = catalog::current(&view.dial.models, &engine.model);
         let levels = catalog::efforts(tool, model, now.as_deref());
         let place = |level: &str| levels.iter().position(|l| l == level);
-        let now = now.as_deref().and_then(place);
-        let at = view.dial.draft.as_deref().and_then(place).or(now);
+        let at = now.as_deref().and_then(place);
+        let draft = view.dial.draft.as_deref().and_then(place);
+        let off = now.filter(|_| at.is_none() && draft.is_none());
         Some(Slider {
-            at: at.unwrap_or(levels.len() / 2),
-            now,
+            at: draft.or(at).unwrap_or(levels.len() / 2),
+            now: at,
+            off: off.map(|level| catalog::title(&level)),
             levels,
         })
     }
@@ -332,12 +350,15 @@ impl Workspace {
         effort: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let claude = self.chat_tool(id) == "Claude";
         let Some(view) = self.chat_mut(id) else {
             return;
         };
         view.dial.close();
         let before = view.dial.switched.take();
         let (old_model, old_effort) = before.map_or((None, None), |s| (s.model, s.effort));
+        // Codex 换模型时可能一起换强度，以它显示的为准。
+        let old_effort = old_effort.filter(|_| claude);
         view.dial.switched = Some(Switched {
             model: model.or(old_model),
             effort: effort.or(old_effort),
@@ -380,14 +401,18 @@ impl Workspace {
         let Some(slider) = self.chat_levels_of(id, view) else {
             return;
         };
-        let level = slider.levels[slider.at].clone();
-        if slider.now == Some(slider.at) {
+        if slider.now == Some(slider.at) || slider.off.is_some() {
             if let Some(view) = self.chat_mut(id) {
                 view.dial.close();
             }
             cx.notify();
             return;
         }
+        let level = slider.levels[slider.at].clone();
+        self.chat_use_effort(id, level, cx);
+    }
+
+    fn chat_use_effort(&mut self, id: u64, level: String, cx: &mut Context<Self>) {
         let claude = self.chat_tool(id) == "Claude";
         let command = if claude {
             format!("/effort {level}")
@@ -597,13 +622,51 @@ impl Workspace {
             ui.chat_draft(id, levels.get(at), cx);
         };
         let done = move |ui: &mut Self, cx: &mut Context<Self>| ui.chat_switch_effort(id, cx);
+        let engine = self.chat_engine(id, view)?;
+        let now = engine.effort.as_deref().map(str::to_ascii_lowercase);
+        let model = catalog::current(&view.dial.models, &engine.model);
+        let modes = catalog::modes(model, now.as_deref());
+        let modes = modes.into_iter().enumerate().map(|(index, mode)| {
+            let on = now.as_deref() == Some(mode.as_str());
+            let (zh, en) = catalog::note(&mode);
+            row()
+                .id(("chat-effort-mode", index))
+                .w_full()
+                .min_w_0()
+                .gap(px(8.))
+                .mt(px(2.))
+                .px(px(9.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(if on { ink } else { p.line }))
+                .when(on, |el| el.bg(rgb(mix(p.panel, ink, 12))))
+                .cursor_pointer()
+                .when(!on, |el| el.hover(move |s| s.border_color(rgb(p.muted))))
+                .child(text(catalog::title(&mode), 12.5, p.text).flex_none())
+                .child(
+                    text(self.t(zh, en), 11.5, p.muted)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .when(on, |el| el.child(icon(CHECK, 12., ink)))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    if on {
+                        ui.chat_dial(id, Panel::Effort, cx);
+                    } else {
+                        ui.chat_use_effort(id, mode.clone(), cx);
+                    }
+                }))
+        });
         Some(
             p.floating_menu(("chat-effort-panel", id))
                 .w(px(280.))
                 .px(px(13.))
                 .py(px(11.))
                 .gap(px(5.))
-                .child(self.chat_slider(id, view, &slider, ink, pick, done, p, cx)),
+                .child(self.chat_slider(id, view, &slider, ink, pick, done, p, cx))
+                .children(modes),
         )
     }
 
@@ -621,7 +684,12 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let level = &slider.levels[slider.at];
-        let (zh, en) = catalog::note(level);
+        let (zh, en) = match slider.off {
+            Some(_) => ("", ""),
+            None => catalog::note(level),
+        };
+        let name = slider.off.clone();
+        let name = name.unwrap_or_else(|| catalog::title(level));
         let small = |label: &'static str| text(label, 11., p.muted);
         col()
             .w_full()
@@ -631,10 +699,7 @@ impl Workspace {
                 row()
                     .gap(px(8.))
                     .child(text(self.t("思考强度", "Effort"), 13., p.text))
-                    .child(
-                        text(catalog::title(level), 13., mix(p.text, ink, 78))
-                            .font_weight(FontWeight::SEMIBOLD),
-                    ),
+                    .child(text(name, 13., mix(p.text, ink, 78)).font_weight(FontWeight::SEMIBOLD)),
             )
             .child(
                 row()
@@ -665,6 +730,7 @@ impl Workspace {
         let count = slider.levels.len();
         let to = slider.at as f32 / count.saturating_sub(1).max(1) as f32;
         let (glide, dragging) = (view.dial.glide.clone(), view.dial.dragging);
+        let off = slider.off.is_some();
         let still = dragging || cx.reduce_motion();
         let ui: Entity<Self> = cx.entity();
         let pick = Rc::new(pick);
@@ -680,11 +746,16 @@ impl Workspace {
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
-                    let (at, moving) = Dial::at(&glide, to, still, Instant::now());
-                    if moving {
-                        window.request_animation_frame();
+                    if off {
+                        glide.set(None);
+                        squares(bounds, None, ink, p, window);
+                    } else {
+                        let (at, moving) = Dial::at(&glide, to, still, Instant::now());
+                        if moving {
+                            window.request_animation_frame();
+                        }
+                        squares(bounds, Some(at), ink, p, window);
                     }
-                    squares(bounds, at, ink, p, window);
                     let (left, width) = (f32::from(bounds.left()), f32::from(bounds.size.width));
                     let place = move |x: Pixels| step(f32::from(x), left, width, count);
                     let (down, chosen) = (ui.clone(), pick.clone());
@@ -746,8 +817,13 @@ impl Workspace {
         let place = |choice: usize| known.iter().position(|(index, _)| *index == choice);
         let slider = Slider {
             levels: known.iter().map(|(_, level)| (*level).to_owned()).collect(),
-            at: place(picked).or_else(|| place(menu.selected)).unwrap_or(0),
+            at: place(picked).unwrap_or(0),
             now: place(menu.selected),
+            // 选的是「More reasoning…」这类，不在滑杆上。
+            off: place(picked).is_none().then(|| {
+                let label = menu.choices[picked].label.as_str();
+                label.split('(').next().unwrap_or(label).trim().to_owned()
+            }),
         };
         let choices: Vec<usize> = known.iter().map(|(index, _)| *index).collect();
         let pick = move |ui: &mut Self, at: usize, cx: &mut Context<Self>| {
@@ -803,6 +879,34 @@ mod tests {
         assert_eq!([at(100.), at(124.), at(126.), at(300.)], [0, 0, 1, 4]);
         assert_eq!([at(-50.), at(900.)], [0, 4]);
         assert_eq!(step(150., 100., 0., 1), 0);
+    }
+
+    #[test]
+    fn the_new_value_gives_way_once_codex_shows_it() {
+        let shown = |effort: &str| Engine {
+            model: "GPT-6.3 Astra".into(),
+            effort: Some(effort.into()),
+        };
+        let mut dial = Dial {
+            switched: Some(Switched {
+                model: None,
+                effort: Some("max".into()),
+                at: 0,
+            }),
+            ..Dial::default()
+        };
+        // 命令刚发出，状态行还是旧的。
+        dial.caught_up(&shown("high"));
+        assert!(dial.switched.is_some());
+        dial.caught_up(&shown("max"));
+        assert!(dial.switched.is_none());
+        dial.switched = Some(Switched {
+            model: Some("gpt-6-luna".into()),
+            effort: None,
+            at: 0,
+        });
+        dial.caught_up(&shown("max"));
+        assert!(dial.switched.is_some());
     }
 
     #[test]

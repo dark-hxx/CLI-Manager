@@ -127,6 +127,11 @@ fn loose(name: &str) -> String {
         .collect()
 }
 
+/// 两种写法是不是同一个模型，忽略大小写与分隔符。
+pub(super) fn same(a: &str, b: &str) -> bool {
+    a == b || (!loose(a).is_empty() && loose(a) == loose(b))
+}
+
 /// 会话现在用的是清单里的哪一个。界面与记录的写法不同，忽略大小写与分隔符。
 pub(super) fn current<'a>(models: &'a [Model], shown: &str) -> Option<&'a Model> {
     let exact = models.iter().find(|m| m.name == shown || m.id == shown);
@@ -138,11 +143,28 @@ pub(super) fn current<'a>(models: &'a [Model], shown: &str) -> Option<&'a Model>
     })
 }
 
-/// 滑杆上的几档，由弱到强。现在用的一档总在里面。
+fn graded(level: &str) -> bool {
+    ORDER.contains(&level)
+}
+
+/// 不分强弱、不放上滑杆的几种，例如 Codex 的 `persistent`（持续处理长任务）。
+pub(super) fn modes(model: Option<&Model>, now: Option<&str>) -> Vec<String> {
+    let known = model.map(|m| m.efforts.as_slice()).unwrap_or_default();
+    let mut modes: Vec<String> = known.iter().filter(|l| !graded(l)).cloned().collect();
+    if let Some(now) = now.filter(|now| usable(now) && !graded(now))
+        && !modes.iter().any(|mode| mode == now)
+    {
+        modes.push(now.to_owned());
+    }
+    modes
+}
+
+/// 滑杆上的几档，由弱到强。现在用的一档总在里面，除非它不分强弱。
 pub(super) fn efforts(tool: Tool, model: Option<&Model>, now: Option<&str>) -> Vec<String> {
     let known = model.map(|m| m.efforts.as_slice()).unwrap_or_default();
-    let mut levels: Vec<String> = if !known.is_empty() {
-        known.to_vec()
+    let known: Vec<String> = known.iter().filter(|l| graded(l)).cloned().collect();
+    let mut levels = if !known.is_empty() {
+        known
     } else {
         let basic: &[&str] = if tool == Tool::Claude {
             &["low", "medium", "high", "xhigh", "max"]
@@ -151,7 +173,7 @@ pub(super) fn efforts(tool: Tool, model: Option<&Model>, now: Option<&str>) -> V
         };
         basic.iter().map(|level| (*level).to_owned()).collect()
     };
-    if let Some(now) = now.filter(|now| usable(now) && !levels.iter().any(|l| l == now)) {
+    if let Some(now) = now.filter(|now| graded(now) && !levels.iter().any(|l| l == now)) {
         let rank = |level: &str| {
             ORDER
                 .iter()
@@ -208,6 +230,10 @@ pub(super) fn note(level: &str) -> (&'static str, &'static str) {
         "ultra" => (
             "最深的推理，并自动把任务分派出去",
             "Deepest reasoning, delegates work on its own",
+        ),
+        "persistent" => (
+            "持续处理耗时长的任务",
+            "Keeps working on long-running tasks",
         ),
         _ => ("", ""),
     }
@@ -280,8 +306,14 @@ mod tests {
         );
         assert_eq!(
             levels(Tool::Codex, Some(&model(&["low"])), Some("persistent")),
-            "low persistent"
+            "low"
         );
+        // 不分强弱的单独列出，不排在「更聪明」那一端。
+        let astra = model(&["low", "max", "ultra", "persistent"]);
+        assert_eq!(levels(Tool::Codex, Some(&astra), None), "low max ultra");
+        assert_eq!(modes(Some(&astra), Some("low")), ["persistent"]);
+        assert_eq!(modes(None, Some("persistent")), ["persistent"]);
+        assert!(modes(None, Some("high")).is_empty());
     }
 
     #[test]

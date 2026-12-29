@@ -95,6 +95,43 @@ fn a_cli_that_has_not_started_yet_is_not_taken_for_one_that_quit() {
 }
 
 #[test]
+fn the_model_stays_on_screen_while_codex_plays_its_animation() {
+    let footer = |model: &str, effort: &str, context| Screen {
+        ready: true,
+        engine: Some(screen::Engine {
+            model: model.into(),
+            effort: Some(effort.into()),
+        }),
+        context,
+        ..Default::default()
+    };
+    let hidden = Screen {
+        ready: true,
+        ..Default::default()
+    };
+    let mut view = View::new();
+    let mut read = |mut screen: Screen| {
+        view.keep_footer(&mut screen);
+        let effort = screen.engine.and_then(|engine| engine.effort);
+        (effort, screen.context)
+    };
+    assert_eq!(read(hidden.clone()), (None, None));
+    let high = (Some("high".to_owned()), Some(3));
+    assert_eq!(read(footer("Astra", "high", Some(3))), high);
+    assert_eq!(read(hidden.clone()), high);
+    // 菜单占用状态行时不补，免得菜单上方还能点模型。
+    let menu = Screen {
+        menu: screen::read(Tool::Codex, &["› 1. A".into(), "  2. B".into()], 0).menu,
+        ..Default::default()
+    };
+    assert!(menu.menu.is_some());
+    assert_eq!(read(menu), (None, None));
+    let ultra = (Some("ultra".to_owned()), Some(3));
+    assert_eq!(read(footer("Astra", "ultra", None)), ultra);
+    assert_eq!(read(hidden), ultra);
+}
+
+#[test]
 fn a_choice_moves_from_the_current_row_then_confirms_once() {
     let answer = |from, to, mode| [moves(from, to, mode), enter(mode)].concat();
     assert_eq!(answer(0, 2, TermMode::NONE), b"\x1b[B\x1b[B\r");
