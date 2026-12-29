@@ -19,16 +19,35 @@ impl View {
         }
         self.0.actions.extend(updates.0.actions);
         self.1.controls.extend(updates.1.controls);
+        self.2.rows.extend(updates.2.rows);
+        self.0.body = self.0.body.trim().to_owned();
+        if self.0.body.len() > 890 {
+            self.0.body = clean(&self.0.body, 890);
+        }
     }
 
     fn arrange(&mut self, primary: &str, menu: &[&str]) {
         let offered = |id: &str| self.0.actions.iter().any(|a| a.id == id);
-        self.2.primary = offered(primary).then(|| primary.into());
+        let main = [
+            "component.upgrade",
+            "component.update",
+            "component.install",
+            "feed.ready",
+            primary,
+        ]
+        .into_iter()
+        .find(|id| offered(id));
+        self.2.primary = main.map(str::to_owned);
         self.2.menu = menu
             .iter()
             .filter(|id| offered(id))
             .map(|id| id.to_string())
             .collect();
+        for id in ["feed.settings", "feed.close", "component.check"] {
+            if offered(id) && main != Some(id) && self.2.menu.len() < 10 {
+                self.2.menu.push(id.into());
+            }
+        }
     }
 
     pub(super) fn info(&mut self, label: &str, value: impl Into<String>, copy: bool) {
@@ -225,17 +244,12 @@ impl App {
         #[cfg(windows)]
         {
             self.updates.stage = running && version.is_some();
-            maintenance = self.package_controls(maintenance, version.as_deref(), running);
+            self.updates.idle = false;
             if self.sources.editing {
                 detail = Some(self.source_editor());
             } else {
-                let mut updates = self.update_card(version.as_deref(), running, false);
-                updates.arrange("component.check", &["feed.back"]);
-                if self.updates.short() {
-                    maintenance.merge_updates(updates);
-                } else {
-                    detail = Some(updates);
-                }
+                maintenance.merge_updates(self.update_card(version.as_deref(), running, false));
+                maintenance = self.package_controls(maintenance, version.as_deref(), running);
             }
         }
         if !view
@@ -461,8 +475,12 @@ impl App {
             {
                 let version = local::installation();
                 self.updates.stage = version.is_some();
+                self.updates.idle = sessions
+                    .as_ref()
+                    .and_then(|v| crate::lan::restart_impact(v).ok())
+                    == Some((0, 0));
                 self.updates.summary(c);
-                if self.updates.short() && !self.sources.editing {
+                if !self.sources.editing {
                     service.merge_updates(self.update_card(version.as_deref(), true, true));
                 }
                 service = self.package_controls(service, version.as_deref(), true);
@@ -504,12 +522,6 @@ impl App {
         #[cfg(windows)]
         if core.is_some() && self.sources.editing {
             board.append(Left, self.source_editor());
-        }
-        #[cfg(windows)]
-        if core.is_some() && !self.sources.editing && !self.updates.short() {
-            let mut updates = self.update_card(local::installation().as_deref(), true, true);
-            updates.arrange("component.check", &["feed.back"]);
-            board.append(Left, updates);
         }
         self.append_project(&mut board, c)?;
         let pair = pair.or_else(|| {

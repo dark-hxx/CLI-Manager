@@ -20,6 +20,7 @@ pub(super) const PANEL: &str = "ui.panel.v1";
 pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
 pub(super) const ROWS: &str = "ui.panel.rows.v1";
+pub(super) const UPGRADE: &str = "component.upgrade.v1";
 pub(super) const PACKAGE: &str = "component.package.v1";
 pub(super) const MANAGED: &str = "runtime.component.v2";
 pub(super) const LEGACY_MANAGED: &str = "runtime.component.v1";
@@ -43,6 +44,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | MANAGED
             | LEGACY_MANAGED
             | PACKAGE
+            | UPGRADE
             | SELECTION
             | PROJECTS
             | BINDING

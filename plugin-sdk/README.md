@@ -139,6 +139,8 @@ python -B plugin-sdk/plugin.py pack demo-panel --output local-test
 
 ### 确认式项目交换与受管组件
 
+- **1.5.13 起可选**：同时要求 `component.package.v1` 和 `runtime.component.v2`，并声明可选 `component.upgrade.v1`。仅在 HostContext 报告支持时提供显式确认按钮 `component.upgrade`，否则仍分步操作。用户授权一次 GitHub 资产下载、核验、更新并重启。首次回复必须是具体资产请求或普通面板/消息，不得直接请求独立启动。仅成功取得文件后，插件核验并暂存，确认本机状态仍适用，才可在本次 `releaseFile` 返回一次 `Reply::Component`；宿主复核包并固定以 `component.restart` 调用该插件，结果走 `componentResult`。失败、迟到或重复回调不得重启。旧操作的授权不变。
+
 下列保留 ID 只能由当前面板的 `confirm:true` 非粘贴按钮触发。宿主显示授权范围，按项目和面板一次性消费，不接受定时轮询或输入控件冒充按钮。
 
 - `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 用户确认范围内非 SSH 项目的 id、name、path（60 KiB 内）；`workspace.resume` 仅交付当前项目 id。无供应商编号、密钥、启动脚本或其他环境。

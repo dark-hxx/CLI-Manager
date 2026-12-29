@@ -70,7 +70,13 @@ fn isolated_service_cycle() -> Result<()> {
             .env("PATH", Path::new(&system).join("System32"))
             .envs(["USERPROFILE", "TMP", "TEMP"].map(|k| (k, tmp.path())))
             .current_dir(tmp.path())
-            .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+            // A restricted CI job may keep the whole fixture, including Core, inside
+            // the test job. This mode tests switching, not independent job creation.
+            .creation_flags(if std::env::var_os("TAP_QA_CONTAINED").is_some() {
+                CREATE_NO_WINDOW
+            } else {
+                CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB
+            })
             .stdin(Stdio::piped());
         if action == "fixture.activation.failure" {
             worker.env("TAP_QA_FAIL_STAGED_START", "1");

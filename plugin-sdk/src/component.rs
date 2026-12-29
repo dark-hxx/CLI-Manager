@@ -69,6 +69,7 @@ pub(super) fn grant(action: &str, component: Option<bool>) -> io::Result<()> {
                 | "component.check"
                 | "component.install"
                 | "component.update"
+                | "component.upgrade"
                 | "component.uninstall"
         );
     if reserved.then_some(true) != component {
@@ -83,7 +84,7 @@ pub(super) fn callback(action: &str, reply: &Value) -> io::Result<Option<&'stati
         Some("githubRelease")
             if matches!(
                 action,
-                "component.check" | "component.install" | "component.update"
+                "component.check" | "component.install" | "component.update" | "component.upgrade"
             ) =>
         {
             Some("releaseFile")

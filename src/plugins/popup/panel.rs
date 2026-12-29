@@ -177,6 +177,7 @@ fn approval_action<'a>(id: &str, label: &'a str, lang: crate::model::Language) -
         "component.start" => lang.t("启动", "Start"),
         "component.restart" => lang.t("重启", "Restart"),
         "component.uninstall" => lang.t("卸载", "Uninstall"),
+        "component.upgrade" => lang.t("更新并重启", "Update and restart"),
         "component.update" => lang.t("更新", "Update"),
         "component.install" => lang.t("安装", "Install"),
         "component.check" => lang.t("检查更新", "Check"),
