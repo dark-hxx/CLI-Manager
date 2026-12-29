@@ -521,12 +521,22 @@ impl Host {
                 match process.invoke(method, params, binding).and_then(|reply| {
                     let reply = if let Some(action) = component {
                         #[cfg(windows)]
+                        let reply = super::exchange::manage(process, action, &exchange, reply)?;
+                        #[cfg(windows)]
                         if reply["service"] == "componentV2"
                             && matches!(
                                 action.as_str(),
-                                "component.start" | "component.restart" | "component.listen"
+                                "component.start"
+                                    | "component.restart"
+                                    | "component.listen"
+                                    | "component.upgrade"
                             )
                         {
+                            let action = if action == "component.upgrade" {
+                                "component.restart"
+                            } else {
+                                action.as_str()
+                            };
                             let outcome = (|| -> Result<()> {
                                 let exe = self.store.checked(&record.manifest, record.origin)?;
                                 let storage = self.store.storage(id)?;
@@ -538,10 +548,10 @@ impl Host {
                                 None,
                             )?
                         } else {
-                            super::exchange::manage(process, action, exchange, reply)?
+                            reply
                         }
                         #[cfg(not(windows))]
-                        super::exchange::manage(process, action, exchange, reply)?
+                        super::exchange::manage(process, action, &exchange, reply)?
                     } else {
                         reply
                     };

@@ -156,6 +156,7 @@ struct App {
     #[cfg(windows)]
     service_pending: Option<bool>,
     rows: bool,
+    combined: bool,
     version_details: bool,
     last_board: Option<View>,
     device_page: usize,
@@ -184,12 +185,13 @@ impl App {
         #[cfg(windows)]
         if id.starts_with("source.") {
             if matches!(id, "source.edit" | "source.local" | "source.zip") {
-                self.updates.target = None;
+                self.updates.clear();
             }
             let message = match self.sources.edit(id, text.as_deref()) {
                 Ok((zh, en)) => {
                     if id == "source.save" {
                         self.updates = updates::Updates::load(&self.sources.active);
+                        self.updates.manual = true;
                     }
                     self.t(zh, en).to_owned()
                 }
@@ -207,6 +209,7 @@ impl App {
             *self = Self {
                 english: self.english,
                 rows: self.rows,
+                combined: self.combined,
                 project: self.project,
                 #[cfg(windows)]
                 sources: std::mem::take(&mut self.sources),
@@ -464,6 +467,7 @@ impl Plugin for App {
             return Ok("Stale operation".into());
         };
         let file = file.map_err(anyhow::Error::msg);
+        let upgrade = self.updates.pending_restart.take();
         let result = if pending.checking() {
             let message = self
                 .updates
@@ -471,12 +475,23 @@ impl Plugin for App {
             self.notice(&message)
         } else {
             let done = file.and_then(|path| pending.finish(Some(&path), self.english));
+            if let Some(expected) = upgrade
+                && done.is_ok()
+            {
+                self.updates.clear();
+                let result = self.after_download(expected);
+                return Ok(match result {
+                    Ok(request) => request,
+                    Err(e) => self.render("component.done", Err(e)),
+                });
+            }
             self.package_done(done)
         };
         Ok(self.render("component.done", result))
     }
     fn context(&mut self, ctx: sdk::HostContext) -> io::Result<()> {
         self.rows = ctx.supports("ui.panel.rows.v1");
+        self.combined = ctx.supports("component.upgrade.v1");
         self.english = ctx.presentation.is_some_and(|p| p.locale == "en-US");
         Ok(())
     }
@@ -499,7 +514,7 @@ impl Plugin for App {
         if error.is_none() && switch.is_some() {
             local::deployment::Switch::forget_stage();
             self.updates.staged = None;
-            self.updates.target = None;
+            self.updates.clear();
         }
         self.updates.previous = local::deployment::Switch::previous();
         self.updates.rollback = false;
@@ -530,7 +545,11 @@ impl Plugin for App {
         #[cfg(windows)]
         if matches!(
             action,
-            "component.check" | "component.install" | "component.update" | "component.uninstall"
+            "component.check"
+                | "component.install"
+                | "component.update"
+                | "component.uninstall"
+                | "component.upgrade"
         ) {
             self.offered.clear();
             if action == "component.update"
@@ -553,11 +572,21 @@ impl Plugin for App {
                     ..Default::default()
                 };
             }
-            let operation = if action == "component.install" && self.updates.stage {
-                "stage"
+            let upgrade = if action == "component.upgrade" {
+                let installed = local::installation().unwrap_or_default();
+                match self.updates.upgrade_plan(&installed) {
+                    Ok(plan) => Some(plan),
+                    Err(e) => return Ok(self.render(action, Err(e))),
+                }
             } else {
-                action
+                None
             };
+            let operation =
+                if upgrade.is_some() || (action == "component.install" && self.updates.stage) {
+                    "stage"
+                } else {
+                    action
+                };
             let pending = match local::deployment::Pending::prepare(operation, source) {
                 Ok(p) => p,
                 Err(e) => return Ok(self.render(action, Err(e))),
@@ -568,8 +597,12 @@ impl Plugin for App {
             }
             return Ok(match pending.request() {
                 Ok(Some(request)) => {
+                    self.updates.pending_restart = upgrade;
                     self.maintenance = Some(pending);
                     request
+                }
+                Ok(None) if upgrade.is_some() => {
+                    self.render(action, Err(anyhow::anyhow!("Expected a GitHub release")))
                 }
                 Ok(None) => {
                     let result = self.package_done(pending.direct(self.english));

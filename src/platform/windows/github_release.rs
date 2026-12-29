@@ -39,7 +39,7 @@ fn endpoint(action: &str, reply: serde_json::Value) -> Result<(String, bool)> {
             format!("https://api.github.com/repos/{repo}/releases?per_page=20"),
             false,
         )),
-        ("component.install" | "component.update", Some((tag, name)))
+        ("component.install" | "component.update" | "component.upgrade", Some((tag, name)))
             if part(&tag) && part(&name) =>
         {
             Ok((

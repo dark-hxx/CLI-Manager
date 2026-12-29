@@ -1,6 +1,6 @@
 //! The host supplies the consent text, never the plugin. A poll or control
 //! with the same id cannot exercise a button grant.
-use super::capabilities::{MANAGED, PACKAGE, PROJECTS, SELECTION};
+use super::capabilities::{MANAGED, PACKAGE, PROJECTS, SELECTION, UPGRADE};
 use crate::model::{Language, Settings};
 #[cfg(windows)]
 use anyhow::Context;
@@ -162,6 +162,7 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
             "分享当前项目编号并续聊？未运行的会话将启动 CLI。",
             "Share the current project ID and resume? An inactive session will launch its CLI.",
         ),
+        "component.upgrade" => lang.t("从所选 GitHub 来源下载、核验并更新组件，随后独立重启服务？设备会短暂断开，退出应用后服务仍运行。仅允许可信插件和来源。", "Download, verify and update from the selected GitHub source, then restart independently? Devices briefly disconnect. Service stays online after exit. Trusted plugins and sources only."),
         "component.check" => lang.t("允许插件通过 GitHub 检查组件更新？", "Allow the plugin to check GitHub for updates?"),
         "component.install" => lang.t("允许插件从所选来源下载、核验并安装本机组件？仅使用可信来源。", "Download, verify and install from the selected source? Trusted sources only."),
         "component.update" => lang.t("允许插件从所选来源更新已停止的本机组件？保留数据。仅使用可信来源。", "Update the stopped component from the selected source and keep data? Trusted sources only."),
@@ -203,7 +204,7 @@ impl Exchange {
             #[cfg(windows)]
             proxy: if matches!(
                 action,
-                "component.install" | "component.update" | "component.check"
+                "component.install" | "component.update" | "component.check" | "component.upgrade"
             ) {
                 prefs.connections.market_proxy()
             } else {
@@ -264,8 +265,18 @@ pub(super) fn authorize(
     }
     if matches!(
         action,
-        "component.check" | "component.install" | "component.update" | "component.uninstall"
+        "component.check"
+            | "component.install"
+            | "component.update"
+            | "component.uninstall"
+            | "component.upgrade"
     ) {
+        if action == "component.upgrade" {
+            ensure!(
+                m.requests(UPGRADE) && m.requires.iter().any(|cap| cap == MANAGED),
+                "Missing upgrade or service capability"
+            );
+        }
         ensure!(
             cfg!(windows) && m.requires.iter().any(|cap| cap == PACKAGE),
             "请升级插件后管理组件 / Update the plugin to manage packages"
@@ -299,16 +310,24 @@ pub(super) fn authorize(
 pub(super) fn manage(
     process: &mut super::runtime::Process,
     action: &str,
-    exchange: Exchange,
+    exchange: &Exchange,
     reply: Value,
 ) -> Result<Value> {
     #[cfg(windows)]
     if matches!(
         action,
-        "component.check" | "component.install" | "component.update" | "component.uninstall"
+        "component.check"
+            | "component.install"
+            | "component.update"
+            | "component.uninstall"
+            | "component.upgrade"
     ) {
-        // Never route package replies (including legacy Manage) to the service launcher.
+        // The only upgrade continuation is a fresh ticket AFTER a successful asset transfer.
         if reply["service"] != "githubRelease" {
+            ensure!(
+                reply["service"] != "componentV2",
+                "Unexpected service ticket"
+            );
             return Ok(reply);
         }
         ensure!(action != "component.uninstall", "Unexpected download");
@@ -334,7 +353,15 @@ pub(super) fn manage(
             }
             Err(err) => json!({"error":err.to_string()}),
         };
-        return process.invoke("releaseFile", params, None);
+        let response = process.invoke("releaseFile", params, None)?;
+        if response["service"] == "componentV2" {
+            ensure!(
+                action == "component.upgrade" && download.is_ok(),
+                "Unexpected restart"
+            );
+            report("restart");
+        }
+        return Ok(response);
     }
     #[cfg(not(windows))]
     let _ = (process, action, exchange, &reply);
@@ -367,6 +394,27 @@ fn reserved_actions_require_manifest_and_explicit_button_grant() {
             super::services::CAPABILITY.into(),
         ];
         service.validate_declarations().unwrap();
+        let mut upgrade = service.clone();
+        let approved = |m: &super::Manifest, confirm| {
+            authorize(
+                m,
+                "component.upgrade",
+                confirm,
+                &mut grants(),
+                &mut json!({}),
+            )
+            .is_ok()
+        };
+        upgrade.optional.push(UPGRADE.into());
+        assert!(!approved(&upgrade, true));
+        upgrade.requires.push(PACKAGE.into());
+        assert!(!approved(&upgrade, false));
+        assert!(approved(&upgrade, true));
+        upgrade.optional.clear();
+        assert!(!approved(&upgrade, true));
+        upgrade.optional.push(UPGRADE.into());
+        upgrade.requires.retain(|c| c != MANAGED);
+        assert!(!approved(&upgrade, true));
         for id in [
             "component.start",
             "component.stop",

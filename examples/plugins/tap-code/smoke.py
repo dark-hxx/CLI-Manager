@@ -401,6 +401,8 @@ def exercise(core, plugin, job, cwd, env, reader):
     check(any(a["id"] == "manual" for a in initial["actions"]), "manual fallback")
     check(all(a["confirm"] for a in initial["actions"] if a["id"] == "authorize"), "explicit grant")
     check(any(a["id"] == "component.check" and a["confirm"] for a in initial["actions"]), "update entry")
+    check("feed.settings" in maintenance["details"]["menu"] and "feed.channel" not in maintenance["items"], "channel in menu")
+    rpc.panel("feed.settings")
     rpc.panel("feed.channel", text="official")
     response = rpc.rpc("panelAction", action="component.check", binding=1, component=True)
     check(response == {"service": "githubRelease", "repository": "tapaixx/tapcode", "asset": None}, "plugin chooses release source")
@@ -436,6 +438,7 @@ def exercise(core, plugin, job, cwd, env, reader):
     local = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
     check(any(a["id"] == "component.check" for a in local["actions"]), "ZIP must not hide online checks")
     before = (cwd / "core-source.json").read_bytes()
+    rpc.panel("feed.settings")
     rpc.panel("feed.channel",text="fork")
     rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
     request=rpc.rpc("panelAction", action="component.check", binding=1, component=True)
@@ -443,6 +446,7 @@ def exercise(core, plugin, job, cwd, env, reader):
     index.write_text("[]", encoding="utf8")
     empty=rpc.rpc("releaseFile", path=str(index.resolve()))
     check("暂无" in str(empty) and not any(a["id"]=="feed.select" for a in empty["actions"]), "empty fork does not fall back")
+    rpc.panel("feed.settings")
     rpc.panel("feed.channel",text="custom")
     rpc.panel("feed.repo",text="demo/core")
     request=rpc.rpc("panelAction", action="component.check", binding=1, component=True)
@@ -451,7 +455,8 @@ def exercise(core, plugin, job, cwd, env, reader):
           dict(name="tap-code-kernel-"+v+"-windows-x64.zip",digest="sha256:"+"a"*64)]) for v in ("pre-0.0.7","pre-0.0.10")]
     index.write_text(json.dumps(rows),encoding="utf8")
     ready=rpc.rpc("releaseFile", path=str(index.resolve()))
-    check("Test change" in str(ready) and "GitHub pre-0.0.10" in str(ready),"ordered release notes")
+    check("Test change" not in str(ready) and "GitHub pre-0.0.10" in str(ready),"compact release")
+    check("Test change" in str(rpc.panel("feed.details")), "release notes on demand")
     rpc.panel("feed.version",text="1")
     selected=rpc.panel("feed.select")
     check(any(a["id"] in ["component.install","component.update"] and "pre-0.0.7" in a["label"] for a in selected["actions"]),"selected target")
@@ -459,12 +464,10 @@ def exercise(core, plugin, job, cwd, env, reader):
     rpc.panel("feed.select")
     rpc.panel("source.edit")
     cancelled = rpc.panel("source.cancel")
-    check(any(a["id"] == "feed.select" for a in cancelled["actions"]) and
-          not any(a["id"] == "feed.cancel" or
-                  (a["id"] in ("component.install", "component.update") and "pre-0.0.7" in a["label"])
-                  for a in cancelled["actions"]),
+    check("pre-0.0.7" not in str(cancelled) and "feed.cancel" not in str(cancelled),
           "manual source editor clears the temporary target")
     check((cwd / "core-source.json").read_bytes()==before, "checks and cancel must never overwrite offline source")
+    rpc.panel("feed.settings")
     rpc.panel("feed.channel", text="official")
     print("Channels: ZIP, fork, custom, empty feed, version selection and cancellation OK")
     rpc.panel("source.edit")

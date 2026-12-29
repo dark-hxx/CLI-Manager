@@ -224,7 +224,7 @@ impl App {
             )
             .action(
                 "source.edit",
-                self.t("版本与下载来源", "Version & download source"),
+                self.t("手动安装指定版本", "Install a specific version"),
             );
         let pending = self
             .updates
@@ -239,6 +239,8 @@ impl App {
         let default_on_fork = *source == Source::default()
             && installed.is_some_and(|v| v.contains("-fardock.") || v.starts_with("dev-"));
         if self.updates.target.is_none()
+            && (installed.is_none() || self.updates.manual)
+            && !self.updates.browsing()
             && !pending
             && !previous
             && !default_on_fork
