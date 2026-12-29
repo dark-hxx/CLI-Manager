@@ -19,6 +19,9 @@ target/
 /docs/**/*.webp
 /docs/**/*.mp4
 /docs/**/*.webm
+# README 展示图片（微信二维码与后续 GPUI 截图）。
+!/docs/img/
+!/docs/img/**
 
 # Keep shared assistant configuration and hooks, not local working files.
 /.codex/*
