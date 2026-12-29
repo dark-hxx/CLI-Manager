@@ -9,6 +9,46 @@
 - 离屏渲染真实工作区，用真实的 Antigravity CLI 1.6.4 与另外两个 CLI 的替身核对了：发送、排队与插队、翻看历史、模型清单与面板、强度滑杆与选择菜单、确认、改跑其他 CLI 后退回终端。
 - 未验证：Windows 与 macOS 实窗、WSL。GitNexus 索引不存在，影响范围改用源码与全文搜索核对。
 
+# Windows · 2026-12-29 · 1.5.12 合并版重新打包
+
+- 从相同源码树（`71c1415` / `27e26ac`）构建，补齐 9 个 RaTeX 0.1.16 依赖缺失的 MIT 声明。逐项核对官方提交 `9085bdd` 的许可正文，名称、版本或仓库不匹配时仍拒绝。未实测 macOS 打包。
+- Windows x64 Release 编译 3 分 37 秒，打包约 37 秒。隔离安装脚本通过；替换同版本旧包后复核 NSIS CRC、版本及 ZIP 内程序、第三方声明和市场配置。隔离桌面从便携包启动，检查主题商店入口及「供应商 → 路由 → Codex」队列回显并退出，未操作实际安装或用户数据。
+- 安装包 SHA-256：`BE1DB28D4A92F4263524BB5B0E53A6C2162D7538BAD550BDC3551C0BF288DCBC`；便携包 SHA-256：`51505F02CB10A844C96AA0BF9A4B4690FF4CAFE156D1AEDD2FD7A509F7AF48BD`。
+
+# Windows · 2026-12-29 · 合并对话模式、主题和 Git 差异与 1.5.12 供应商功能
+
+- 合并 `6572149` 和 `ed0ea28`。同时保留编辑器折行接口与高亮模块的可见性；Cargo 重新区分依赖图中两个同名的 thiserror 版本，未升级版本。下方路由验收记录对应合并前的构建，合并版校验值见上方。
+- `cargo fmt --all -- --check` 和 `cargo check --workspace --locked` 通过（远端 find.rs 有 8 项未使用导入或变量警告）。首次全量并发测试有一项终端退出与临时文件清理断言超时；不修改用例，单独复测通过，`cargo test --workspace --locked -- --test-threads=4` 复测 1043 通过、25 忽略。另单独运行两项原生 CLI 中转用例，Codex、Claude Code 均通过。未在本机验证 macOS。
+
+# Windows · 2026-12-29 · 1.5.12 路由队列与本机中转
+
+- `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo test --workspace --locked`（875 通过、25 忽略）、全目标 Clippy（8 条既有警告）通过。回环验证覆盖认证、接口白名单、模型及角色映射、请求头隔离、重定向、429 切换、重试上限、冷却与探测、流中断不重放、地址变化拒绝、关闭及 WSL 分支不启用。首次 Windows 测试夹具继承了非阻塞模式，改为阻塞读取并设超时后通过。
+- 单独运行 `cargo test --locked --bin cli-manager -- provider::relay::tests::real_ --ignored --test-threads=1`，两项通过。临时 Home、合成密钥与回环服务，经真实 ConPTY 分别运行 Codex exec 和 Claude Code --bare -p，核对主端 429 后备用端收到独立凭据，CLI 显示备用端的 SSE 回复。未访问真实供应商；未验证 macOS、线上代理、真实账单和所有 CLI 版本。
+- 隔离桌面中文深色实窗操作入队、换序、修改重试次数、取消和确认自动模式；正式构建英文浅色窄窗重启后队列及参数保留，关闭后切换手动模式，检查目录序号。未操作用户安装版。旧工作区默认关闭；回退先关闭中转并结束相应终端，再使用 1.5.11。应用级全局配置若有修改应先在新版单独还原。
+- 既有 HTTP 工具不提供双向流式转发，新增 Hyper、Tokio、Reqwest/Rustls 和流适配依赖。锁文件保留原依赖版本。Windows release 构建 1 分 51 秒，复用产物打包约 22 秒，正式安装包与便携包通过版本、许可和内容校验。另用 `scripts/test-installer.py` 隔离回归安装、升级、快捷方式、卸载保留数据；发行目录保留 1.5.11 和 1.5.12。
+
+# Windows · 2026-12-29 · 1.5.12 供应商目录与 CLI Home
+
+- `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo build --locked --bin cli-manager`、`cargo test --workspace --locked`（867 通过，23 忽略）、`cargo clippy --workspace --all-targets --locked` 完成，8 条既有警告位于未改动文件。导入与全局配置定向测试 17 项通过，覆盖来源变更、歧义密钥、认证冲突、链接、并发、中断、第二个文件写入失败和损坏备份。
+- Windows 隔离桌面，合成 SQLite、工作区与两套临时 Home。中文深色实窗从系统选取文件到勾选供应商、通用配置和密钥、HTTP 确认，核对工作区无测试密钥明文。Codex 预览后外部编辑阻止应用；重新预览确认写入、刷新当前标识、核对停用与删除保护，从卡片再次检查无差异。重启还原后保留应用前的外部注释并移除新建的 auth.json。Claude Code 从详情应用，复核无关环境字段保留。英文浅色窄窗复查目录标识、CLI Home、还原差异和 Esc 取消。
+- 导入只新增所选内容，不迁移历史数据。全局应用在同一 Home 按工具保留上一次加密备份；用「还原上次备份」回退，不覆盖外部编辑。逐文件替换不保证其他进程同时看到两份新文件。未测试 macOS、真实账号或在线请求，未操作用户安装版或真实配置。
+
+# Windows · 2026-12-29 · 1.5.12 供应商通用配置
+
+- `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo build --locked --bin cli-manager`、`cargo test --workspace --locked`（850 通过、23 忽略）及全目标 Clippy 检查通过，8 项既有警告均在未改动文件。新增测试覆盖草稿与输入焦点、折行和块折叠、上下移动、空内容、非对象 JSON、错误 TOML、敏感值拦截、写入回执失败回滚与重试。
+- 独立 Windows 桌面、合成配置和隔离 Home：中文深色实窗内编辑、折叠、搜索、打开详情返回、刷新取消、校验保存，复核工作区文件及重启后内容。Claude 错误 JSON 禁止保存，切换前确认放弃；Codex 错误 TOML 定位到行。英文浅色复测窄窗、长行注释续行着色、内外滚动和供应商列表。
+- 写失败用单测注入回执，未模拟真实磁盘故障。折叠按常见 TOML 表头与多行 JSON 块识别，不等同完整 Monaco 语法树。未测试 macOS、中文输入法组字或真实账号。无数据迁移，不操作已安装程序及全局 CLI 配置。
+
+# Windows · 2026-12-29 · 1.5.11 Codex 项目续聊
+
+- `cargo fmt --all -- --check`、`cargo check --workspace --locked`、`cargo test --workspace --locked`（845 通过、23 忽略）及 Clippy 全目标检查通过，8 项既有警告在未改动文件中。合成用例覆盖同一旧表名切两套地址及密钥、参数误识别、错误目录、子代理、记录缺失、同名令牌遮蔽和异址/项目认证冲突。
+- Windows ConPTY 4 项（含 2 项默认忽略）通过：隔离 Home，真实 Codex 读取合成历史；全局默认、原线程表名及绑定表名不同，恢复后 180 行内容顺序正确，回滚 170 行。未向供应商发请求，不代表线上鉴权或聊天成功。未在 macOS、WSL 实测。
+- release 安装包 CRC 和便携包内容比对通过，`scripts/test-installer.py` 隔离 NSIS 替身验证安装、更新、卸载与数据保留。工作区格式不变；如另行改过供应商表名，降级前先退出并还原相应备份。
+
+# Windows · 2026-12-28 · Tap Code 插件 0.11.1
+
+- 插件测试 42 通过、7 忽略，格式检查通过。使用合入官方 676 的 Windows x64 内核与插件发行版隔离联调，覆盖回环验证、模拟手机配对和撤权、项目登记、更新来源、插件退出后历史续聊。未操作真实服务或手机。
+
 # Linux 编译机 · 2026-12-29 · 对话模式：拖动切换思考强度（TEMP）
 
 - 起因是 Windows 实机反馈：刚打开时误报「已退出」；全屏时两侧太空；希望像 Tap Code 那样拖动调思考强度，且不用二次确认。

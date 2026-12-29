@@ -3,7 +3,9 @@ mod codex;
 mod config;
 mod policy;
 pub(crate) use policy::DOCUMENT_BYTES;
+pub(crate) mod cc_import;
 mod documents;
+pub(crate) mod global;
 pub(crate) use config::{Layer, model_name};
 mod roles;
 pub(crate) use roles::{ClaudeRole, strip_one_m};
@@ -12,6 +14,7 @@ pub(crate) use keys::{KeyAction, ProviderKey, upgrade_keys};
 mod launch;
 pub(crate) mod platform;
 mod profile;
+pub(crate) mod relay;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use crate::local_fs::inspect_cli_config as read_native;
 #[cfg(target_os = "macos")]
@@ -272,7 +275,7 @@ impl Settings {
         Ok(())
     }
 
-    fn assign_common(&mut self, tool: Tool, common: String) {
+    pub(crate) fn assign_common(&mut self, tool: Tool, common: String) {
         match tool {
             Tool::Codex => self.codex_common = common,
             Tool::Claude => self.claude_common = common,

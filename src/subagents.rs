@@ -20,7 +20,7 @@ use conversation::Conversation;
 pub(crate) use conversation::markdown_with;
 use discovery::{Child, Listing};
 pub(crate) use discovery::{
-    MAX_GENERATIONS, Source, extra_live, native_filename, oversized_parent, valid_live_id,
+    MAX_GENERATIONS, Source, extra_live, locate, native_filename, oversized_parent, valid_live_id,
     verified_parent,
 };
 use gpui::{Context, ScrollHandle};

@@ -1,9 +1,12 @@
+mod access;
 mod card;
 mod common;
+mod global;
 mod home;
 mod navigation;
 mod routes;
 mod row_menu;
+mod settings_import;
 use navigation::Surface;
 mod details;
 mod documents;
@@ -53,6 +56,9 @@ fn tabs_for(managed: bool) -> &'static [Details] {
 
 #[derive(Default)]
 pub struct Catalog {
+    access: access::Access,
+    relay_review: Option<(Tool, crate::provider::relay::Mode)>,
+    relay_tuning: bool,
     target: Option<u64>,
     surface: Surface,
     menu: Option<(u64, usize)>,
@@ -60,6 +66,7 @@ pub struct Catalog {
     home: Option<home::Preview>,
     home_epoch: u64,
     home_path: Line,
+    home_scroll: gpui::ScrollHandle,
     editing_home: bool,
     home_error: Option<&'static str>,
     checking: bool,
@@ -88,6 +95,12 @@ impl Catalog {
     }
 
     pub fn blur(&mut self) {
+        self.relay_review = None;
+        self.relay_tuning = false;
+        if !self.access.busy() && self.access.dialog.is_some() {
+            self.access.dialog = None;
+            self.access.epoch += 1;
+        }
         self.searching = false;
         self.keyboard_focus = false;
         self.menu = None;
@@ -106,7 +119,10 @@ impl Catalog {
         self.key_dialog = None;
         self.layer = Layer::Effective;
         self.shell_choice = None;
-        self.common = None;
+        // 搜索、打开详情和返回都会重置输入焦点，不应顺带销毁通用配置草稿。
+        if let Some(draft) = &mut self.common {
+            draft.focused = false;
+        }
     }
 
     fn reset_results(&mut self) {
@@ -204,6 +220,7 @@ impl Workspace {
         self.catalog.surface = surface;
         self.provider_tool = tool;
         self.catalog.reset_results();
+        self.scan_global(cx);
         if surface == Surface::Home {
             self.inspect_provider_home(cx);
         }
@@ -217,6 +234,9 @@ impl Workspace {
     }
 
     pub(crate) fn catalog_insert(&mut self, text: &str) -> bool {
+        if self.in_catalog() && self.catalog.access.dialog.is_some() {
+            return true;
+        }
         if self.in_catalog()
             && let Some(d) = &mut self.catalog.document
         {
@@ -232,9 +252,10 @@ impl Workspace {
             return true;
         }
         if self.in_catalog()
+            && self.catalog.common_input()
             && let Some(draft) = &mut self.catalog.common
         {
-            draft.insert(text);
+            draft.insert(text, self.prefs.lang);
             return true;
         }
         if self.in_catalog() && self.catalog.editing_home {
@@ -254,7 +275,7 @@ impl Workspace {
             return true;
         }
         if !self.in_catalog() || !self.catalog.searching {
-            return false;
+            return self.in_catalog() && self.catalog.common.is_some();
         }
         self.catalog.search.insert(text, 80);
         self.catalog.reset_results();
@@ -268,6 +289,12 @@ impl Workspace {
         if !self.in_catalog() {
             return false;
         }
+        if self.catalog.access.dialog.is_some() {
+            if key.key == "escape" {
+                self.close_access(cx);
+            }
+            return true;
+        }
         if self.catalog.key_dialog.is_some() {
             return self.key_dialog_input(key, cx);
         }
@@ -276,7 +303,10 @@ impl Workspace {
             return self.document_key(key, cx);
         }
         let surface_shortcut = key.modifiers.control && matches!(name, "1" | "2" | "3");
-        if self.catalog.common.is_some() && !surface_shortcut {
+        if self.catalog.common_input()
+            && !surface_shortcut
+            && !(key.modifiers.control && name == "f")
+        {
             return self.common_key(key, cx);
         }
         let toggle = self.catalog.detail.map(|(id, _)| id).or_else(|| {
@@ -368,6 +398,8 @@ impl Workspace {
         } else if ctrl && name == "n" {
             self.start_provider_editor(self.provider_tool, None, cx);
         } else if ctrl && name == "f" {
+            self.preedit.clear();
+            self.cursor = None;
             self.catalog.searching = true;
             self.catalog.keyboard_focus = false;
             self.catalog.search.all = !self.catalog.search.query.is_empty();
@@ -531,6 +563,10 @@ impl Workspace {
     }
 
     fn change_provider_enabled(&mut self, id: u64, enabled: bool, cx: &mut Context<Self>) {
+        if !enabled && self.catalog.access.current(self.provider_tool, id) {
+            self.show(self.provider_binding_hint(id), cx);
+            return;
+        }
         if !self.in_catalog()
             || !self
                 .prefs
@@ -574,6 +610,18 @@ impl Workspace {
     }
 
     fn provider_binding_hint(&self, id: u64) -> &'static str {
+        if self.prefs.relay(self.provider_tool).ids.contains(&id) {
+            return self.t(
+                "请先在「路由」中将此供应商移出队列",
+                "Remove this provider from the queue under Routing first",
+            );
+        }
+        if self.catalog.access.current(self.provider_tool, id) {
+            return self.t(
+                "当前全局供应商，请先切换全局配置",
+                "Switch the global provider first",
+            );
+        }
         if self.prefs.history_naming.provider == Some(id) {
             self.t(
                 "请先在设置 → 历史会话 → 智能命名中取消此供应商",
@@ -606,7 +654,7 @@ impl Workspace {
         let button = self
             .switch_view(("toggle-provider", id), enabled, p)
             .flex_none();
-        if enabled && in_use {
+        if enabled && (in_use || self.catalog.access.current(self.provider_tool, id)) {
             return button
                 .opacity(0.45)
                 .cursor(gpui::CursorStyle::Arrow)
@@ -636,7 +684,7 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         let id = item.id;
         let button = p.icon_button(("profile-delete", id), TRASH);
-        if self.prefs.provider_in_use(id) {
+        if self.prefs.provider_in_use(id) || self.catalog.access.current(item.tool, id) {
             button
                 .opacity(0.45)
                 .cursor(gpui::CursorStyle::Arrow)
@@ -725,7 +773,13 @@ impl Workspace {
             })
     }
 
-    pub(crate) fn provider_catalog(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
+    pub(crate) fn provider_catalog(
+        &self,
+        p: Theme,
+        width: f32,
+        height: f32,
+        cx: &Context<Self>,
+    ) -> Div {
         let compact = width < 800.;
         let tool = self.provider_tool;
         let heading = self.settings_heading(
@@ -738,7 +792,7 @@ impl Workspace {
         ).child(row().gap(px(10.)).flex_none()
         .child(self.provider_navigation(p,cx))
         .child(div().flex_1())
-        .when(self.catalog.surface == Surface::Catalog && self.catalog.common.is_none(),
+        .when(self.catalog.surface == Surface::Catalog,
             |el| el.child(self.search_providers(compact, p,cx))));
         let tabs = p
             .segmented()
@@ -769,16 +823,42 @@ impl Workspace {
             .gap(px(if compact { 8. } else { 14. }))
             .px(px(if compact { 14. } else { 36. }))
             .py(px(if compact { 10. } else { 16. }))
-            .child(tabs);
+            .child(row().gap(px(6.)).flex_none().child(tabs).when(
+                self.catalog.surface == Surface::Catalog,
+                |el| {
+                    el.child(div().flex_1())
+                        .child(
+                            p.button("cc-import", "")
+                                .child(icon("Download", 14., p.sub))
+                                .child(self.t("导入", "Import"))
+                                .tooltip(p.tip(
+                                    self.t("从 CC Switch 数据库导入", "Import from CC Switch"),
+                                ))
+                                .on_click(cx.listener(|ui, _, _, cx| ui.pick_cc_switch(cx))),
+                        )
+                        .child(
+                            p.icon_button("refresh-catalog", REFRESH)
+                                .tooltip(p.tip(self.t(
+                                    "刷新目录和当前全局供应商",
+                                    "Refresh catalog and global provider",
+                                )))
+                                .when(self.catalog.access.loading, |el| el.opacity(0.5))
+                                .when(!self.catalog.access.loading, |el| {
+                                    el.on_click(cx.listener(|ui, _, _, cx| ui.refresh_catalog(cx)))
+                                }),
+                        )
+                },
+            ));
         match self.catalog.surface {
             Surface::Home => return page.child(body.child(self.provider_home(p, cx))),
             Surface::Routes => return page.child(body.child(self.provider_routes(p, cx))),
             Surface::Catalog => {}
         }
-        let body = body.child(self.common_panel(tool, p, cx));
-        if self.catalog.common.is_some() {
-            return page.child(body);
-        }
+        // 小窗口或校验提示占用高度时，仍可滚到供应商卡片。
+        let body = body
+            .id("provider-catalog-body")
+            .overflow_y_scroll()
+            .child(self.common_panel(tool, height, p, cx));
         let indices = self.catalog.visible(&self.prefs, tool);
         let count = indices.len();
         let filtering = !self.catalog.search.query.trim().is_empty();
@@ -859,7 +939,7 @@ impl Workspace {
             };
             body.child(
                 col()
-                    .min_h_0()
+                    .min_h(px(126.))
                     .id("provider-empty")
                     .overflow_y_scroll()
                     .items_center()
@@ -913,7 +993,7 @@ impl Workspace {
                 )
                 .track_scroll(&self.catalog.scroll)
                 .flex_1()
-                .min_h_0()
+                .min_h(px(96.))
                 .on_drag_move(cx.listener(Self::scroll_provider_drag)),
             )
         };

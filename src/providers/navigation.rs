@@ -20,6 +20,9 @@ impl Workspace {
         if next == Surface::Home {
             self.inspect_provider_home(cx);
         }
+        if next != Surface::Routes {
+            self.scan_global(cx);
+        }
         cx.notify();
     }
 

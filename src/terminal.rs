@@ -183,6 +183,14 @@ pub struct Runtime {
     pub status: Option<String>,
 }
 
+fn isolate_codex(args: &mut Vec<String>) {
+    if !args.iter().take_while(|s| *s != "--").any(|arg| {
+        matches!(arg.as_str(), "--no-daemon" | "--remote") || arg.starts_with("--remote=")
+    }) {
+        args.insert(0, "--no-daemon".into());
+    }
+}
+
 impl Runtime {
     fn configure(
         &self,
@@ -203,13 +211,8 @@ impl Runtime {
             self.connections.apply(tool, env)?;
         }
         // 共享服务会沿用首个进程的 Hook 通道，导致后开的标签串会话或回调过期。
-        if tool == Tool::Codex
-            && self.agent_key.is_some()
-            && !args.iter().take_while(|s| *s != "--").any(|arg| {
-                matches!(arg.as_str(), "--no-daemon" | "--remote") || arg.starts_with("--remote=")
-            })
-        {
-            args.insert(0, "--no-daemon".into());
+        if tool == Tool::Codex && self.agent_key.is_some() {
+            isolate_codex(args);
         }
         // Codex 的全屏界面自行消费滚轮，宿主没有可寻址的回滚行。
         // 只调整本次直启的 argv，不改 CLI Home、项目参数或用户输入。
@@ -262,6 +265,16 @@ impl Session {
     ) -> Result<(Self, async_channel::Receiver<()>)> {
         let place = Self::wsl_place(path, tool, &runtime)?;
         let mut args = options::parse_args(args, runtime.lang).map_err(anyhow::Error::msg)?;
+        let mut provider = provider;
+        if tool == Tool::Codex
+            && place.is_none()
+            && let Some(plan) = provider.as_mut()
+            && plan.managed_codex()
+        {
+            plan.project_resume(&args, path, env, runtime.home.as_deref())?;
+            // 即使关闭 Hook，供应商密钥也必须由本次进程的环境提供。
+            isolate_codex(&mut args);
+        }
         let mut env = options::parse_env(env, runtime.lang).map_err(anyhow::Error::msg)?;
         // 先取出，免得经 WSLENV 覆盖 Linux PATH，或被 macOS 的程序搜索路径替换。
         let project_path = options::take_path(&mut env);
@@ -281,8 +294,16 @@ impl Session {
         // credentials or publishing a profile for a CLI that isn't installed.
         #[cfg(target_os = "macos")]
         let resolved = shell::resolve_program(path, tool, &mut env)?;
-        let mut plan = provider
-            .map(|p| p.prepare(tool, &args, &mut env))
+        let (mut plan, relay) = provider
+            .map(|p| {
+                p.prepare_for_pty(
+                    tool,
+                    &mut args,
+                    &mut env,
+                    place.is_none(),
+                    &runtime.connections,
+                )
+            })
             .transpose()?
             .unwrap_or_default();
         if let Some(place) = &place {
@@ -292,6 +313,9 @@ impl Session {
             plan.materialize_wsl(home.as_deref(), place, runtime.lang)?;
         } else {
             runtime.configure(tool, &mut args, &mut env, None)?;
+            if relay.is_some() {
+                crate::provider::relay::bypass_loopback(&mut env);
+            }
             plan.materialize(runtime.home.as_deref(), path, runtime.lang)?;
         }
         if tool == Tool::Claude
@@ -375,11 +399,12 @@ impl Session {
                 crate::model::cli_home::config_dir(tool, runtime.home.as_deref())
                     .map(|dir| dir.join(format!("{name}.config.toml")))
             });
-        let (mut session, notices) = Self::start_with_snapshot(
+        let (mut session, notices) = Self::start_with_resources(
             path,
             program,
             env,
             plan.snapshot,
+            relay,
             runtime.history,
             place.as_ref().is_some_and(|p| p.distro.is_some()),
         )?;
@@ -430,8 +455,20 @@ impl Session {
     fn start_with_snapshot(
         path: &Path,
         program: tty::Shell,
+        env: HashMap<String, String>,
+        snapshot: Option<tempfile::NamedTempFile>,
+        history: usize,
+        inside_wsl: bool,
+    ) -> Result<(Self, async_channel::Receiver<()>)> {
+        Self::start_with_resources(path, program, env, snapshot, None, history, inside_wsl)
+    }
+
+    fn start_with_resources(
+        path: &Path,
+        program: tty::Shell,
         mut env: HashMap<String, String>,
         snapshot: Option<tempfile::NamedTempFile>,
+        relay: Option<crate::provider::relay::Lease>,
         history: usize,
         inside_wsl: bool,
     ) -> Result<(Self, async_channel::Receiver<()>)> {
@@ -489,6 +526,7 @@ impl Session {
         // 不能在 GPUI 线程等待 ConPTY 关闭。
         std::thread::spawn(move || {
             let _ = reader.join();
+            drop(relay);
             drop(snapshot);
             end.exited.store(true, Ordering::Release);
             end.wake();

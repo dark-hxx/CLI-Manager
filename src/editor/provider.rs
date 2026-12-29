@@ -1,5 +1,6 @@
 //! 托管供应商的草稿。已经保存的密钥不进入表单，也不展示或复制本次输入。
 pub(crate) mod code;
+mod wrap;
 use code::Code;
 mod roles;
 mod view;

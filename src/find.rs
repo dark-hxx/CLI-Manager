@@ -181,7 +181,9 @@ impl Workspace {
         let input = cx.entity();
         let view = input.clone();
         let line = line.clone();
-        let geometry = std::rc::Rc::new(std::cell::RefCell::new(None::<(gpui::ShapedLine, gpui::Pixels)>));
+        let geometry = std::rc::Rc::new(std::cell::RefCell::new(
+            None::<(gpui::ShapedLine, gpui::Pixels)>,
+        ));
         let geometry_paint = geometry.clone();
         let geometry_down = geometry.clone();
         let geometry_move = geometry.clone();

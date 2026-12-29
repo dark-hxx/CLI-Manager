@@ -239,7 +239,7 @@ fn recent(
     ))
 }
 
-pub(super) fn locate(
+pub(crate) fn locate(
     tool: Tool,
     root: &Path,
     cwd: &Path,
