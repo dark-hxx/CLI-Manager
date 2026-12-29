@@ -17,7 +17,7 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use conversation::Conversation;
-pub(crate) use conversation::{markdown, markdown_with};
+pub(crate) use conversation::markdown_with;
 use discovery::{Child, Listing};
 pub(crate) use discovery::{
     MAX_GENERATIONS, Source, extra_live, native_filename, oversized_parent, valid_live_id,

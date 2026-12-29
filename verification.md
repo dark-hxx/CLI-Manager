@@ -33,6 +33,25 @@
 - 发出 `/clear`、`/new` 后清空对话：新旧会话的判断有单元测试；替身 CLI 没有换会话时，会退回显示原内容。改后全部测试 781 通过、同样的 20 项失败，Clippy 无新增警告。真实 Claude Code 与 Codex 未验证。
 - 未验证：真实 Codex / Claude Code 会话的自动查找、Windows 上的实际流畅度、同目录多个终端同时发出相同内容（仅单元测试）。GitNexus 索引不存在，影响范围改用源码与全文搜索核对。
 
+# Windows · 2026-12-28 · 远程合并、回答预览共存与恢复修改复验（TEMP）
+
+- 合并 `origin/clim-gpui` 的主题商店、对话模式与 Tap Code 更新；保留回答预览专用 renderer、回答元数据和依赖。发现切至对话视图时隐藏预览仍轮询，现暂停读取及异步结果应用，保留面板选择与滚动状态；对话 Codex 路径测试改为按原生路径断言，修正 Windows fixture 的分隔符假设。
+- 恢复合并前单独 stash 的 8 个文件修改；`src/files/lexer.rs` 冲突保留远程主题调色接线和本地可见性/类型调整。原 stash 保留作备份。未读取 `.alma/` 用户数据。
+- Windows：`cargo fmt --all -- --check`、`cargo check --workspace`、`cargo build --locked --bin cli-manager` 通过；完整工作区测试 956 passed、22 ignored；Clippy 0 错误、22 条警告（其中恢复的 `src/find.rs` 编辑引入若干未用事件/import 变量，仍待清理）。插件 SDK 13 项、插件商店 13 项通过；后者使用临时 uv 环境安装 `cryptography`，未写入项目依赖。
+- GitNexus 合并变更分析报告 281 个变更符号、63 个受影响符号，整体 risk=CRITICAL；`key_down`、插件菜单、设置和终端相关流程需按大范围远程合并看待。预览 `refresh_answers` 影响为 LOW，直接影响 Answer_panel 流程。无未解决冲突；真实 GUI 实窗、浅深主题和窄窗验收仍未完成；未推送。
+
+---
+
+# Windows · 2026-12-28 · 回答预览 Markdown 与状态续验（TEMP）
+
+- 续做 selector/lifecycle 后验证：`cargo fmt --all -- --check` 通过；回答预览定向测试 45 项通过；`cargo check --workspace` 通过；完整 `cargo test --workspace -- --test-threads=4` 为 896 passed、22 ignored。新增覆盖选择器展开和选中项请求滚动、关闭时释放回答正文并按来源保留 key、刷新读取失败保留旧回答及后续恢复。用户随后在本地窗口试用，反馈回答列表观感“还可以，可以了”，仅接受当前列表视觉，不替代完整格式、滚动、主题或窄窗验收。全目标 Clippy 0 错误、14 警告；`git diff --check` 在本轮回答预览、终端视图及相关文档路径通过；此前混合工作区全路径以状态 2 退出，仅提示 CRLF/LF 转换，故不报告全工作区 clean。
+- 新增代码高亮模块以 syntect/two-face 离线语法、终端 palette、16 项/512 KiB 线程内缓存，以及总输入 64 KiB、单行 4 KiB、1024 行等预算；支持常见 Rust/JS/TS/JSX/TSX/JSON/shell/CSS/diff/Markdown，未知语言回退普通文本。two-face bundle 不含 PowerShell，当前使用有限 scanner，不等价完整 parser。单次正则/冷语法集加载无法硬中断，需实窗测首屏延迟。
+- RaTeX 行内/块级渲染、异步 Asset 与带定界符 TeX fallback 已接入；公式资源限额和分数、根式、求和、矩阵有测试。PNG 通道在 GPUI `RenderImage` 前转成 BGRA，自动化断言通过。KaTeX 字体源自 ratex-katex-fonts 0.1.16，已将 SIL OFL 1.1 正文、字体来源和内嵌 copyright notices 加入 `assets/THIRD-PARTY.txt`。
+- 修复迟到旧来源轮询可能无条件清空新面板：清理时再验证 source 和 lifecycle token。刷新时按稳定 key 保留已选回答，内容更新不再仅因正文变化而丢选择/重置 scroll；预览 43 项通过；键盘选择列表已添加 `ScrollHandle::scroll_to_item`，格式检查和工作区编译通过。最终复跑 `cargo test --workspace -- --test-threads=4` 通过：894 passed、22 ignored。
+- 隔离实窗 harness 使用 Codex-only 合成项目，并为 11 种额外历史 adapter 显式禁用来源；按固定 HWND 核验 PID/EXE，阻止锁屏/最小化窗口操作。此前 PID 4436 的 Mica 截图画面实际属于被遮挡的后方应用，仅有一次定向 HWND 点击，未使用全局输入；随后停止该实例并清理合成数据。后续启动实例未成为前台，harness 在交互/截图前安全退出。经核对 PID 已停止且 GUID 隔离根目录位于仓库 `.codex` 下，已删除该确切合成根目录。未激活其它应用或解锁，未读取/修改真实 CLI 历史。故真实窗口截图/交互仍未验收：深浅主题、窄窗、链接点击、选择器可见滚动、字号、表格与代码均未通过实窗核验。
+- 参照为 `F:\github\CLI-Manager` 的 `f7dcaa76` Git 对象；本轮未修改参照工作树。公式、标题锚点、主题高亮和源消息元数据已有实现/单测，但完整 GFM/Prism 等价及真实窗口表现未验；受用户要求，单独对齐清单与本地 QA harness 已删除，后续状态以本文件与 `docs/功能清单.md` 为准。
+- 未新增持久化格式、不迁移历史；本轮已添加依赖。回答预览提交与 Git diff 任务提交均未推送；远程现有主题商店和对话模式提交仍需合并验证，不能把旧分支状态报告为最终交付。
+
 # Linux 编译机 · 2026-12-28 · 主题商店与 Claude 主题（TEMP）
 
 - 交叉检查：`x86_64-pc-windows-msvc` 全目标 Clippy 通过，只有 8 条已有警告；rustfmt 通过。未生成 Windows 程序，未在 Windows 或 macOS 实窗运行。

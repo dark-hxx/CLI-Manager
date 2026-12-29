@@ -757,7 +757,10 @@ mod tests {
         assert_eq!(claude(outside).as_deref(), Some("@/tmp/1.png"));
         let codex = |path: &Path| reference(Tool::Codex, path, project, None);
         assert_eq!(codex(outside).as_deref(), Some("/tmp/1.png"));
-        assert_eq!(codex(&inside).as_deref(), Some("'/work/项目/src/a b.rs'"));
+        assert_eq!(
+            codex(&inside),
+            Some(format!("'{}'", inside.to_str().unwrap()))
+        );
         assert_eq!(claude(Path::new("/tmp/a\nb")), None);
         assert_eq!(claude(Path::new("/tmp/a\"b")), None);
     }
