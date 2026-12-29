@@ -169,6 +169,11 @@ impl Cli for Codex {
         ]
     }
 
+    /// 图片靠完整路径才会成为附件。
+    fn relative(&self, path: &Path) -> bool {
+        !is_picture(path)
+    }
+
     fn quote(&self, path: String) -> String {
         if is_picture(Path::new(&path)) {
             format!("\"{path}\"")
@@ -193,6 +198,7 @@ impl Cli for Codex {
         Some(Recalled {
             text: row["text"].as_str()?.to_owned(),
             place: None,
+            pasted: Vec::new(),
         })
     }
 }

@@ -87,6 +87,59 @@ fn only_real_commands_are_typed_instead_of_pasted() {
 }
 
 #[test]
+fn pasted_parts_are_sent_apart_from_what_was_typed() {
+    let mode = TermMode::BRACKETED_PASTE;
+    let claude = cli::adapter(Tool::Claude).unwrap();
+    let codex = cli::adapter(Tool::Codex).unwrap();
+    let log = "! 出错\n一\n二\n三\n四";
+    let text = format!("看这个\n{log}\n然后修好");
+    let from = "看这个\n".len();
+    let paste = from..from + log.len();
+    let sent = pieces(claude, &text, std::slice::from_ref(&paste));
+    let shown: Vec<_> = sent.iter().map(|p| (p.text.as_str(), p.pasted)).collect();
+    assert_eq!(
+        shown,
+        [("看这个\n", false), (log, true), ("\n然后修好", false)]
+    );
+    assert_eq!(sent[1].bytes(claude, mode), encode(log, mode));
+    // 单独一段「!」开头的粘贴，前面补空格，CLI 才不会拿去执行。
+    let alone = pieces(codex, log, std::slice::from_ref(&(0..log.len())));
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0].text, format!(" {log}"));
+    // 贴上来的日志里有图片路径，不会变成附件。
+    let shot = "\"/tmp/a.png\"\n一\n二\n三";
+    assert_eq!(
+        pieces(codex, shot, std::slice::from_ref(&(0..shot.len()))).len(),
+        1
+    );
+
+    // 手写的长文字拆成小段，拼回来一字不差；只有 Claude Code 需要。
+    let essay = format!(
+        "{}\n\n\n{}",
+        "第一点\n第二点\n第三点\n第四点",
+        "字".repeat(900)
+    );
+    let parts = chunks(&essay);
+    assert_eq!(parts.concat(), essay);
+    for part in &parts {
+        assert!(!part.is_empty() && !cli::lengthy(part), "{part}");
+        assert!(part.matches('\n').count() <= 2 && part.chars().count() <= 400);
+    }
+    let typed = |cli: &'static dyn cli::Cli| {
+        let sent = pieces(cli, &essay, &[]);
+        assert_eq!(sent.len(), 1);
+        String::from_utf8(sent[0].bytes(cli, mode)).unwrap()
+    };
+    assert_eq!(typed(claude).matches("\x1b[200~").count(), parts.len());
+    assert_eq!(typed(codex).matches("\x1b[200~").count(), 1);
+    // 命令照旧逐字输入。
+    assert_eq!(
+        pieces(claude, "/clear", &[])[0].bytes(claude, mode),
+        b"/clear"
+    );
+}
+
+#[test]
 fn a_cli_that_has_not_started_yet_is_not_taken_for_one_that_quit() {
     let secs = Duration::from_secs;
     let mut view = View::new();
