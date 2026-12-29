@@ -1,5 +1,9 @@
 //! 工具调用整理成的一步：做什么、对什么做、结果与改动。
-use super::text::{clean, string};
+use super::{
+    entry::{self, Block},
+    picture::Picture,
+    text::{clean, string},
+};
 use serde_json::Value;
 
 pub(super) const MAX_LABEL: usize = 400;
@@ -36,6 +40,8 @@ pub(crate) struct Step {
     pub(crate) output: String,
     pub(crate) output_cut: bool,
     pub(crate) diff: Option<Diff>,
+    /// 工具读到或生成的图片。
+    pub(crate) pictures: Vec<Picture>,
     pub(crate) failed: bool,
     pub(crate) code: Option<i64>,
     pub(crate) end: Option<i64>,
@@ -54,6 +60,7 @@ impl Step {
             output: String::new(),
             output_cut: false,
             diff: None,
+            pictures: Vec::new(),
             failed: false,
             code: None,
             end: None,
@@ -66,8 +73,20 @@ impl Step {
         !self.command.is_empty()
             || !self.output.is_empty()
             || self.diff.is_some()
+            || !self.pictures.is_empty()
             || self.label.contains('\n')
     }
+}
+
+/// 工具结果里的图片。
+pub(super) fn pictures(content: &Value) -> Vec<Picture> {
+    let parts = entry::parts(content).iter();
+    parts
+        .filter_map(|part| match entry::block(part)? {
+            Block::Image(part) => Some(Picture::part(part)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn action(name: &str) -> Action {

@@ -556,6 +556,11 @@ impl Appearance {
             .map(|c| c.0)
     }
 
+    /// 对话视图里 Ctrl+回车原本是插队，选它换行时让位。
+    pub(crate) fn newline_with_ctrl(&self) -> bool {
+        self.key_options.newline == Newline::Ctrl
+    }
+
     // 仅接管直接启动的 AI CLI 中带一个修饰键的 Enter；普通 Enter 与 Shell 仍走原协议。
     pub(crate) fn composer_newline(
         &self,

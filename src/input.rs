@@ -5,7 +5,7 @@ pub(crate) use commands::Commands;
 use paste::PasteKind;
 pub(crate) use paste::PendingPaste;
 pub(crate) use paste::clipboard_image;
-pub(crate) use paste::images::load_image;
+pub(crate) use paste::images::{decode_picture, load_image};
 pub(crate) use routing::HeldEnter;
 
 use std::{ops::Range, path::Path};
@@ -255,6 +255,10 @@ impl Workspace {
         let m = key.modifiers;
         if name == "enter" && !event.is_held {
             self.release_enter();
+        }
+        if self.confirm.is_none() && self.picture_key(event, cx) {
+            cx.stop_propagation();
+            return;
         }
         if self.confirm.is_some() {
             if name == "escape" && matches!(self.confirm, Some(crate::workspace::Confirm::Reopen)) {

@@ -5,8 +5,9 @@ use super::{
     entry::{self, Block, Entry, Role},
     log::{Log, Progress, Tone, Usage},
     models::{Model, usable},
+    picture::{self, Picture, is_picture},
     screen::{self, Screen, re},
-    step::{Diff, MAX_LABEL, Patch, Step, argv, describe, files_label},
+    step::{self, Diff, MAX_LABEL, Patch, Step, argv, describe, files_label},
     text::{clean, millis, readable, string, tail},
 };
 use crate::model::Tool;
@@ -25,6 +26,9 @@ static ENGINE: LazyLock<Regex> = LazyLock::new(|| {
         r"^(\S.{1,63}?)\s+(none|minimal|low|medium|high|xhigh|max|ultra|persistent)(?:\s+fast)?(?:\s+·.*)?$",
     )
 });
+/// 例：`<image name=[Image #1] path="…">`，后面跟着图片与 `</image>`。
+static IMAGE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^\s*(?:<image(?: name=(\[[^\]\n]{1,40}\]))?[^>\n]*>|</image>)\s*$"));
 
 const INJECTED: [&str; 11] = [
     "# AGENTS.md instructions",
@@ -166,11 +170,22 @@ impl Cli for Codex {
     }
 
     fn quote(&self, path: String) -> String {
-        if path.chars().any(char::is_whitespace) && !path.contains('\'') {
+        if is_picture(Path::new(&path)) {
+            format!("\"{path}\"")
+        } else if path.chars().any(char::is_whitespace) && !path.contains('\'') {
             format!("'{path}'")
         } else {
             path
         }
+    }
+
+    /// 夹在文字里的图片路径它不当附件，要单独粘贴。
+    fn pieces<'a>(&self, text: &'a str) -> Vec<&'a str> {
+        picture::pieces(text)
+    }
+
+    fn attached(&self, piece: &str) -> bool {
+        picture::attached(piece)
     }
 
     /// 不分项目，与终端里按上键看到的一致。
@@ -301,12 +316,22 @@ fn response(log: &mut Log, at: Option<i64>, p: &Value) {
     match string(&p["type"]) {
         "message" => {
             let mut text = Vec::new();
-            let mut images = 0;
+            let mut pictures: Vec<Picture> = Vec::new();
+            let mut mark = String::new();
             for part in entry::parts(&p["content"]) {
                 match entry::block(part) {
+                    // 图片前后各有一段标签，写明它在正文里的编号。
+                    Some(Block::Text(tag)) if IMAGE.is_match(tag) => {
+                        mark = IMAGE.captures(tag).map_or_else(String::new, |found| {
+                            found.get(1).map_or("", |name| name.as_str()).to_owned()
+                        });
+                    }
                     // 新类型也带文字时照样显示，好过漏掉一段话。
                     Some(Block::Text(part) | Block::Unknown(part)) => text.push(part),
-                    Some(Block::Image) => images += 1,
+                    Some(Block::Image(part)) => pictures.push(Picture {
+                        mention: std::mem::take(&mut mark),
+                        ..Picture::part(part)
+                    }),
                     _ => {}
                 }
             }
@@ -314,10 +339,14 @@ fn response(log: &mut Log, at: Option<i64>, p: &Value) {
             match string(&p["role"]) {
                 "user" if !context(&text) => {
                     let text = text.trim();
-                    if !text.is_empty() || images > 0 {
+                    // 没当成附件时，正文里还留着路径。
+                    if pictures.is_empty() {
+                        pictures = picture::quoted(text);
+                    }
+                    if !text.is_empty() || !pictures.is_empty() {
                         // 工作途中补充的一句由正在跑的这一轮接住。
                         let busy = matches!(log.progress, Progress::Working | Progress::Thinking);
-                        log.prompt(at, text, images, busy);
+                        log.prompt(at, text, pictures, busy);
                     }
                 }
                 "assistant" => {
@@ -372,10 +401,12 @@ fn response(log: &mut Log, at: Option<i64>, p: &Value) {
         }
         "function_call_output" | "custom_tool_call_output" | "local_shell_call_output" => {
             let raw = readable(&p["output"]);
+            let pictures = step::pictures(&p["output"]);
             let code = exit_code(&raw);
             let (output, cut) = tail(&raw);
             log.script.take_if(|script| script == id);
             log.returned(at, id, |step| {
+                step.pictures = pictures;
                 if step.inner {
                     return;
                 }

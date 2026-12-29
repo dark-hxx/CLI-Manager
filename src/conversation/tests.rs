@@ -226,7 +226,7 @@ fn new_rows_only_replace_the_changed_tail() {
         at: None,
         body: Body::Prompt {
             text: "二".into(),
-            images: 0,
+            pictures: Vec::new(),
             inserted: false,
         },
     }));

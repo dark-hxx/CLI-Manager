@@ -14,11 +14,19 @@ const MAX_PIXELS: u64 = 40_000_000;
 const MAX_NATIVE: usize = MAX_PIXELS as usize * 4 + 1024 * 1024;
 
 pub(crate) fn load_image(path: &Path) -> Result<DynamicImage, &'static str> {
-    read_image_file(path).map_err(|e| match e {
+    read_image_file(path).map_err(reason)
+}
+
+pub(crate) fn decode_picture(bytes: &[u8]) -> Result<DynamicImage, &'static str> {
+    decode_image(bytes).map_err(reason)
+}
+
+fn reason(issue: Issue) -> &'static str {
+    match issue {
         Issue::Limit => "image_too_large",
         Issue::Unavailable => "image_unavailable",
         _ => "image_unsupported",
-    })
+    }
 }
 
 pub(super) fn decode_image(bytes: &[u8]) -> Result<DynamicImage, Issue> {

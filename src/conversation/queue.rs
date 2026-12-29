@@ -1,11 +1,11 @@
 //! 工作途中发出的消息：排队等本轮结束，或插队进当前这一轮。
-//! 回车按当前的方式，Ctrl+回车用另一种；方式存在设置里，与「设置 → 对话模式」是同一项。
+//! 回车按「设置 → 对话模式」里选的方式，Ctrl+回车或发送键旁边的按钮用另一种。
 //!
 //! 插队就是现在交给 CLI：Codex 与 Claude Code 都会在当前步骤完成后把它并进同一轮；
 //! 这时中断本轮，它们会立即发出还没送达的几句。Antigravity CLI 收下后仍要等整轮结束，所以只有排队。
 use super::{SETTLED, View, command};
-use crate::{style::*, workspace::Workspace};
-use gpui::{Context, Div, prelude::*, px, rgb};
+use crate::{settings::mix, style::*, workspace::Workspace};
+use gpui::{Context, Div, Stateful, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Way {
@@ -97,15 +97,6 @@ impl Workspace {
         }
     }
 
-    fn chat_set_way(&mut self, id: u64, way: Way, cx: &mut Context<Self>) {
-        if self.chat_way(id) == way || !self.provider_writable(cx) {
-            return;
-        }
-        self.prefs.appearance.conversation_mut().queue = way == Way::Queue;
-        self.save();
-        cx.notify();
-    }
-
     /// 发出输入框里的内容。`other` 表示这一次用另一种方式。
     pub(super) fn chat_submit(&mut self, id: u64, other: bool, cx: &mut Context<Self>) {
         if self.chat(id).is_none_or(|view| view.composer.blank()) || !self.chat_open(id, cx) {
@@ -156,49 +147,57 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 工作途中显示的「排队 / 插队」。
-    pub(super) fn chat_ways(
+    /// 工作途中写了字时，发送键旁边的另一种方式：回车排队时是「插队」，回车插队时是「排队」。
+    pub(super) fn chat_other_way(
         &self,
         id: u64,
         view: &View,
         p: Theme,
         cx: &Context<Self>,
-    ) -> Option<Div> {
-        if !view.working || view.screen.asking || !self.chat_jumps(id) {
+    ) -> Option<Stateful<Div>> {
+        if !view.working
+            || view.composer.blank()
+            || view.screen.asking
+            || view.screen.menu.is_some()
+            || !self.chat_jumps(id)
+        {
             return None;
         }
-        let now = self.chat_way(id);
-        let ways = [
-            (
-                Way::Queue,
-                "chat-way-queue",
-                self.t("排队", "Queue"),
-                self.t(
-                    "回车排队，本轮结束后按顺序发送。Ctrl+回车插队",
-                    "Enter queues for after this turn. Ctrl+Enter jumps in",
-                ),
-            ),
-            (
-                Way::Jump,
-                "chat-way-jump",
+        let (glyph, label, tip) = match self.chat_way(id).other() {
+            Way::Jump => (
+                "Zap",
                 self.t("插队", "Jump in"),
                 self.t(
-                    "回车插队，当前步骤完成后就交给 CLI。Ctrl+回车排队",
-                    "Enter jumps in after the current step. Ctrl+Enter queues",
+                    "插队：当前步骤完成后就交给 CLI（Ctrl+回车）",
+                    "Jump in after the current step (Ctrl+Enter)",
                 ),
             ),
-        ];
-        let ways = ways.map(|(way, name, label, tip)| {
-            p.segment((name, id), label, now == way)
-                .h(px(22.))
-                .px(px(8.))
+            Way::Queue => (
+                "ListPlus",
+                self.t("排队", "Queue"),
+                self.t(
+                    "排队：本轮结束后按顺序发送（Ctrl+回车）",
+                    "Queue for after this turn (Ctrl+Enter)",
+                ),
+            ),
+        };
+        Some(
+            row()
+                .id(("chat-other-way", id))
+                .flex_none()
+                .h(px(26.))
+                .px(px(9.))
+                .gap(px(4.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(p.line))
+                .cursor_pointer()
+                .hover(move |s| s.border_color(rgb(mix(p.line, p.accent, 55))))
+                .child(icon(glyph, 12., p.accent))
+                .child(text(label, 12., p.sub))
                 .tooltip(p.tip(tip))
-                .on_click(cx.listener(move |ui, _, window, cx| {
-                    window.focus(&ui.focus, cx);
-                    ui.chat_set_way(id, way, cx);
-                }))
-        });
-        Some(p.segmented().children(ways))
+                .on_click(cx.listener(move |ui, _, _, cx| ui.chat_submit(id, true, cx))),
+        )
     }
 
     /// 已经插队、CLI 还没收下的几句。
@@ -206,6 +205,7 @@ impl Workspace {
         if view.inserted.is_empty() {
             return None;
         }
+        let word = self.picture_word();
         let rows = view.inserted.iter().map(|item| {
             row()
                 .w_full()
@@ -217,9 +217,11 @@ impl Workspace {
                 .border_1()
                 .border_dashed()
                 .border_color(rgb(p.line))
+                .bg(rgb(mix(p.panel, p.text, 4)))
+                .opacity(0.85)
                 .child(icon("Zap", 12., p.accent))
                 .child(
-                    text(item.text.clone(), 12.5, p.text)
+                    text(view.composer.caption(&item.text, word), 12., p.text)
                         .flex_1()
                         .min_w_0()
                         .truncate(),
@@ -249,6 +251,7 @@ impl Workspace {
         if view.queue.is_empty() {
             return None;
         }
+        let word = self.picture_word();
         let rows = view.queue.iter().enumerate().map(|(index, item)| {
             let key = item.id;
             let state = match (index, view.paused) {
@@ -260,9 +263,15 @@ impl Workspace {
                 (0, false) => self.t("即将发送", "Sending soon").to_owned(),
                 _ => format!("{} {}", self.t("排队第", "Queued #"), index + 1),
             };
-            let button = |name: &'static str, glyph, tip, act: Act| {
-                p.icon_button((name, key as usize), glyph)
-                    .size(px(24.))
+            let button = |name: &'static str, glyph: &'static str, tip, act: Act| {
+                row()
+                    .id((name, key as usize))
+                    .flex_none()
+                    .p(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(mix(p.panel, p.text, 8))))
+                    .child(icon(glyph, 14., p.muted))
                     .tooltip(p.tip(tip))
                     .on_click(cx.listener(move |ui, _, _, cx| ui.chat_queued(id, key, act, cx)))
             };
@@ -288,14 +297,14 @@ impl Workspace {
                 .min_w_0()
                 .items_start()
                 .gap(px(8.))
-                .child(icon("Clock", 13., p.muted).mt(px(3.)))
+                .child(icon("ListPlus", 13., p.muted).mt(px(2.)))
                 .child(
                     col()
                         .flex_1()
                         .min_w_0()
-                        .child(text(state, 11., p.muted))
+                        .child(text(state, 12., p.muted))
                         .child(
-                            text(view.composer.compact(&item.text), 12.5, p.text)
+                            text(view.composer.caption(&item.text, word), 12., p.text)
                                 .line_clamp(2)
                                 .whitespace_normal(),
                         ),
@@ -303,11 +312,11 @@ impl Workspace {
                 .children((!view.working || self.chat_jumps(id)).then(|| {
                     row()
                         .id(("chat-queue-now", key as usize))
-                        .h(px(24.))
                         .flex_none()
                         .gap(px(4.))
-                        .px(px(7.))
-                        .rounded(px(7.))
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(6.))
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(p.hover)))
                         .child(icon("Zap", 12., p.accent))
@@ -333,8 +342,8 @@ impl Workspace {
         Some(
             col()
                 .w_full()
-                .gap(px(7.))
-                .pb(px(9.))
+                .gap(px(4.))
+                .pb(px(8.))
                 .border_b_1()
                 .border_color(rgb(p.line))
                 .children(rows),
