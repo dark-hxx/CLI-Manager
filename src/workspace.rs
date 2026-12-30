@@ -491,12 +491,15 @@ impl Workspace {
         self.show(self.t("正在保存…", "Saving…"), cx);
     }
     pub fn show(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_for(msg, Duration::from_secs(5), cx);
+    }
+    pub fn show_for(&mut self, msg: impl Into<String>, duration: Duration, cx: &mut Context<Self>) {
         self.message = Some(msg.into());
         self.notice += 1;
         let key = self.notice;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
+            cx.background_executor().timer(duration).await;
             let _ = this.update(cx, |ui, cx| {
                 if key == ui.notice {
                     ui.message = None;
@@ -638,8 +641,7 @@ impl Workspace {
         self.preedit.clear();
         self.find = None;
         self.menu = None;
-        self.plugins.surface_epoch += 1;
-        self.plugins.popup = None;
+        self.plugins.stash_or_clear_popup();
         self.tree_edit = None;
         self.rename_group = None;
         self.tree_drop = None;

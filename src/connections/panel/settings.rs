@@ -276,6 +276,80 @@ impl Workspace {
                 .child(text(priority,12.,p.sub).flex_1().min_w_0()))
     }
 
+    fn proxy_downloads(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let secs = self.prefs.appearance.general.component_download_timeout;
+        let badge = if secs.is_multiple_of(60) {
+            format!(
+                "{} {}",
+                secs / 60,
+                self.t("分钟", "min")
+            )
+        } else {
+            format!("{secs} {}", self.t("秒", "s"))
+        };
+        card(p).child(
+            row()
+                .px(px(18.))
+                .py(px(15.))
+                .gap(px(14.))
+                .flex_wrap()
+                .justify_between()
+                .child(
+                    row()
+                        .flex_1()
+                        .min_w(px(260.))
+                        .gap(px(12.))
+                        .child(
+                            row()
+                                .size(px(36.))
+                                .flex_none()
+                                .rounded(px(10.))
+                                .bg(rgb(mix(p.panel, p.accent, 11)))
+                                .border_1()
+                                .border_color(rgb(mix(p.panel, p.accent, 20)))
+                                .justify_center()
+                                .child(icon("Download", 18., p.accent)),
+                        )
+                        .child(
+                            col()
+                                .min_w_0()
+                                .flex_1()
+                                .gap(px(3.))
+                                .child(
+                                    row()
+                                        .gap(px(8.))
+                                        .flex_wrap()
+                                        .child(
+                                            text(
+                                                self.t("插件组件下载", "Component downloads"),
+                                                14.,
+                                                p.text,
+                                            )
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(pill(
+                                            format!(
+                                                "{} {badge}",
+                                                self.t("超时上限", "Timeout")
+                                            ),
+                                            p.accent,
+                                            p,
+                                        )),
+                                )
+                                .child(text(
+                                    self.t(
+                                        "GitHub 插件组件下载沿用上方全局代理；连接超时 20 秒，低速（< 1 KB/s）持续 60 秒自动断开，总超时可在此调节（60–3600 秒）。",
+                                        "GitHub plugin component downloads use the global proxy above. Connect timeout is 20 s, transfers stalled (< 1 KB/s) for 60 s abort automatically, and max download time is configurable (60–3600 s).",
+                                    ),
+                                    12.,
+                                    p.sub,
+                                )),
+                        ),
+                )
+                .child(self.download_timeout_control(p, cx)),
+        )
+    }
+
     fn proxy_agents_heading(&self, p: Theme, cx: &Context<Self>) -> Div {
         let rules = &self.prefs.connections.cli;
         let custom = rules
@@ -379,7 +453,7 @@ impl Workspace {
                                 ui.proxy_panel.blur();
                                 ui.proxy_panel.selected = index;
                                 if ui.proxy_panel.scroll.logical_scroll_top().0 > 0 {
-                                    ui.proxy_panel.scroll.scroll_to_top_of_item(1);
+                                    ui.proxy_panel.scroll.scroll_to_top_of_item(2);
                                 }
                                 cx.notify();
                             })),
@@ -561,6 +635,7 @@ impl Workspace {
             .child(col().id("proxy-page").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.proxy_panel.scroll)
                 .px(self.settings_gutter()).pt(px(20.)).pb(px(44.)).gap(px(20.))
                 .child(self.proxy_global(p,cx))
+                .child(self.proxy_downloads(p,cx))
                 .child(col().flex_none().gap(px(10.)).child(self.proxy_agents_heading(p,cx)).child(workspace)))
     }
 }

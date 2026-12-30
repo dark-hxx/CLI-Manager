@@ -34,6 +34,87 @@ impl Popup {
 }
 
 impl Workspace {
+    pub(super) fn card_menu_trigger(
+        &self,
+        model: &Popup,
+        i: usize,
+        in_footer: bool,
+        p: Theme,
+        reveal: Option<usize>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let open = model
+            .rows
+            .get(i + 1)
+            .is_some_and(|r| matches!(r.pick, Pick::MenuItem(_)));
+        let focused = model.keyboard_nav && model.cursor == i;
+        let tip = match &model.rows[i].pick {
+            Pick::More(actions) if !actions.is_empty() => actions
+                .iter()
+                .map(|a| a.label.as_str())
+                .collect::<Vec<_>>()
+                .join(" · "),
+            _ => self.t("更多操作", "More actions").to_owned(),
+        };
+        let trigger = if in_footer {
+            p.button(("panel-card-more", i), "")
+                .h(px(32.))
+                .px(px(12.))
+                .gap(px(5.))
+                .rounded(px(7.))
+                .when(open, |d| d.bg(rgb(p.active)))
+                .when(focused, |d| d.border_1().border_color(rgb(p.accent)))
+                .child(text(
+                    self.t("更多", "More"),
+                    12.5,
+                    if open || focused { p.accent } else { p.text },
+                ))
+                .child(icon(
+                    if open { "ChevronUp" } else { DOWN },
+                    13.,
+                    if open || focused { p.accent } else { p.sub },
+                ))
+        } else {
+            row()
+                .id(("panel-card-more", i))
+                .flex_none()
+                .h(px(26.))
+                .px(px(8.))
+                .gap(px(4.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(move |d| d.bg(rgb(p.hover)))
+                .when(open || focused, |d| d.bg(rgb(p.active)))
+                .child(text(
+                    self.t("更多", "More"),
+                    12.,
+                    if open || focused { p.accent } else { p.sub },
+                ))
+                .child(icon(
+                    if open { "ChevronUp" } else { DOWN },
+                    12.,
+                    if open || focused { p.accent } else { p.sub },
+                ))
+        };
+        div()
+            .relative()
+            .flex_none()
+            .when(reveal == Some(i), |d| {
+                d.child(reveal_target(model.scroll.clone()))
+            })
+            .child(
+                trigger
+                    .when(!open, |d| d.tooltip(p.tip(tip)))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        cx.stop_propagation();
+                        ui.click_plugin_row(i, cx);
+                    })),
+            )
+            .when(open, |d| {
+                d.child(self.menu_actions(model, i, in_footer, p, reveal, cx))
+            })
+    }
+
     pub(super) fn more_button(
         &self,
         model: &Popup,
@@ -46,6 +127,7 @@ impl Workspace {
             .rows
             .get(i + 1)
             .is_some_and(|r| matches!(r.pick, Pick::MenuItem(_) | Pick::Option { .. }));
+        let focused = model.keyboard_nav && model.cursor == i;
         row()
             .id(("panel-more", i))
             .relative()
@@ -56,24 +138,24 @@ impl Workspace {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(move |d| d.bg(rgb(p.hover)))
-            .when(open || model.cursor == i, |d| d.bg(rgb(p.active)))
+            .when(open || focused, |d| d.bg(rgb(p.active)))
             .when(reveal == Some(i), |d| {
                 d.child(reveal_target(model.scroll.clone()))
             })
             .child(text(
                 "•••",
                 11.,
-                if model.cursor == i { p.accent } else { p.sub },
+                if focused { p.accent } else { p.sub },
             ))
             .when(!open, |d| {
                 d.tooltip(p.tip(self.t("更多操作", "More actions")))
             })
             .when(open, |d| {
-                d.child(self.menu_actions(model, i, p, reveal, cx))
+                d.child(self.menu_actions(model, i, false, p, reveal, cx))
             })
             .on_click(cx.listener(move |ui, _, _, cx| {
                 cx.stop_propagation();
-                ui.pick_plugin_row(i, cx);
+                ui.click_plugin_row(i, cx);
             }))
     }
 
@@ -81,6 +163,7 @@ impl Workspace {
         &self,
         model: &Popup,
         anchor: usize,
+        align_left: bool,
         p: Theme,
         reveal: Option<usize>,
         cx: &Context<Self>,
@@ -95,7 +178,7 @@ impl Workspace {
             Pick::Field(Control::Choice { .. })
         );
         let menu = p.floating_menu(("panel-actions", anchor))
-            .w(px(if choice { 310. } else { 236. }).min(model.scroll.bounds().size.width.max(px(140.))))
+            .w(px(if choice { 310. } else { 224. }).min(model.scroll.bounds().size.width.max(px(140.))))
             .max_h(px(340.).min(model.scroll.bounds().size.height + px(62.)))
             .overflow_y_scroll()
             .track_scroll(scroll)
@@ -111,10 +194,10 @@ impl Workspace {
                     .skip(anchor + 1)
                     .take_while(|(_, r)| matches!(r.pick, Pick::MenuItem(_) | Pick::Option { .. }))
                     .map(|(i, r)| {
-                        let selected = model.cursor == i;
-                        let danger = matches!(&r.pick, Pick::MenuItem(a) if destructive(&a.id));
+                        let selected = model.keyboard_nav && model.cursor == i;
+                        let danger = matches!(&r.pick, Pick::MenuItem(a) if is_danger_drawer_action(&a.id));
                         let separator = danger && i > anchor + 1 &&
-                            !matches!(&model.rows[i - 1].pick, Pick::MenuItem(a) if destructive(&a.id));
+                            !matches!(&model.rows[i - 1].pick, Pick::MenuItem(a) if is_danger_drawer_action(&a.id));
                         row()
                             .id(("panel-action", i))
                             .relative()
@@ -148,18 +231,40 @@ impl Workspace {
                             )
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 cx.stop_propagation();
-                                ui.pick_plugin_row(i, cx);
+                                ui.click_plugin_row(i, cx);
                             }))
                     }),
             );
-        let height = if choice { 40. } else { 24. };
+        let height = if choice {
+            40.
+        } else if align_left {
+            32.
+        } else {
+            24.
+        };
         let target = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(0.), px(height)));
-        div().absolute().top_0().right_0().child(
+        let wrapper = if align_left {
+            div().absolute().top_0().left_0()
+        } else {
+            div().absolute().top_0().right_0()
+        };
+        wrapper.child(
             deferred(
                 gpui::anchored()
                     .position_mode(gpui::AnchoredPositionMode::Local)
-                    .anchor(gpui::Anchor::TopRight)
-                    .attach(target, gpui::Anchor::BottomRight)
+                    .anchor(if align_left {
+                        gpui::Anchor::TopLeft
+                    } else {
+                        gpui::Anchor::TopRight
+                    })
+                    .attach(
+                        target,
+                        if align_left {
+                            gpui::Anchor::BottomLeft
+                        } else {
+                            gpui::Anchor::BottomRight
+                        },
+                    )
                     .offset(gpui::point(px(0.), px(4.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(menu),

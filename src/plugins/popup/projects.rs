@@ -330,10 +330,12 @@ impl Workspace {
             })
             .child(
                 p.button("sync-project-cancel", self.t("取消", "Cancel"))
-                    .when(prompt.cursor == 0, |d| d.border_color(rgb(p.accent)))
+                    .when(prompt.keyboard_nav && prompt.cursor == 0, |d| {
+                        d.border_color(rgb(p.accent))
+                    })
                     .on_click(cx.listener(|ui, _, _, cx| {
                         cx.stop_propagation();
-                        ui.pick_plugin_row(0, cx);
+                        ui.click_plugin_row(0, cx);
                     })),
             )
             .child(
@@ -343,13 +345,13 @@ impl Workspace {
                         self.t("同步并绑定", "Sync and bind")
                     ))
                     .when(!valid, |d| d.opacity(0.45).cursor_default())
-                    .when(prompt.cursor == 1, |d| {
+                    .when(prompt.keyboard_nav && prompt.cursor == 1, |d| {
                         d.border_1().border_color(rgb(p.text))
                     })
                     .when(valid, |d| {
                         d.on_click(cx.listener(|ui, _, _, cx| {
                             cx.stop_propagation();
-                            ui.pick_plugin_row(1, cx);
+                            ui.click_plugin_row(1, cx);
                         }))
                     }),
             );

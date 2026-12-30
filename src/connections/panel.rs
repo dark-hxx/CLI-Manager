@@ -296,7 +296,7 @@ impl ProxyPanel {
         }
     }
 
-    fn blur(&mut self) {
+    pub(crate) fn blur(&mut self) {
         self.global.blur();
         self.agents[self.selected].blur();
         self.copy = None;

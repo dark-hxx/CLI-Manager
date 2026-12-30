@@ -1,5 +1,6 @@
 //! Shared preference controls. Keep drafts out of persistent state until confirmation.
 use super::Section;
+use super::general::{MAX_COMPONENT_DOWNLOAD_TIMEOUT, MIN_COMPONENT_DOWNLOAD_TIMEOUT};
 use super::integration::HookNumber;
 use crate::{
     find::Line,
@@ -24,6 +25,7 @@ enum Field {
     Size(bool),
     Hook(HookNumber),
     HookPath(crate::model::Tool),
+    DownloadTimeout,
     Color,
     Swatches(&'static str),
 }
@@ -143,6 +145,16 @@ impl Workspace {
             Field::Hook(key) => {
                 draft = Line::from_text(key.value(&self.prefs.appearance.notifications).to_string())
             }
+            Field::DownloadTimeout => {
+                self.proxy_panel.blur();
+                draft = Line::from_text(
+                    self.prefs
+                        .appearance
+                        .general
+                        .component_download_timeout
+                        .to_string(),
+                );
+            }
             Field::Color => {
                 if let Some(c) = self.prefs.appearance.general.color {
                     draft = Line::from_text(format!("#{c:06x}"));
@@ -183,6 +195,19 @@ impl Workspace {
     fn set_text_color(&mut self, color: Option<u32>, cx: &mut Context<Self>) {
         if self.provider_writable(cx) {
             self.prefs.appearance.general.color = color;
+            self.save();
+        }
+        self.close_control(cx);
+    }
+    fn set_download_timeout(&mut self, secs: u16, cx: &mut Context<Self>) {
+        let value = secs.clamp(
+            MIN_COMPONENT_DOWNLOAD_TIMEOUT,
+            MAX_COMPONENT_DOWNLOAD_TIMEOUT,
+        );
+        if value != self.prefs.appearance.general.component_download_timeout
+            && self.provider_writable(cx)
+        {
+            self.prefs.appearance.general.component_download_timeout = value;
             self.save();
         }
         self.close_control(cx);
@@ -239,6 +264,12 @@ impl Workspace {
                 }
                 return;
             }
+            Some(Field::DownloadTimeout) => {
+                if let Ok(n) = c.draft.query.trim().parse::<u16>() {
+                    self.set_download_timeout(n, cx);
+                    return;
+                }
+            }
             Some(Field::Color) => {
                 if let Ok(color) = parse_color(&c.draft.query) {
                     self.set_text_color(color, cx);
@@ -276,6 +307,7 @@ impl Workspace {
         self.page == Page::Settings
             && match self.preferences.controls.active {
                 Some(Field::Hook(_) | Field::HookPath(_)) => self.section == Section::Hooks,
+                Some(Field::DownloadTimeout) => self.section == Section::Proxy,
                 Some(_) => matches!(self.section, Section::General | Section::Terminal),
                 None => false,
             }
@@ -295,6 +327,9 @@ impl Workspace {
                 c.draft.insert(input, 3)
             }
             Some(Field::Hook(_)) if input.bytes().all(|x| x.is_ascii_digit()) => {
+                c.draft.insert(input, 4)
+            }
+            Some(Field::DownloadTimeout) if input.bytes().all(|x| x.is_ascii_digit()) => {
                 c.draft.insert(input, 4)
             }
             Some(Field::HookPath(_)) => c.draft.insert(input, 4096),
@@ -335,6 +370,24 @@ impl Workspace {
                         n.saturating_sub(1)
                     };
                     c.draft = Line::from_text(key.clamp(next).to_string());
+                } else if let Some(Field::DownloadTimeout) = c.active {
+                    let n = c
+                        .draft
+                        .query
+                        .parse::<u16>()
+                        .unwrap_or(self.prefs.appearance.general.component_download_timeout);
+                    let next = if name == "up" {
+                        n.saturating_add(30)
+                    } else {
+                        n.saturating_sub(30)
+                    };
+                    c.draft = Line::from_text(
+                        next.clamp(
+                            MIN_COMPONENT_DOWNLOAD_TIMEOUT,
+                            MAX_COMPONENT_DOWNLOAD_TIMEOUT,
+                        )
+                        .to_string(),
+                    );
                 } else if let Some(Field::Size(mono)) = c.active {
                     let v = c.draft.query.parse::<u8>().unwrap_or(13);
                     let (lo, hi) = size_range(mono);
@@ -781,6 +834,83 @@ impl Workspace {
                 .child(stepper)
         }
     }
+    pub(crate) fn download_timeout_control(&self, p: Theme, cx: &Context<Self>) -> Div {
+        let field = Field::DownloadTimeout;
+        let value = self.prefs.appearance.general.component_download_timeout;
+        let state = &self.preferences.controls;
+        let active = state.active == Some(field);
+        let presets: [(u16, &str); 4] = [
+            (180, self.t("3 分钟", "3 min")),
+            (300, self.t("5 分钟", "5 min")),
+            (600, self.t("10 分钟", "10 min")),
+            (1800, self.t("30 分钟", "30 min")),
+        ];
+        let pills = p.segmented().children(presets.into_iter().map(|(secs, label)| {
+            p.segment(("download-timeout-preset", secs as usize), label, value == secs)
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.proxy_panel.blur();
+                    ui.set_download_timeout(secs, cx);
+                }))
+        }));
+        let stepper = col().flex_none().children([true, false].map(|up| {
+            let glyph = if up { "ChevronUp" } else { DOWN };
+            row()
+                .id(("download-timeout-step", usize::from(up)))
+                .w(px(19.))
+                .h(px(15.))
+                .justify_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.hover)))
+                .child(icon(glyph, 12., p.sub))
+                .on_click(cx.listener(move |ui, _, _, cx| {
+                    ui.proxy_panel.blur();
+                    let cur = ui.prefs.appearance.general.component_download_timeout;
+                    let next = if up {
+                        cur.saturating_add(30)
+                    } else {
+                        cur.saturating_sub(30)
+                    };
+                    ui.set_download_timeout(next, cx);
+                }))
+        }));
+        let editor = if active {
+            row()
+                .w(px(86.))
+                .child(self.line_field(&state.draft, "60-3600", p, cx))
+                .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
+                    if ui.preferences.controls.active == Some(field) {
+                        ui.commit_control(cx);
+                    }
+                }))
+        } else {
+            row()
+                .flex_none()
+                .gap(px(2.))
+                .w(px(96.))
+                .child(
+                    p.button("edit-download-timeout", "")
+                        .flex_1()
+                        .bg(rgb(p.bg))
+                        .border_color(rgb(p.line))
+                        .child(value.to_string())
+                        .on_click(cx.listener(move |ui, _, _, cx| ui.focus_control(field, cx))),
+                )
+                .child(stepper)
+        };
+        row()
+            .flex_wrap()
+            .gap(px(10.))
+            .child(pills)
+            .child(
+                row()
+                    .flex_none()
+                    .gap(px(6.))
+                    .child(editor)
+                    .child(text(self.t("秒", "s"), 12., p.sub)),
+            )
+    }
+
     pub(super) fn color_swatch(
         &self,
         id: &'static str,

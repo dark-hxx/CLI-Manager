@@ -1,13 +1,109 @@
 //! The host supplies the consent text, never the plugin. A poll or control
 //! with the same id cannot exercise a button grant.
 use super::capabilities::{MANAGED, PACKAGE, PROJECTS, SELECTION, UPGRADE};
-use crate::model::{Language, Settings};
+use crate::{
+    model::{Language, Settings},
+    settings::{
+        DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT, MAX_COMPONENT_DOWNLOAD_TIMEOUT,
+        MIN_COMPONENT_DOWNLOAD_TIMEOUT,
+    },
+};
 #[cfg(windows)]
 use anyhow::Context;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 const MAX_EXCHANGE_BYTES: usize = 60 * 1024;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TransferStats {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub speed_bps: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpOutcome {
+    Cancelled,
+    Failed(String),
+}
+
+pub(crate) struct ComponentProgress {
+    stage: Mutex<&'static str>,
+    stats: Mutex<TransferStats>,
+    outcome: Mutex<Option<OpOutcome>>,
+    cancel: AtomicBool,
+    cancellable: AtomicBool,
+    pub timeout_secs: u16,
+}
+
+impl ComponentProgress {
+    pub(crate) fn new(stage: &'static str, cancellable: bool, timeout_secs: u16) -> Self {
+        Self {
+            stage: Mutex::new(stage),
+            stats: Mutex::new(TransferStats::default()),
+            outcome: Mutex::new(None),
+            cancel: AtomicBool::new(false),
+            cancellable: AtomicBool::new(cancellable),
+            timeout_secs,
+        }
+    }
+
+    pub(crate) fn stage(&self) -> &'static str {
+        *self.stage.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn set_stage(&self, stage: &'static str, cancellable: bool) {
+        *self.stage.lock().unwrap_or_else(|e| e.into_inner()) = stage;
+        self.cancellable.store(cancellable, Ordering::Release);
+        if matches!(stage, "download" | "check_update") {
+            *self.stats.lock().unwrap_or_else(|e| e.into_inner()) = TransferStats::default();
+        }
+    }
+
+    pub(crate) fn stats(&self) -> TransferStats {
+        self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn set_stats(&self, downloaded: u64, total: Option<u64>, speed_bps: u64) {
+        let mut s = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+        s.downloaded = downloaded;
+        s.total = total;
+        s.speed_bps = speed_bps;
+    }
+
+    pub(crate) fn is_cancellable(&self) -> bool {
+        self.cancellable.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn cancel_flag(&self) -> &AtomicBool {
+        &self.cancel
+    }
+
+    pub(crate) fn set_outcome(&self, outcome: OpOutcome) {
+        *self.outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
+    }
+
+    pub(crate) fn outcome(&self) -> Option<OpOutcome> {
+        self.outcome
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
 
 /// Keep the captured rows local until approval. A plugin may report binding
 /// status for a project ID but cannot supply paths or preselect anything.
@@ -182,13 +278,26 @@ pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
         _ => return None,
     })
 }
-#[derive(Default)]
 pub(super) struct Exchange {
-    pub progress: Option<std::sync::mpsc::Sender<&'static str>>,
+    pub progress: Option<Arc<ComponentProgress>>,
+    pub timeout_secs: u16,
     #[cfg(windows)]
     pub proxy: crate::connections::MarketProxy,
     selected_projects: bool,
     pub projects: Option<Value>,
+}
+
+impl Default for Exchange {
+    fn default() -> Self {
+        Self {
+            progress: None,
+            timeout_secs: DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT,
+            #[cfg(windows)]
+            proxy: Default::default(),
+            selected_projects: false,
+            projects: None,
+        }
+    }
 }
 impl Exchange {
     pub(super) fn approved_projects(rows: Value) -> Self {
@@ -201,6 +310,10 @@ impl Exchange {
 
     pub fn capture(prefs: &Settings, project: Option<u64>, action: &str) -> Self {
         let mut result = Self {
+            timeout_secs: prefs.appearance.general.component_download_timeout.clamp(
+                MIN_COMPONENT_DOWNLOAD_TIMEOUT,
+                MAX_COMPONENT_DOWNLOAD_TIMEOUT,
+            ),
             #[cfg(windows)]
             proxy: if matches!(
                 action,
@@ -282,9 +395,9 @@ pub(super) fn authorize(
             "请升级插件后管理组件 / Update the plugin to manage packages"
         );
         if action == "component.uninstall"
-            && let Some(tx) = &exchange.progress
+            && let Some(progress) = &exchange.progress
         {
-            let _ = tx.send("uninstall");
+            progress.set_stage("uninstall", false);
         }
         params["component"] = json!(true);
         return Ok(true);
@@ -299,8 +412,8 @@ pub(super) fn authorize(
         "component.restart" | "component.listen" => "restart",
         _ => anyhow::bail!("Unknown service action"),
     };
-    if let Some(tx) = &exchange.progress {
-        let _ = tx.send(stage);
+    if let Some(progress) = &exchange.progress {
+        progress.set_stage(stage, false);
     }
     params["component"] = json!(true);
     // Stopping needs no independent worker.
@@ -331,27 +444,61 @@ pub(super) fn manage(
             return Ok(reply);
         }
         ensure!(action != "component.uninstall", "Unexpected download");
-        let report = |stage| {
-            if let Some(tx) = &exchange.progress {
-                let _ = tx.send(stage);
+        let check = action == "component.check";
+        if let Some(progress) = &exchange.progress {
+            progress.set_stage(if check { "check_update" } else { "download" }, true);
+        }
+        let fallback_cancel = AtomicBool::new(false);
+        let cancel = exchange
+            .progress
+            .as_deref()
+            .map(ComponentProgress::cancel_flag)
+            .unwrap_or(&fallback_cancel);
+        let on_progress = |downloaded: u64, total: Option<u64>, speed_bps: u64| {
+            if let Some(progress) = &exchange.progress {
+                progress.set_stats(downloaded, total, speed_bps);
             }
         };
-        let check = action == "component.check";
-        report(if check { "check_update" } else { "download" });
-        let download = crate::platform::github_release::fetch(&exchange.proxy, action, reply);
+        let download = crate::platform::github_release::fetch(
+            &exchange.proxy,
+            action,
+            reply,
+            crate::platform::github_release::FetchOptions {
+                timeout_secs: exchange.timeout_secs,
+                cancel,
+                on_progress: &on_progress,
+            },
+        );
         // Drop the host-owned file only after the synchronous callback finishes.
         let params = match &download {
             Ok(path) => {
-                if !check {
-                    report(if action == "component.install" {
-                        "install"
-                    } else {
-                        "update"
-                    });
+                if !check
+                    && let Some(progress) = &exchange.progress
+                {
+                    progress.set_stage(
+                        if action == "component.install" {
+                            "install"
+                        } else {
+                            "update"
+                        },
+                        false,
+                    );
                 }
                 json!({"path":path.to_str().context("Invalid temporary path")?})
             }
-            Err(err) => json!({"error":err.to_string()}),
+            Err(err) => {
+                if let Some(progress) = &exchange.progress {
+                    progress.set_stage("check", false);
+                    let outcome = match err {
+                        crate::platform::github_release::FetchError::Cancelled => {
+                            OpOutcome::Cancelled
+                        }
+                        _ => OpOutcome::Failed(err.to_string()),
+                    };
+                    progress.set_outcome(outcome);
+                }
+                json!({"error":err.to_string()})
+            }
         };
         let response = process.invoke("releaseFile", params, None)?;
         if response["service"] == "componentV2" {
@@ -359,7 +506,9 @@ pub(super) fn manage(
                 action == "component.upgrade" && download.is_ok(),
                 "Unexpected restart"
             );
-            report("restart");
+            if let Some(progress) = &exchange.progress {
+                progress.set_stage("restart", false);
+            }
         }
         return Ok(response);
     }

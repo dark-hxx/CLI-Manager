@@ -34,10 +34,20 @@ struct UpdateCheck {
     phase: CheckPhase,
 }
 
+pub(crate) struct ComponentOp {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub action: String,
+    pub started: std::time::Instant,
+    pub progress: Arc<super::exchange::ComponentProgress>,
+    pub hidden_popup: Option<super::popup::Popup>,
+}
+
 #[derive(Default)]
 pub(crate) struct Panel {
     pub(crate) surface_epoch: u64,
     pub(crate) popup: Option<super::popup::Popup>,
+    pub(crate) component_op: Option<ComponentOp>,
     pub source: super::MarketSource,
     pub items: Vec<Item>,
     pub(super) events: super::events::Journal,
@@ -136,9 +146,31 @@ impl Panel {
         }
     }
 
+    pub(crate) fn stash_or_clear_popup(&mut self) {
+        if let Some(op) = &mut self.component_op {
+            if let Some(popup) = self.popup.take() {
+                op.hidden_popup = Some(popup);
+            }
+        } else {
+            self.popup = None;
+            self.surface_epoch += 1;
+        }
+    }
+
+    pub(crate) fn active_component_for(&self, plugin_id: &str) -> Option<&ComponentOp> {
+        self.component_op
+            .as_ref()
+            .filter(|op| op.plugin_id == plugin_id)
+    }
+
+    pub(crate) fn cancel_component_op(&self) {
+        if let Some(op) = &self.component_op {
+            op.progress.request_cancel();
+        }
+    }
+
     pub(crate) fn leave(&mut self, cx: &mut Context<Workspace>) {
-        self.popup = None;
-        self.surface_epoch += 1;
+        self.stash_or_clear_popup();
         self.cancel_transfer();
         self.epoch += 1;
         self.check = None;
@@ -294,7 +326,54 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn close_plugin_popup(&mut self, cx: &mut Context<Self>) {
+        self.preedit.clear();
+        if let Some(op) = &mut self.plugins.component_op
+            && let Some(popup) = self.plugins.popup.take()
+        {
+            op.hidden_popup = Some(popup);
+            self.show_for(
+                self.t(
+                    "已转入后台继续运行，点击底栏可随时查看进度或取消",
+                    "Running in background. Click the status bar item to view progress or cancel.",
+                ),
+                Duration::from_secs(5),
+                cx,
+            );
+            return;
+        }
+        self.plugins.popup = None;
+        cx.notify();
+    }
+
+    pub(crate) fn reopen_component_popup(
+        &mut self,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(op) = &mut self.plugins.component_op
+            && op.plugin_id == plugin_id
+        {
+            if self.plugins.popup.is_none()
+                && let Some(popup) = op.hidden_popup.take()
+            {
+                self.plugins.popup = Some(popup);
+                cx.notify();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn cancel_component_op(&mut self, cx: &mut Context<Self>) {
+        self.plugins.cancel_component_op();
+        cx.notify();
+    }
+
     pub(crate) fn invoke_plugin(&mut self, shortcut: super::Shortcut, cx: &mut Context<Self>) {
+        if self.reopen_component_popup(&shortcut.plugin, cx) {
+            return;
+        }
         if self.plugins.busy || self.plugins.preview.is_some() {
             self.show(
                 self.t("请先完成插件操作", "Finish the current plugin action first"),
@@ -387,6 +466,7 @@ impl Workspace {
             if let Some(popup) = &mut self.plugins.popup {
                 popup.pending = true;
                 if let Job::PanelAction { action, .. } = &job
+                    && !action.starts_with("component.")
                     && super::exchange::notice(action, lang).is_some()
                 {
                     popup.progress = Some(
@@ -432,43 +512,55 @@ impl Workspace {
             }
             _ => Default::default(),
         };
-        if matches!(&job,Job::PanelAction{action,..} if action.starts_with("component.")) {
-            let (tx, rx) = std::sync::mpsc::channel();
-            exchange.progress = Some(tx);
-            let started = std::time::Instant::now();
+        if let Job::PanelAction {
+            plugin, action, ..
+        } = &job
+            && action.starts_with("component.")
+        {
+            let lang = self.lang();
+            let plugin_name = self
+                .plugins
+                .items
+                .iter()
+                .find(|it| it.manifest.id == *plugin)
+                .map(|it| it.manifest.display_name(lang).to_owned())
+                .unwrap_or_else(|| plugin.clone());
+            let initial_stage = match action.as_str() {
+                "component.check" => "check_update",
+                "component.install" | "component.update" | "component.upgrade" => "download",
+                "component.uninstall" => "uninstall",
+                "component.start" => "start",
+                "component.stop" => "stop",
+                "component.restart" | "component.listen" => "restart",
+                _ => "check",
+            };
+            let cancellable = matches!(
+                action.as_str(),
+                "component.check" | "component.install" | "component.update" | "component.upgrade"
+            );
+            let progress = Arc::new(super::exchange::ComponentProgress::new(
+                initial_stage,
+                cancellable,
+                exchange.timeout_secs,
+            ));
+            exchange.progress = Some(progress.clone());
+            self.plugins.component_op = Some(ComponentOp {
+                plugin_id: plugin.clone(),
+                plugin_name,
+                action: action.clone(),
+                started: std::time::Instant::now(),
+                progress,
+                hidden_popup: None,
+            });
             cx.spawn(async move |weak, cx| {
-                let mut stage = "check";
                 loop {
                     cx.background_executor()
-                        .timer(Duration::from_millis(400))
+                        .timer(Duration::from_millis(250))
                         .await;
-                    match rx.try_recv() {
-                        Ok(s) => stage = s,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
-                        Err(_) => {}
-                    }
                     let active = weak.update(cx, |ui, cx| {
-                        let name = match stage {
-                            "check_update" => ui.t("检查组件版本", "Checking for updates"),
-                            "download" => ui.t("下载组件", "Downloading component"),
-                            "install" => {
-                                ui.t("校验并安装组件", "Verifying and installing component")
-                            }
-                            "uninstall" => {
-                                ui.t("卸载组件 · 保留数据", "Removing component · Keeping data")
-                            }
-                            "update" => ui.t("校验并更新组件", "Verifying and updating component"),
-                            "stop" => ui.t("停止服务", "Stopping service"),
-                            "start" => ui.t("启动并检查监听", "Starting and checking listener"),
-                            "restart" => {
-                                ui.t("重启服务并核对会话", "Restarting and checking sessions")
-                            }
-                            _ => ui.t("核对配置与会话", "Checking settings and sessions"),
-                        };
-                        let Some(p) = ui.plugins.popup.as_mut().filter(|p| p.pending) else {
+                        if ui.plugins.component_op.is_none() {
                             return false;
-                        };
-                        p.progress = Some(format!("{name} · {} s", started.elapsed().as_secs()));
+                        }
                         cx.notify();
                         true
                     });
@@ -710,9 +802,13 @@ impl Workspace {
                     .is_some_and(|flag| flag.load(Ordering::Acquire));
                 let current = !cancelled && ui.on_plugin_page() && epoch == ui.plugins.epoch;
                 ui.plugins.busy = false;
+                let completed_op = ui.plugins.component_op.take();
                 let previous = ui.plugins.popup.take_if(|p| refreshing && p.pending);
-                let present = !refreshing || previous.is_some();
+                let visible = previous.is_some();
+                let present = !refreshing || visible;
                 let mut count = 0;
+                let mut panel_summary: Option<String> = None;
+                let mut effect_applied = false;
                 let result: Result<_> =
                     response.and_then(|(host, items, trust, source, result, message, catalog, picture)| {
                         if source != ui.plugins.source || ui.plugins.trust != trust {
@@ -779,6 +875,20 @@ impl Workspace {
                         ui.plugins.host = Some(host);
                         ui.plugins.events.sync(&items);
                         ui.plugins.items = items;
+                        if let Some(super::services::Effect::Panel(ref spec)) = message {
+                            panel_summary = spec
+                                .body
+                                .lines()
+                                .map(str::trim)
+                                .find(|line| {
+                                    !line.is_empty()
+                                        && !matches!(
+                                            *line,
+                                            "未连接" | "已连接" | "Not connected" | "Connected"
+                                        )
+                                })
+                                .map(str::to_owned);
+                        }
                         if let (Some((id, version)), Some(effect)) = (owner, message)
                             && present
                             && surface_epoch == ui.plugins.surface_epoch
@@ -789,6 +899,7 @@ impl Workspace {
                             ) || project == ui.project_id())
                         {
                             ui.plugin_effect(&id, &version, effect, singleton, cx);
+                            effect_applied = true;
                             if let (Some(popup), Some(old)) = (&mut ui.plugins.popup, previous) {
                                 popup.resume_refresh(old);
                             }
@@ -815,6 +926,55 @@ impl Workspace {
                         }
                         if let Some(text) = success {
                             ui.show(text, cx);
+                        } else if let Some(op) = completed_op {
+                            let outcome = op.progress.outcome();
+                            if !visible || !effect_applied {
+                                let notice = match outcome {
+                                    Some(super::exchange::OpOutcome::Cancelled) => format!(
+                                        "{}：{}",
+                                        op.plugin_name,
+                                        ui.t("已取消下载", "Download cancelled")
+                                    ),
+                                    Some(super::exchange::OpOutcome::Failed(err)) => {
+                                        format!("{}：{err}", op.plugin_name)
+                                    }
+                                    None => {
+                                        if let Some(summary) = panel_summary {
+                                            format!("{}：{summary}", op.plugin_name)
+                                        } else {
+                                            let done = match op.action.as_str() {
+                                                "component.install" => ui.t(
+                                                    "组件安装已完成，点击底栏查看",
+                                                    "Component installed. Click status bar to view.",
+                                                ),
+                                                "component.update" | "component.upgrade" => ui.t(
+                                                    "组件更新已完成，点击底栏查看",
+                                                    "Component updated. Click status bar to view.",
+                                                ),
+                                                "component.uninstall" => ui.t(
+                                                    "组件已卸载，点击底栏查看",
+                                                    "Component removed. Click status bar to view.",
+                                                ),
+                                                "component.check" => ui.t(
+                                                    "版本检查已完成，点击底栏查看",
+                                                    "Update check finished. Click status bar to view.",
+                                                ),
+                                                _ => ui.t(
+                                                    "操作已完成，点击底栏查看",
+                                                    "Operation completed. Click status bar to view.",
+                                                ),
+                                            };
+                                            format!("{}：{done}", op.plugin_name)
+                                        }
+                                    }
+                                };
+                                ui.show_for(notice, Duration::from_secs(7), cx);
+                            } else if matches!(
+                                outcome,
+                                Some(super::exchange::OpOutcome::Cancelled)
+                            ) {
+                                ui.show(ui.t("已取消下载", "Download cancelled"), cx);
+                            }
                         }
                     }
                     Err(_) if cancelled => {}

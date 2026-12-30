@@ -13,6 +13,17 @@ use serde::{Deserialize, Serialize};
 
 // Retain a custom color across theme switches, but never render unreadable body text.
 const MIN_APPLY_CONTRAST: f64 = 1.6;
+pub(crate) const DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT: u16 = 600;
+pub(crate) const MIN_COMPONENT_DOWNLOAD_TIMEOUT: u16 = 60;
+pub(crate) const MAX_COMPONENT_DOWNLOAD_TIMEOUT: u16 = 3600;
+
+fn default_component_download_timeout() -> u16 {
+    DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT
+}
+
+fn is_default_component_download_timeout(v: &u16) -> bool {
+    *v == DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,6 +52,12 @@ pub(crate) struct General {
     dark_saved: Option<ThemeSpec>,
     /// 标签栏、信息栏和右侧工具栏使用应用主题，而不是终端配色。
     pub(super) frame: bool,
+    /// 插件组件单次在线下载超时上限（秒）。
+    #[serde(
+        default = "default_component_download_timeout",
+        skip_serializing_if = "is_default_component_download_timeout"
+    )]
+    pub component_download_timeout: u16,
     #[serde(skip)]
     pub(super) catalog: Catalog,
 }
@@ -72,6 +89,7 @@ impl Default for General {
             light_saved: None,
             dark_saved: None,
             frame: false,
+            component_download_timeout: DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT,
             catalog: Default::default(),
         }
     }
@@ -96,6 +114,8 @@ impl General {
             && self.face.as_deref().is_none_or(font_name_ok)
             && self.mono_face.as_deref().is_none_or(font_name_ok)
             && self.color.is_none_or(|c| c <= 0xffffff)
+            && (MIN_COMPONENT_DOWNLOAD_TIMEOUT..=MAX_COMPONENT_DOWNLOAD_TIMEOUT)
+                .contains(&self.component_download_timeout)
     }
     pub(super) fn theme_key(&self, light: bool) -> &str {
         let (chosen, legacy) = if light {
@@ -734,6 +754,35 @@ mod tests {
         // 坏掉的缓存只是不用，不会让整份设置读不出来。
         let g: General = serde_json::from_str(r#"{"light_theme":"x/y","light_saved":{"id":3}}"#)?;
         assert_eq!(g.theme(true).primary, 0xb25435);
+        Ok(())
+    }
+
+    #[test]
+    fn component_download_timeout_defaults_round_trips_and_validates() -> anyhow::Result<()> {
+        let fresh = General::default();
+        assert_eq!(
+            fresh.component_download_timeout,
+            DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT
+        );
+        let default_json = serde_json::to_string(&fresh)?;
+        assert!(!default_json.contains("component_download_timeout"));
+
+        for value in [300u16, 1800u16] {
+            let mut g = General::default();
+            g.component_download_timeout = value;
+            assert!(g.valid());
+            let raw = serde_json::to_string(&g)?;
+            assert!(raw.contains(&format!(r#""component_download_timeout":{value}"#)));
+            let parsed: General = serde_json::from_str(&raw)?;
+            assert_eq!(parsed.component_download_timeout, value);
+        }
+
+        for bad in [10u16, 9999u16] {
+            let raw = format!(
+                r#"{{"version":9,"appearance":{{"general":{{"component_download_timeout":{bad}}}}}}}"#
+            );
+            assert!(Settings::from_bytes(raw.as_bytes()).is_err());
+        }
         Ok(())
     }
 }

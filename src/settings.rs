@@ -4,6 +4,10 @@ mod appearance;
 mod controls;
 mod conversation;
 mod general;
+pub(crate) use general::{
+    DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT, MAX_COMPONENT_DOWNLOAD_TIMEOUT,
+    MIN_COMPONENT_DOWNLOAD_TIMEOUT,
+};
 mod info_settings;
 mod integration;
 mod legacy;

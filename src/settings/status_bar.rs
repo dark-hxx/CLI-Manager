@@ -553,35 +553,110 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
+        let active_op = self.plugins.active_component_for(&shortcut.plugin);
         let enabled =
             self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
+        let clickable = enabled || (self.workspace_writable() && active_op.is_some());
         let owner = shortcut.plugin.clone();
+        let (label, label_color, tip, max_width) = if let Some(op) = active_op {
+            let stats = op.progress.stats();
+            let stage = op.progress.stage();
+            let cancelled = op.progress.is_cancelled();
+            let short = if cancelled {
+                format!("{} · {}", shortcut.title, self.t("取消中", "Cancelling"))
+            } else if stage == "download" {
+                if let Some(total) = stats.total.filter(|&t| t > 0) {
+                    let pct = (stats.downloaded.saturating_mul(100) / total).min(100);
+                    format!("{} · {pct}%", shortcut.title)
+                } else if stats.downloaded > 0 {
+                    format!(
+                        "{} · {:.1}M",
+                        shortcut.title,
+                        stats.downloaded as f64 / 1_048_576.
+                    )
+                } else {
+                    format!("{} · {}", shortcut.title, self.t("下载中", "Downloading"))
+                }
+            } else {
+                let stage_short = match stage {
+                    "check_update" => self.t("检查中", "Checking"),
+                    "install" => self.t("安装中", "Installing"),
+                    "update" => self.t("更新中", "Updating"),
+                    "uninstall" => self.t("卸载中", "Removing"),
+                    "start" => self.t("启动中", "Starting"),
+                    "stop" => self.t("停止中", "Stopping"),
+                    "restart" => self.t("重启中", "Restarting"),
+                    _ => self.t("处理中", "Working"),
+                };
+                format!("{} · {stage_short}", shortcut.title)
+            };
+            let stage_full = if cancelled {
+                self.t("正在取消下载…", "Cancelling download…")
+            } else {
+                match stage {
+                    "check_update" => self.t("检查组件版本", "Checking for updates"),
+                    "download" => self.t("下载组件", "Downloading component"),
+                    "install" => self.t("校验并安装组件", "Verifying and installing component"),
+                    "update" => self.t("校验并更新组件", "Verifying and updating component"),
+                    "uninstall" => self.t("卸载组件 · 保留数据", "Removing component · Keeping data"),
+                    "start" => self.t("启动并检查监听", "Starting and checking listener"),
+                    "stop" => self.t("停止服务", "Stopping service"),
+                    "restart" => self.t("重启服务并核对会话", "Restarting and checking sessions"),
+                    _ => self.t("核对配置与会话", "Checking settings and sessions"),
+                }
+            };
+            let elapsed = op.started.elapsed().as_secs();
+            let mut detail = format!("{} · {stage_full} ({elapsed} s)", shortcut.title);
+            if stage == "download" && !cancelled && (stats.downloaded > 0 || stats.total.is_some()) {
+                let dl_mb = stats.downloaded as f64 / 1_048_576.;
+                if let Some(total) = stats.total.filter(|&t| t > 0) {
+                    let tot_mb = total as f64 / 1_048_576.;
+                    let pct = (stats.downloaded.saturating_mul(100) / total).min(100);
+                    detail.push_str(&format!("\n{dl_mb:.1} / {tot_mb:.1} MiB ({pct}%)"));
+                } else {
+                    detail.push_str(&format!("\n{dl_mb:.1} MiB"));
+                }
+                if stats.speed_bps > 0 {
+                    detail.push_str(&format!(" · {}", rate(stats.speed_bps)));
+                }
+            }
+            detail.push('\n');
+            detail.push_str(self.t(
+                "点击查看进度或取消",
+                "Click to view progress or cancel",
+            ));
+            (short, colors.accent, detail, limit.min(184.))
+        } else {
+            (
+                shortcut.title.clone(),
+                colors.value,
+                shortcut.status_tooltip(self.lang(), enabled),
+                limit.min(154.),
+            )
+        };
+        let has_active_op = active_op.is_some();
         row()
             .id(format!("plugin-status-{}", shortcut.plugin))
             .on_mouse_down(
                 gpui::MouseButton::Right,
                 cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    ui.open_plugin_menu(&owner, e.position, cx);
+                    if !has_active_op {
+                        ui.open_plugin_menu(&owner, e.position, cx);
+                    }
                 }),
             )
             .flex_none()
             .h(px(20.))
-            .max_w(px(limit))
+            .max_w(px(max_width))
             .px(px(4.))
             .gap(px(5.))
             .rounded(px(4.))
-            .when(self.plugins.popup.is_none(), |el| {
-                el.tooltip(p.tip(shortcut.status_tooltip(self.lang(), enabled)))
-            })
+            .when(self.plugins.popup.is_none(), |el| el.tooltip(p.tip(tip)))
             .child(p.home(shortcut.glyph, 13., colors.accent))
-            .child(
-                text(&shortcut.title, 11.5, colors.value)
-                    .min_w_0()
-                    .truncate(),
-            )
-            .when(!enabled, |e| e.opacity(0.55))
-            .when(enabled, |e| {
+            .child(text(label, 11.5, label_color).min_w_0().truncate())
+            .when(!clickable, |e| e.opacity(0.55))
+            .when(clickable, |e| {
                 e.cursor_pointer()
                     .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
                     .on_click(cx.listener(move |ui, _, _, cx| {
@@ -627,7 +702,7 @@ impl Workspace {
                         }))
                         .children(
                             shortcuts.into_iter().map(|s| {
-                                self.plugin_status_item(s, limit.min(154.), colors, p, cx)
+                                self.plugin_status_item(s, limit, colors, p, cx)
                             }),
                         ),
                 )

@@ -542,6 +542,13 @@ impl Host {
                                 let storage = self.store.storage(id)?;
                                 super::runtime::component::run(&exe, &storage, action, reply)
                             })();
+                            if let Err(err) = &outcome
+                                && let Some(progress) = &exchange.progress
+                            {
+                                progress.set_outcome(super::exchange::OpOutcome::Failed(
+                                    err.to_string(),
+                                ));
+                            }
                             process.invoke(
                                 "componentResult",
                                 serde_json::json!({"error":outcome.err().map(|e|e.to_string())}),

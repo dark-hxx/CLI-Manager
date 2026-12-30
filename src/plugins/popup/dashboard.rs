@@ -123,6 +123,76 @@ fn destructive(id: &str) -> bool {
     matches!(id, "component.stop" | "component.uninstall")
 }
 
+fn is_danger_drawer_action(id: &str) -> bool {
+    destructive(id) || id == "logout"
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{:.1} MiB", bytes as f64 / 1_048_576.)
+    } else if bytes >= 1024 {
+        format!("{:.0} KiB", bytes as f64 / 1024.)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_speed(bps: u64) -> String {
+    if bps >= 1 << 20 {
+        format!("{:.1} MB/s", bps as f64 / 1_048_576.)
+    } else if bps >= 1024 {
+        format!("{:.0} KB/s", bps as f64 / 1024.)
+    } else {
+        format!("{bps} B/s")
+    }
+}
+
+fn is_error_notice(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "失败",
+        "错误",
+        "不符",
+        "超时",
+        "无法",
+        "无效",
+        "拒绝",
+        "failed",
+        "error",
+        "mismatch",
+        "timed out",
+        "invalid",
+        "cannot",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn split_header_status(body: &str) -> (Option<&str>, Option<String>) {
+    let lines: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    match lines.as_slice() {
+        [] => (None, None),
+        [only] => {
+            if only.chars().count() <= 24 && !is_error_notice(only) {
+                (Some(*only), None)
+            } else {
+                (None, Some((*only).to_owned()))
+            }
+        }
+        [rest @ .., last] => {
+            if last.chars().count() <= 24 && !is_error_notice(last) {
+                (Some(*last), Some(rest.join("\n")))
+            } else {
+                (None, Some(lines.join("\n")))
+            }
+        }
+    }
+}
+
 // ScrollHandle::scroll_to_item works for direct children only. A keyboard
 // target can be several levels down inside a wrapping strip of buttons.
 fn reveal_target(scroll: ScrollHandle) -> impl IntoElement {
@@ -148,6 +218,159 @@ fn reveal_target(scroll: ScrollHandle) -> impl IntoElement {
 }
 
 impl Workspace {
+    fn component_progress_banner(
+        &self,
+        op: &crate::plugins::panel::ComponentOp,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let stage = op.progress.stage();
+        let stats = op.progress.stats();
+        let cancelled = op.progress.is_cancelled();
+        let cancellable = op.progress.is_cancellable() && !cancelled;
+        let elapsed = op.started.elapsed().as_secs();
+        let stage_label = if cancelled {
+            self.t("正在取消下载…", "Cancelling download…")
+        } else {
+            match stage {
+                "check_update" => self.t("正在检查组件版本", "Checking for component updates"),
+                "download" => self.t("正在下载组件", "Downloading component"),
+                "install" => self.t("正在校验并安装组件", "Verifying and installing component"),
+                "update" => self.t("正在校验并更新组件", "Verifying and updating component"),
+                "uninstall" => self.t("正在卸载组件 · 保留数据", "Removing component · Keeping data"),
+                "start" => self.t("正在启动并检查监听", "Starting and checking listener"),
+                "stop" => self.t("正在停止服务", "Stopping service"),
+                "restart" => self.t("正在重启服务并核对会话", "Restarting and checking sessions"),
+                _ => self.t("正在核对配置与会话", "Checking settings and sessions"),
+            }
+        };
+        let determinate = (stage == "download" && !cancelled)
+            .then(|| stats.total.filter(|&t| t > 0))
+            .flatten()
+            .map(|total| (stats.downloaded as f32 / total as f32).clamp(0.02, 1.0));
+        let bar = if let Some(ratio) = determinate {
+            div()
+                .w_full()
+                .h(px(6.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(rgb(crate::settings::mix(p.panel, p.text, 12)))
+                .child(div().h_full().rounded_full().bg(rgb(p.accent)).w(relative(ratio)))
+        } else {
+            let phase = (op.started.elapsed().as_millis() % 1600) as f32 / 1600.;
+            let offset = if phase < 0.5 {
+                phase * 2. * 0.72
+            } else {
+                (1. - phase) * 2. * 0.72
+            };
+            row()
+                .w_full()
+                .h(px(6.))
+                .rounded_full()
+                .overflow_hidden()
+                .bg(rgb(crate::settings::mix(p.panel, p.text, 12)))
+                .child(div().h_full().w(relative(offset)))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(0.28))
+                        .rounded_full()
+                        .bg(rgb(if cancelled { p.muted } else { p.accent })),
+                )
+        };
+        let detail = if cancelled {
+            self.t(
+                "正在中止下载并清理临时文件…",
+                "Stopping download and cleaning up temporary files…",
+            )
+            .to_owned()
+        } else if stage == "download" {
+            let mut parts = Vec::new();
+            if let Some(total) = stats.total.filter(|&t| t > 0) {
+                let pct = (stats.downloaded.saturating_mul(100) / total).min(100);
+                parts.push(format!(
+                    "{} / {} ({pct}%)",
+                    format_bytes(stats.downloaded),
+                    format_bytes(total)
+                ));
+            } else if stats.downloaded > 0 {
+                parts.push(format_bytes(stats.downloaded));
+            } else {
+                parts.push(
+                    self.t("正在连接下载服务器…", "Connecting to download server…")
+                        .to_owned(),
+                );
+            }
+            if stats.speed_bps > 0 {
+                parts.push(format_speed(stats.speed_bps));
+            }
+            parts.push(format!(
+                "{} {} s",
+                self.t("超时上限", "Timeout"),
+                op.progress.timeout_secs
+            ));
+            parts.join(" · ")
+        } else {
+            self.t(
+                "可点击「后台运行」继续使用其他功能，完成后会自动通知。",
+                "Click Run in background to keep working; you will be notified when done.",
+            )
+            .to_owned()
+        };
+        col()
+            .flex_none()
+            .mx(px(14.))
+            .mb(px(6.))
+            .p(px(12.))
+            .gap(px(8.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(crate::settings::mix(p.panel, p.accent, 28)))
+            .bg(rgb(crate::settings::mix(p.panel, p.accent, 8)))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .items_center()
+                    .child(icon("Download", 15., p.accent))
+                    .child(
+                        text(format!("{stage_label} · {elapsed} s"), 13., p.text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        p.button("component-run-bg", self.t("后台运行", "Run in background"))
+                            .h(px(26.))
+                            .px(px(10.))
+                            .rounded(px(6.))
+                            .border_color(rgb(p.line))
+                            .bg(rgb(p.panel))
+                            .on_click(cx.listener(|ui, _, _, cx| {
+                                cx.stop_propagation();
+                                ui.close_plugin_popup(cx);
+                            })),
+                    )
+                    .when(cancellable, |d| {
+                        d.child(
+                            p.button("component-cancel", self.t("取消下载", "Cancel download"))
+                                .h(px(26.))
+                                .px(px(10.))
+                                .rounded(px(6.))
+                                .border_color(rgb(crate::settings::mix(p.panel, p.red, 35)))
+                                .bg(rgb(crate::settings::mix(p.panel, p.red, 8)))
+                                .text_color(rgb(p.red))
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    cx.stop_propagation();
+                                    ui.cancel_component_op(cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(bar)
+            .child(text(detail, 12., p.sub).whitespace_normal())
+    }
+
     pub(super) fn plugin_dashboard(
         &self,
         model: &Popup,
@@ -163,6 +386,20 @@ impl Workspace {
                 .iter()
                 .all(|side| board.sections.iter().any(|s| s.side == *side));
         let close = model.rows.len() - 1;
+        let active_op = self.plugins.active_component_for(&model.owner.0);
+        let (status_pill, notice) = model
+            .panel
+            .as_ref()
+            .map(|info| split_header_status(&info.body))
+            .unwrap_or((None, None));
+        let close_tip = if active_op.is_some() {
+            self.t(
+                "最小化到后台（继续运行） (Esc)",
+                "Minimize to background (Esc)",
+            )
+        } else {
+            self.t("关闭 (Esc)", "Close (Esc)")
+        };
         let header = row()
             .flex_none()
             .gap(px(10.))
@@ -178,39 +415,101 @@ impl Workspace {
                     .child(p.home("Puzzle", 19., p.accent)),
             )
             .child(
-                col()
+                row()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(px(8.))
+                    .items_center()
                     .child(
-                        text(
-                            model.progress.as_deref().unwrap_or(&model.title),
-                            16.,
-                            p.text,
-                        )
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .truncate(),
+                        text(&model.title, 16., p.text)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate(),
                     )
-                    .when_some(
-                        model.panel.as_ref().filter(|info| !info.body.is_empty()),
-                        |c, info| {
-                            c.child(
-                                text(&info.body, 12., p.sub)
-                                    .line_height(px(17.))
-                                    .line_clamp(2),
-                            )
-                        },
-                    ),
+                    .when_some(status_pill, |r, pill_text| {
+                        let connected = matches!(pill_text, "已连接" | "Connected");
+                        let tone = if connected { p.green } else { p.sub };
+                        r.child(
+                            row()
+                                .flex_none()
+                                .px(px(8.))
+                                .h(px(20.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(crate::settings::mix(p.panel, tone, 26)))
+                                .bg(rgb(crate::settings::mix(p.panel, tone, 10)))
+                                .child(
+                                    text(pill_text, 11.5, tone)
+                                        .font_weight(gpui::FontWeight::MEDIUM),
+                                ),
+                        )
+                    }),
             )
             .child(
                 p.icon_button("dashboard-close", CROSS)
-                    .when(model.cursor == close, |d| d.bg(rgb(p.active)))
-                    .tooltip(p.tip(self.t("关闭 (Esc)", "Close (Esc)")))
+                    .when(model.keyboard_nav && model.cursor == close, |d| {
+                        d.bg(rgb(p.active))
+                    })
+                    .tooltip(p.tip(close_tip))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         cx.stop_propagation();
-                        ui.pick_plugin_row(close, cx)
+                        ui.click_plugin_row(close, cx)
                     })),
             );
+        let banner = if let Some(op) = active_op {
+            Some(self.component_progress_banner(op, p, cx))
+        } else if let Some(msg) = &model.progress {
+            Some(
+                row()
+                    .flex_none()
+                    .mx(px(14.))
+                    .mb(px(6.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .gap(px(8.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(rgb(crate::settings::mix(p.panel, p.accent, 26)))
+                    .bg(rgb(crate::settings::mix(p.panel, p.accent, 8)))
+                    .child(icon("Info", 15., p.accent))
+                    .child(text(msg, 12.5, p.text).flex_1().min_w_0().whitespace_normal()),
+            )
+        } else if let Some(notice_text) = notice {
+            let error = is_error_notice(&notice_text);
+            let tone = if error { p.red } else { p.accent };
+            Some(
+                row()
+                    .flex_none()
+                    .items_start()
+                    .mx(px(14.))
+                    .mb(px(6.))
+                    .px(px(12.))
+                    .py(px(9.))
+                    .gap(px(8.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(rgb(crate::settings::mix(p.panel, tone, 28)))
+                    .bg(rgb(crate::settings::mix(p.panel, tone, 8)))
+                    .child(
+                        icon(if error { "CircleAlert" } else { "Info" }, 15., tone)
+                            .mt(px(2.)),
+                    )
+                    .child(
+                        div()
+                            .id("dashboard-notice-body")
+                            .flex_1()
+                            .min_w_0()
+                            .max_h(px(110.))
+                            .overflow_y_scroll()
+                            .child(
+                                text(notice_text, 12.5, if error { p.red } else { p.text })
+                                    .line_height(px(18.))
+                                    .whitespace_normal(),
+                            ),
+                    ),
+            )
+        } else {
+            None
+        };
         let reveal = board.reveal.take();
         let cards = |side: Side| {
             col()
@@ -227,14 +526,13 @@ impl Workspace {
                 )
         };
         let content = if dual { row().items_start() } else { col() };
+        let body_busy = model.live.busy || active_op.is_some() || model.progress.is_some();
         let scroll = col()
             .id("plugin-dashboard-body")
             .min_h_0()
             .max_h((size.height - px(129.)).max(px(54.)).min(px(720.)))
             .track_scroll(&model.scroll)
-            .when(model.live.busy || model.progress.is_some(), |d| {
-                d.opacity(0.68)
-            })
+            .when(body_busy, |d| d.opacity(0.78))
             .overflow_y_scroll()
             .child(
                 content
@@ -251,7 +549,7 @@ impl Workspace {
                             .map(cards),
                     ),
             );
-        let more_open = model.menu_items().is_some();
+        let floating_open = model.menu_items().is_some();
         let dialog = p
             .floating_menu("plugin-dashboard")
             .w(width)
@@ -259,27 +557,26 @@ impl Workspace {
             .p_0()
             .rounded(px(14.))
             .child(header)
+            .when_some(banner, |d, b| d.child(b))
             .child(scroll)
             .child(scroll_hint(&model.scroll, p))
-            .when(confirmation.is_none() && !more_open, |dialog| {
-                dialog
-                    .on_click(cx.listener(|ui, _, _, cx| {
-                        if ui
-                            .plugins
-                            .popup
-                            .as_mut()
-                            .is_some_and(Popup::dismiss_dropdown)
-                        {
+            .when(confirmation.is_none() && !floating_open, |dialog| {
+                dialog.on_mouse_down_out(cx.listener(|ui, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(p) = &mut ui.plugins.popup {
+                        if p.live.editor.is_some() {
+                            p.live.editor = None;
+                            ui.preedit.clear();
                             cx.notify();
+                            return;
                         }
-                    }))
-                    .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
-                        if let Some(p) = &mut ui.plugins.popup {
-                            p.dismiss_dropdown();
+                        if p.dismiss_dropdown() {
+                            cx.notify();
+                            return;
                         }
-                        cx.stop_propagation();
-                        cx.notify();
-                    }))
+                    }
+                    ui.close_plugin_popup(cx);
+                }))
             });
         deferred(
             div()
@@ -291,7 +588,7 @@ impl Workspace {
                 .justify_center()
                 .bg(rgba(0x00000060))
                 .child(dialog)
-                .when(more_open, |d| {
+                .when(floating_open, |d| {
                     d.child(div().absolute().inset_0().occlude().on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(|ui, _, _, cx| {
@@ -356,7 +653,9 @@ impl Workspace {
                     .when(!cancel && danger, |d| {
                         d.bg(rgb(0xba3636)).hover(|d| d.bg(rgb(0xa22e2e)))
                     })
-                    .when(prompt.cursor == index, |d| d.border_color(rgb(p.accent)))
+                    .when(prompt.keyboard_nav && prompt.cursor == index, |d| {
+                        d.border_color(rgb(p.accent))
+                    })
                     .child(text(
                         label,
                         13.,
@@ -370,7 +669,7 @@ impl Workspace {
                     ))
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         cx.stop_propagation();
-                        ui.pick_plugin_row(index, cx);
+                        ui.click_plugin_row(index, cx);
                     }))
             }),
         );
@@ -422,7 +721,7 @@ impl Workspace {
             .child(buttons)
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 cx.stop_propagation();
-                ui.pick_plugin_row(0, cx);
+                ui.click_plugin_row(0, cx);
             }));
         div()
             .absolute()
@@ -440,6 +739,7 @@ impl Workspace {
         model: &Popup,
         section: &Section,
         section_index: usize,
+        header_menu: Option<usize>,
         p: Theme,
         reveal: Option<usize>,
         cx: &Context<Self>,
@@ -452,15 +752,14 @@ impl Workspace {
                 .iter()
                 .position(|r| matches!(r.pick, Pick::More(_)) && r.item() == Some(id.as_str()))
         };
-        let menu = details.and_then(|d| d.menu.first()).and_then(menu_at);
         let mut card = col()
             .flex_none()
             .min_w_0()
             .border_1()
             .border_color(p.menu_border())
-            .rounded(px(11.))
-            .p(px(13.))
-            .gap(px(9.))
+            .rounded(px(12.))
+            .p(px(15.))
+            .gap(px(10.))
             .bg(rgb(p.panel))
             .child(
                 row()
@@ -480,8 +779,8 @@ impl Workspace {
                             .min_w_0()
                             .truncate(),
                     )
-                    .when_some(menu, |d, i| {
-                        d.child(self.more_button(model, i, p, reveal, cx))
+                    .when_some(header_menu, |d, i| {
+                        d.child(self.card_menu_trigger(model, i, false, p, reveal, cx))
                     })
                     .when_some(remaining, |d, s| {
                         d.child(if s == 0 {
@@ -568,9 +867,23 @@ impl Workspace {
         reveal: Option<usize>,
         cx: &Context<Self>,
     ) -> Div {
-        let mut card = self.dashboard_summary(model, section, section_index, p, reveal, cx);
-        let remaining = section.qr.then(|| model.live.remaining()).flatten();
         let details = section.details.as_ref();
+        let card_menu = details.and_then(|d| d.menu.first()).and_then(|id| {
+            model
+                .rows
+                .iter()
+                .position(|r| matches!(r.pick, Pick::More(_)) && r.item() == Some(id.as_str()))
+        });
+        let has_rows = model.rows.iter().any(|r| {
+            !matches!(r.pick, Pick::More(_) | Pick::Option { .. })
+                && r.item()
+                    .is_some_and(|id| section.items.iter().any(|item| item == id))
+        });
+        let header_menu = card_menu.filter(|_| !has_rows);
+        let footer_menu = card_menu.filter(|_| has_rows);
+        let mut card =
+            self.dashboard_summary(model, section, section_index, header_menu, p, reveal, cx);
+        let remaining = section.qr.then(|| model.live.remaining()).flatten();
         if !section.body.is_empty() || section.qr {
             let code = model
                 .panel
@@ -606,82 +919,168 @@ impl Workspace {
             })
             .peekable();
         if rows.peek().is_some() {
-            card = card.child(row().flex_none().flex_wrap().w_full().gap(px(6.)).children(
-                rows.map(|(index, r)| {
-                    let entry = div()
-                        .relative()
-                        .flex_none()
-                        .max_w(relative(1.))
-                        .when(reveal == Some(index), |d| {
-                            d.child(reveal_target(model.scroll.clone()))
-                        });
-                    if let Pick::Field(control) = &r.pick {
-                        return entry
-                            .w_full()
-                            .child(self.live_field(model, index, control, p, cx))
-                            .when(
-                                model
-                                    .rows
-                                    .get(index + 1)
-                                    .is_some_and(|r| matches!(r.pick, Pick::Option { .. })),
-                                |d| d.child(self.menu_actions(model, index, p, reveal, cx)),
-                            );
-                    }
-                    let selected = model.cursor == index;
-                    let primary = details
-                        .and_then(|d| d.primary.as_deref())
-                        .is_some_and(|id| Some(id) == r.item() && matches!(r.pick, Pick::Panel(_)));
-                    let id = ("dashboard-item", index);
-                    let button = if primary {
-                        p.primary(id)
-                    } else {
-                        p.button(id, "")
-                    };
-                    let button = button
-                        .max_w(relative(1.))
-                        .h(px(30.))
-                        .rounded(px(7.))
-                        .when(selected, |d| {
-                            d.border_1().border_color(rgb(if primary {
-                                p.on_primary
-                            } else {
-                                p.accent
-                            }))
-                        })
-                        .when(
-                            !r.glyph.is_empty() && !matches!(r.pick, Pick::Panel(_)),
-                            |d| d.child(icon(r.glyph, 13., p.accent)),
-                        )
-                        .child(
-                            text(
-                                &r.label,
-                                12.,
-                                if primary {
+            card = card.child(
+                row()
+                    .flex_none()
+                    .flex_wrap()
+                    .w_full()
+                    .gap(px(8.))
+                    .children(rows.map(|(index, r)| {
+                        let entry = div()
+                            .relative()
+                            .flex_none()
+                            .max_w(relative(1.))
+                            .when(reveal == Some(index), |d| {
+                                d.child(reveal_target(model.scroll.clone()))
+                            });
+                        if let Pick::Field(control) = &r.pick {
+                            return entry
+                                .w_full()
+                                .child(self.live_field(model, index, control, p, cx))
+                                .when(
+                                    model
+                                        .rows
+                                        .get(index + 1)
+                                        .is_some_and(|r| matches!(r.pick, Pick::Option { .. })),
+                                    |d| d.child(self.menu_actions(model, index, false, p, reveal, cx)),
+                                );
+                        }
+                        let selected = model.keyboard_nav && model.cursor == index;
+                        let primary = details
+                            .and_then(|d| d.primary.as_deref())
+                            .is_some_and(|id| Some(id) == r.item() && matches!(r.pick, Pick::Panel(_)));
+                        let id = ("dashboard-item", index);
+                        let button = if primary {
+                            p.primary(id)
+                        } else {
+                            p.button(id, "")
+                        };
+                        let button = button
+                            .max_w(relative(1.))
+                            .h(px(32.))
+                            .px(px(12.))
+                            .rounded(px(7.))
+                            .when(selected, |d| {
+                                d.border_1().border_color(rgb(if primary {
                                     p.on_primary
-                                } else if selected {
-                                    p.accent
                                 } else {
-                                    p.text
-                                },
+                                    p.accent
+                                }))
+                            })
+                            .when(
+                                !r.glyph.is_empty() && !matches!(r.pick, Pick::Panel(_)),
+                                |d| d.child(icon(r.glyph, 13., p.accent)),
                             )
-                            .truncate()
-                            .min_w_0(),
-                        )
-                        .when(
-                            self.plugins
-                                .popup
-                                .as_ref()
-                                .is_some_and(|popup| popup.previous.is_none()),
-                            |d| d.tooltip(p.tip(r.label.clone())),
-                        )
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            cx.stop_propagation();
-                            ui.pick_plugin_row(index, cx);
-                        }));
-                    entry.child(button)
-                }),
-            ));
+                            .child(
+                                text(
+                                    &r.label,
+                                    12.5,
+                                    if primary {
+                                        p.on_primary
+                                    } else if selected {
+                                        p.accent
+                                    } else {
+                                        p.text
+                                    },
+                                )
+                                .truncate()
+                                .min_w_0(),
+                            )
+                            .when(
+                                self.plugins
+                                    .popup
+                                    .as_ref()
+                                    .is_some_and(|popup| popup.previous.is_none()),
+                                |d| d.tooltip(p.tip(r.label.clone())),
+                            )
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                cx.stop_propagation();
+                                ui.click_plugin_row(index, cx);
+                            }));
+                        entry.child(button)
+                    }))
+                    .when_some(footer_menu, |r, i| {
+                        r.child(self.card_menu_trigger(model, i, true, p, reveal, cx))
+                    }),
+            );
         }
         card
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_header_status_separates_pill_from_full_notice() {
+        assert_eq!(split_header_status(""), (None, None));
+        assert_eq!(split_header_status("未连接"), (Some("未连接"), None));
+        assert_eq!(split_header_status("Connected"), (Some("Connected"), None));
+        assert_eq!(
+            split_header_status("下载超时，请重试\n未连接"),
+            (Some("未连接"), Some("下载超时，请重试".into()))
+        );
+        assert_eq!(
+            split_header_status("下载失败，请检查网络或代理"),
+            (None, Some("下载失败，请检查网络或代理".into()))
+        );
+        assert!(is_error_notice("下载失败，请检查网络"));
+        assert!(is_error_notice("Download timed out (600s limit)"));
+        assert!(!is_error_notice("已是最新版本"));
+    }
+
+    #[test]
+    fn byte_and_speed_formatters_scale_cleanly() {
+        assert_eq!(format_bytes(512), "512 B");
+        assert_eq!(format_bytes(12 * 1024), "12 KiB");
+        assert_eq!(format_bytes(15 * (1 << 20)), "15.0 MiB");
+        assert_eq!(format_speed(800), "800 B/s");
+        assert_eq!(format_speed(64 * 1024), "64 KB/s");
+        assert_eq!(format_speed(2_621_440), "2.5 MB/s");
+    }
+
+    #[test]
+    fn card_and_row_menus_open_and_dismiss_cleanly() {
+        let item = crate::plugins::Item {
+            origin: Default::default(),
+            manifest: serde_json::from_value(serde_json::json!({
+                "id":"demo.panel","name":"Demo","type":"native","version":"1.0.0",
+                "target":"windows-x64","apiVersion":1,"entry":"bin/plugin.exe",
+                "files":{},"permissions":[]
+            }))
+            .unwrap(),
+            enabled: true,
+            status: crate::plugins::Status::Running(1),
+            values: Default::default(),
+            previous: None,
+            usage: None,
+        };
+        let spec = serde_json::from_value(serde_json::json!({
+            "title":"Demo","body":"",
+            "actions":[
+                {"id":"refresh","label":"Refresh"},
+                {"id":"stop","label":"Stop","confirm":true},
+                {"id":"revoke","label":"Revoke","confirm":true}
+            ],
+            "live":{
+                "controls":[],
+                "dashboard":{"sections":[
+                    {"side":"left","title":"Service","items":["refresh","stop"],
+                     "details":{"menu":["refresh","stop"],"rows":[],"project":false}},
+                    {"side":"right","title":"Devices","items":["revoke"],
+                     "details":{"rows":[{"label":"Phone","value":"Now","action":"revoke","copy":false}],"menu":[],"project":false}}
+                ]}
+            }
+        }))
+        .unwrap();
+        let mut popup = Popup::panel(&item, Some(1), spec, "Close").unwrap();
+        assert!(popup.menu_items().is_none());
+        popup.toggle_more(0);
+        assert_eq!(popup.menu_items(), Some(1..3));
+        popup.dismiss_dropdown();
+        assert!(popup.menu_items().is_none());
+        popup.toggle_more(1);
+        assert_eq!(popup.menu_items(), Some(2..3));
     }
 }
