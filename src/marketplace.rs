@@ -260,6 +260,21 @@ fn button(
     }
 }
 
+/// 下拉菜单里的一行。候选只有一个，鼠标和方向键都改它，所以不另设悬停底色。
+fn option_row(id: impl Into<gpui::ElementId>, candidate: bool, p: Theme) -> Stateful<Div> {
+    row()
+        .id(id)
+        .flex_none()
+        .h(px(32.))
+        .px(px(10.))
+        .gap(px(8.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .font_weight(FontWeight::MEDIUM)
+        .when(candidate, |d| d.bg(rgb(p.active)))
+        .active(move |s| s.bg(rgb(p.pressed)))
+}
+
 impl Workspace {
     pub(crate) fn plugin_settings(&self, p: Theme, width: f32, cx: &Context<Self>) -> Div {
         let gutter = self.settings_gutter();
