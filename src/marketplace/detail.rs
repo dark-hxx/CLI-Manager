@@ -11,30 +11,17 @@ impl Workspace {
     ) -> Stateful<Div> {
         let candidate = candidate.clone();
         let updating = installed.is_some();
-        let running = installed.is_some_and(|it| matches!(it.status, Status::Running(_)));
         let title = if updating {
             self.t("更新", "Update")
         } else {
             self.t("安装", "Install")
-        };
-        let hint = if running {
-            self.t(
-                "确认后自动重启此插件",
-                "Review and restart this plugin to update",
-            )
-        } else {
-            self.t(
-                "查看插件包并确认安装",
-                "Review the package before installing",
-            )
         };
         button(
             p.primary(format!(
                 "market-add-{}-{}",
                 candidate.manifest.id, candidate.manifest.version
             ))
-            .child(title)
-            .tooltip(p.tip(hint)),
+            .child(title),
             !self.plugins.busy && self.workspace_writable() && self.plugins.confirm.is_none(),
             cx,
             move |ui, cx| {

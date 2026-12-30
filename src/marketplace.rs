@@ -3,6 +3,7 @@ mod detail;
 mod listing;
 mod media;
 mod navigation;
+mod preview;
 mod source;
 mod trust;
 
@@ -44,6 +45,12 @@ impl Workspace {
         if event.is_held && matches!(name, "escape" | "enter") {
             return true;
         }
+        if self.plugins.preview.is_some() {
+            if name == "escape" {
+                self.plugin_cancel(cx);
+            }
+            return true;
+        }
         if self.market.source_dialog.is_some() {
             return self.market_source_key(event, cx);
         }
@@ -57,8 +64,6 @@ impl Workspace {
         } else if name == "escape" {
             if self.plugins.transferring() {
                 self.plugins.cancel_transfer();
-            } else if self.plugins.preview.is_some() {
-                self.plugin_cancel(cx);
             } else if self.plugins.confirm.take().is_none() && !self.market.back() {
                 if self.market.focused {
                     self.market.focused = false;
@@ -67,7 +72,7 @@ impl Workspace {
                 }
             }
         } else if key.modifiers.control && name == "tab" {
-            if self.plugins.preview.is_none() && !self.plugins.busy {
+            if !self.plugins.busy {
                 self.switch_plugin_tab(
                     if self.market.tab == Tab::Installed {
                         Tab::Explore
@@ -77,7 +82,7 @@ impl Workspace {
                     cx,
                 );
             }
-        } else if self.plugins.preview.is_some() || self.market.detail.is_some() {
+        } else if self.market.detail.is_some() {
             return false;
         } else if key.modifiers.control && name == "f" && self.has_plugin_list() {
             self.market.focused = true;
@@ -150,6 +155,7 @@ pub(crate) struct Market {
     updates_only: bool,
     menu: Option<Menu>,
     source_dialog: Option<source::SourceDialog>,
+    preview_details: bool,
     highlight: usize,
     detail: Option<String>,
     pub(crate) management: bool,
@@ -266,7 +272,6 @@ impl Workspace {
         let content = (width - 2. * f32::from(gutter)).max(160.);
         let state = &self.plugins;
         let detail = self.market.detail.as_deref();
-        let preview = state.preview.as_ref();
         let mut body = col().flex_none().min_w_0().gap(px(12.)).pb(px(28.));
         if !self.workspace_writable() {
             body = body.child(message(
@@ -281,9 +286,7 @@ impl Workspace {
         if let Some(error) = &state.error {
             body = body.child(message(error, p.red, p));
         }
-        body = if let Some(m) = preview {
-            body.child(self.local_plugin_preview(m, p, cx))
-        } else if self.market.trust_open {
+        body = if self.market.trust_open {
             body.child(self.plugin_trust(p, cx))
         } else if let Some(id) = detail {
             body.child(self.market_detail(id, p, content, cx))
@@ -296,11 +299,8 @@ impl Workspace {
         } else {
             &self.market.list_scroll
         };
-        let listing = preview.is_none() && !nested;
         let well = col()
-            .id(if preview.is_some() {
-                "plugins-preview"
-            } else if nested {
+            .id(if nested {
                 "plugins-detail"
             } else {
                 "plugins-list"
@@ -310,7 +310,7 @@ impl Workspace {
             .min_w_0()
             .overflow_y_scroll()
             .px(gutter)
-            .when(preview.is_none(), |d| d.track_scroll(scroll))
+            .track_scroll(scroll)
             .child(body);
         col()
             .flex_1()
@@ -326,10 +326,10 @@ impl Workspace {
                 cx,
             ))
             .child(self.market_header(p, content, cx))
-            .when(listing && self.has_plugin_list(), |d| {
+            .when(!nested && self.has_plugin_list(), |d| {
                 d.child(self.market_filters(p, content, cx))
             })
-            .when(nested && preview.is_none(), |d| {
+            .when(nested, |d| {
                 d.child(
                     row().px(gutter).pb(px(12.)).child(button(
                         p.button("market-back", "")
@@ -355,7 +355,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .child(well)
-                    .when(preview.is_none(), |d| d.child(scroll_hint(scroll, p))),
+                    .child(scroll_hint(scroll, p)),
             )
     }
 }

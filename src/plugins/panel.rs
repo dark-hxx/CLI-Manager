@@ -479,10 +479,11 @@ impl Workspace {
             })
             .detach();
         }
-        let installed = matches!(
-            job,
-            Job::Apply(Action::Install | Action::Rollback(_) | Action::Uninstall(_))
-        );
+        let installed = matches!(job, Job::Apply(Action::Rollback(_) | Action::Uninstall(_)))
+            || (matches!(job, Job::Apply(Action::Install))
+                && self.plugins.preview.as_ref().is_some_and(|pkg| {
+                    !self.plugins.items.iter().any(|it| it.manifest.id == pkg.id)
+                }));
         let rescan = matches!(job, Job::Scan { reveal: false, .. });
         let read_cache = matches!(job, Job::Apply(Action::Refresh))
             && self.on_plugin_page()
@@ -808,6 +809,9 @@ impl Workspace {
                     Ok(candidate) => {
                         if current && installed {
                             ui.market.open_installed();
+                        }
+                        if current && candidate.is_some() {
+                            ui.market.prepare_preview();
                         }
                         ui.plugins.preview = candidate;
                         if !current {
