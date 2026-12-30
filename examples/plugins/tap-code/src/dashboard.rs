@@ -69,6 +69,7 @@ impl View {
             action: None,
             copy_value: None,
             inline: Vec::new(),
+            status: None,
         });
     }
 

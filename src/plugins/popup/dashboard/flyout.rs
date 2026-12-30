@@ -113,9 +113,10 @@ impl Workspace {
                     .take_while(|(_, r)| matches!(r.pick, Pick::MenuItem(_) | Pick::Option { .. }))
                     .map(|(i, r)| {
                         let selected = model.cursor == i;
-                        let danger = matches!(&r.pick, Pick::MenuItem(a) if destructive(&a.id));
-                        let separator = danger && i > anchor + 1 &&
-                            !matches!(&model.rows[i - 1].pick, Pick::MenuItem(a) if destructive(&a.id));
+                        let is_danger = |r: &Row| matches!(&r.pick, Pick::MenuItem(a) if a.danger || destructive(&a.id));
+                        let danger = is_danger(r);
+                        let separator =
+                            danger && i > anchor + 1 && !is_danger(&model.rows[i - 1]);
                         row()
                             .id(("panel-action", i))
                             .relative()

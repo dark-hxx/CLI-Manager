@@ -61,6 +61,8 @@ pub(super) struct Live {
 #[serde(deny_unknown_fields)]
 pub(super) struct Dashboard {
     pub sections: Vec<Section>,
+    #[serde(default)]
+    pub aligned: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +106,18 @@ pub(super) struct InfoRow {
     pub copy_value: Option<String>,
     #[serde(default)]
     pub inline: Vec<String>,
+    #[serde(default)]
+    pub status: Option<RowStatus>,
+}
+
+/// 带状态的行按“记录”排版：圆点加名称一行，说明另起一行。
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum RowStatus {
+    Online,
+    Busy,
+    Error,
+    Offline,
 }
 
 pub(super) fn valid_panel_icon(name: &str) -> bool {
@@ -154,7 +168,7 @@ impl Section {
                         .is_none_or(|v| r.copy && label(v, 256));
                     label_ok
                         && label(&r.value, 256)
-                        && (!r.copy || r.action.is_none())
+                        && (!r.copy || (r.action.is_none() && r.status.is_none()))
                         && copy_val_ok
                         && r.action.as_ref().is_none_or(&mut action)
                 }))
@@ -650,6 +664,24 @@ fn inline_and_beside_fields_validate_allowlists_and_uniqueness() {
     let mut bad_beside = valid.clone();
     bad_beside["live"]["controls"][2]["beside"] = json!("go");
     assert!(parse(bad_beside).is_err());
+    // A record row takes a known status and never doubles as a copy box
+    let mut record = valid.clone();
+    record["live"]["dashboard"]["aligned"] = json!(true);
+    record["live"]["dashboard"]["sections"][1]["details"]["rows"] =
+        json!([{"label": "Laptop", "value": "Offline", "copy": false, "status": "offline"}]);
+    let Ok(Effect::Panel(spec)) = parse(record.clone()) else {
+        panic!("record row should be accepted");
+    };
+    let board = spec.live.unwrap().dashboard.unwrap();
+    assert!(board.aligned);
+    let row = &board.sections[1].details.as_ref().unwrap().rows[0];
+    assert_eq!(row.status, Some(RowStatus::Offline));
+    let row = "/live/dashboard/sections/1/details/rows/0";
+    for (field, value) in [("status", json!("away")), ("copy", json!(true))] {
+        let mut bad = record.clone();
+        bad.pointer_mut(row).unwrap()[field] = value;
+        assert!(parse(bad).is_err(), "{field}");
+    }
     // Reject empty label when row has no inline controls
     let mut bad_label = valid;
     bad_label["live"]["dashboard"]["sections"][0]["details"]["rows"][0]["inline"] = json!([]);

@@ -1,3 +1,36 @@
+# Windows · 2026-12-30 · 被控记录与主控记录的显示（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未提交。
+  - 宿主与 `plugin-sdk`：`ui.panel.rows.v1` 新增 `dashboard.aligned`（同序卡片同排等高）和信息行 `status`（两行记录）；菜单按 `danger` 显示红字，左上「清空共享项目」因此也变红。
+  - `clim-remote`：两张记录卡重排；设备名取本机电脑名；记录对方 IP，连接、断开时间落盘；重连循环按批次号区分，取消后可立即重连。
+- **自动化验证**：
+  - `cargo fmt --all -- --check`、`clim-remote` 的 `cargo fmt -- --check`：通过
+  - `cargo test --workspace`：**1115 通过、0 失败、26 忽略**
+  - `clim-remote`：`cargo test --locked` **37 通过**，`cargo clippy --locked --all-targets -- -D warnings` 通过
+  - `plugin-sdk`：`cargo test --locked` **16 通过**；`tap-code`：`cargo check --locked --all-targets` 通过
+  - `plugin.py check / smoke --command manage / pack`：通过（包输出到临时目录，未更新 `target/dist`）
+  - 跨进程 E2E（`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored`，新增记录卡在线状态、地址和设备名断言）：**3.14s 通过**
+- **实窗验证**：debug 版配合隔离的 `FARDOCK_HOME`，在独立的隐藏桌面运行并截图，记录为合成数据，在线状态为本机自连。已看浅色主题的离线、在线、重试、「•••」菜单、最小宽度 820，以及深色主题下一侧为空。
+- **未通过**：`cargo clippy --workspace --all-targets -- -D warnings` 仍是原有 24 条，本次没有新增。
+- **未验项**：双机联调、授权撤销与版本不兼容的红点画面（撤销状态有自动化测试）、超过 5 条记录的画面、macOS/Linux。
+
+# Windows · 2026-12-30 · 远程终端不显示与项目目录分组（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未提交。
+  - 远程标签的 `project` 为 `0`，`Workspace::current()` 按当前项目过滤后恒为空，主区因此停在欢迎页。现在远程标签不按本机项目过滤；`read_files` / `refresh_file_git` 不再因远程标签活动而跳过本机读取；远程输出只识别网页链接。
+  - 被控端按“目录 + 项目编号”保存共享项目（原先只按目录，同目录的多个项目只剩一个），重新共享时按本机项目树重排，增减后推送 `workspace.projects_changed`；主控端收到后更新列表。
+  - 共享确认文案补全所属文件夹、默认工具、图标和颜色。
+- **自动化验证**：
+  - `cargo fmt --all -- --check`、`clim-remote` 的 `cargo fmt -- --check`：通过
+  - `cargo test --workspace`：**1115 通过、0 失败、26 忽略**（新增 `remote_tab_shows_without_a_matching_local_project`、`output_from_another_machine_only_links_to_the_web`）
+  - `clim-remote`：`cargo test --locked` **33 通过**，`cargo clippy --locked --all-targets -- -D warnings` 通过（新增同目录多项目、重排、推送三项测试，扩展客户端在线更新测试）
+  - `plugin-sdk`：`cargo test --locked` **16 通过**；`tap-code`：`cargo check --locked --all-targets` 通过
+  - `plugin.py check / smoke --command manage / pack`：通过（包输出到临时目录，未更新 `target/dist`）
+  - 跨进程 E2E（`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored`，新增在线共享后对端自动更新）：**3.18s 通过**
+- **未通过**：`cargo clippy --workspace --all-targets -- -D warnings` 有 24 条，均不在本次改动的代码行。
+- **偶发失败**：4 轮全量测试中有 1 轮 `cmd_cli_exit_keeps_the_same_pty_writable` 失败（与插件测试并行运行时，PowerShell 15 秒内无输出）；单独重跑 5 次、全量重跑 2 次均通过，未查明原因，本次未改 `src/terminal`。
+- **未验项**：实窗点击远程项目后的终端画面与文件夹分组显示、双机联调、macOS/Linux。
+
 # Windows · 2026-12-30 · 侧栏专用入口、主/被控记录与实时权限控制（TEMP）
 
 - **范围**：分支 `feat/lan-remote-plugin`。宿主新增插件中立 `"sidebar"` 菜单挂载点（`contributions.rs`、`mounts.rs`、`plugin-sdk/validation.py`、`src/tree.rs` 侧栏底部、`src/dock.rs` 右侧工具轨、`src/settings.rs` 「设置 → 插件」下方），插件安装启用后自动呈现「远程面板」入口、停用/卸载即自动消失（零 `Box::leak`）；`PanelAction` 新增向后兼容 `danger: bool`（红字危险内联操作）；优化 `SyncScope::describe` 为插件中立措辞；`clim-remote` 补齐 `host_project_id` 绑定态回显（选择器显示「已绑定」）、清空共享项目、全局与单设备 `read_only` 服务端强校验（含拒绝 `'K'` 抢占与降权即时踢断重连）、左下「被控记录」（在线态、相对时间、逐设备「允许控制/仅观看」与「撤权」）及右下「主控记录」（在线态、相对时间、「连接/断开」、「可控/仅观看」与「移除」）。

@@ -229,6 +229,13 @@ impl Workspace {
                             return;
                         };
                         scope.prepare_picker(&hints.bound_projects);
+                        scope.collapsed_folders = self
+                            .prefs
+                            .folders
+                            .iter()
+                            .filter(|f| f.collapsed)
+                            .map(|f| f.id)
+                            .collect();
                     }
                     Some(scope)
                 }

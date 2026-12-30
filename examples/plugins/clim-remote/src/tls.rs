@@ -60,9 +60,7 @@ pub fn write_secret_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, bytes)?;
     restrict_file_permissions(&tmp)?;
-    if path.exists() {
-        fs::remove_file(path)?;
-    }
+    // rename 直接覆盖旧文件；先删再改名，中途退出会丢掉整份记录。
     fs::rename(&tmp, path)?;
     restrict_file_permissions(path)?;
     Ok(())

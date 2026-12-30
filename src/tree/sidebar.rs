@@ -1,7 +1,7 @@
 use super::*;
 use crate::dock::COMPACT_SIDEBAR;
 
-pub(super) struct TreeMetrics {
+pub(crate) struct TreeMetrics {
     pub inset: f32,
     pub gap: f32,
     pub end: f32,
@@ -12,7 +12,8 @@ pub(super) struct TreeMetrics {
     available: f32,
 }
 
-pub(super) struct RowLayout {
+#[derive(Clone, Copy)]
+pub(crate) struct RowLayout {
     pub margin: f32,
     pub padding: f32,
     pub label_gap: f32,
@@ -175,7 +176,7 @@ pub(super) fn count_label(count: usize) -> String {
     }
 }
 
-pub(super) fn count_chip(count: usize, status: Option<u32>, p: Theme) -> Div {
+pub(crate) fn count_chip(count: usize, status: Option<u32>, p: Theme) -> Div {
     let light = p.light_surface();
     let base = if light { p.panel } else { p.rail };
     let fill = mix(base, p.nav, if light { 58 } else { 22 });
@@ -249,6 +250,7 @@ impl Workspace {
         }
         // 清理可能插入列表的行内编辑与菜单，确保 project_rows 与滚动子项下标一致。
         self.reset_input();
+        self.preferences.local_collapsed = false;
         let open: HashSet<u64> = self.tabs.iter().map(|t| t.project).collect();
         let filter = self.project_filter();
         let Some(outcome) =

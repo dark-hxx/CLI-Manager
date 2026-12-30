@@ -44,7 +44,6 @@ pub(crate) struct Panel {
     pub trust: super::trust::LocalTrust,
     pub catalog: Option<super::catalog::Catalog>,
     check: Option<UpdateCheck>,
-    pub status_scroll: gpui::ScrollHandle,
     pub preview: Option<Preview>,
     pub busy: bool,
     cancel: Option<Arc<AtomicBool>>,
@@ -79,6 +78,16 @@ enum Job {
 }
 
 impl Panel {
+    pub(crate) fn has_enabled_remote_workspace(&self) -> bool {
+        self.items.iter().any(|item| {
+            item.enabled
+                && !matches!(item.status, Status::Disabled | Status::Blocked(_))
+                && item
+                    .manifest
+                    .requests(super::capabilities::REMOTE_WORKSPACE)
+        })
+    }
+
     pub(crate) fn store_configured(&self) -> bool {
         !self.source.repository.is_empty()
             && self.source.key.as_deref().is_none_or(|key| {

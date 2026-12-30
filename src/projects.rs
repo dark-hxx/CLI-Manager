@@ -16,6 +16,7 @@ pub struct Menu {
     pub(crate) tab: Option<crate::terminal_tabs::TabMenu>,
     pub(crate) files: Option<crate::files::FileMenu>,
     pub(crate) documents: Option<crate::files::DocumentMenu>,
+    pub(crate) remote: Option<crate::tree::RemoteMenu>,
     pub(crate) position: Point<Pixels>,
     colors: bool,
     launch: Option<launch::Launcher>,
@@ -31,6 +32,7 @@ impl Menu {
             tab: None,
             files: None,
             documents: None,
+            remote: None,
             position: Point::default(),
             colors: false,
             launch: None,
@@ -329,6 +331,7 @@ impl Workspace {
             tab: None,
             files: None,
             documents: None,
+            remote: None,
             position,
             colors: false,
             launch: None,
@@ -337,7 +340,11 @@ impl Workspace {
     }
 
     pub fn menu_key(&mut self, key: &str, window: &gpui::Window, cx: &mut Context<Self>) {
-        if self.menu.as_ref().is_some_and(|m| m.tasks) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.tasks || m.remote.is_some())
+        {
             if key == "escape" {
                 self.menu = None;
                 cx.notify();

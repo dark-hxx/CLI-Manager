@@ -134,12 +134,7 @@ impl Workspace {
     pub(crate) fn bar_height(&self) -> f32 {
         if self.page == Page::Desk
             && self.prefs.appearance.info_enabled
-            && (self.prefs.appearance.info_items().next().is_some()
-                || self
-                    .plugins
-                    .items
-                    .iter()
-                    .any(|item| item.has_shortcuts("statusBar")))
+            && self.prefs.appearance.info_items().next().is_some()
         {
             HEIGHT
         } else {
@@ -545,51 +540,6 @@ impl Workspace {
         Some(entry)
     }
 
-    fn plugin_status_item(
-        &self,
-        shortcut: crate::plugins::Shortcut,
-        limit: f32,
-        colors: BarColors,
-        p: Theme,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let enabled =
-            self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
-        let owner = shortcut.plugin.clone();
-        row()
-            .id(format!("plugin-status-{}", shortcut.plugin))
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    ui.open_plugin_menu(&owner, e.position, cx);
-                }),
-            )
-            .flex_none()
-            .h(px(20.))
-            .max_w(px(limit))
-            .px(px(4.))
-            .gap(px(5.))
-            .rounded(px(4.))
-            .when(self.plugins.popup.is_none(), |el| {
-                el.tooltip(p.tip(shortcut.status_tooltip(self.lang(), enabled)))
-            })
-            .child(p.home(shortcut.glyph, 13., colors.accent))
-            .child(
-                text(&shortcut.title, 11.5, colors.value)
-                    .min_w_0()
-                    .truncate(),
-            )
-            .when(!enabled, |e| e.opacity(0.55))
-            .when(enabled, |e| {
-                e.cursor_pointer()
-                    .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.invoke_plugin(shortcut.clone(), cx);
-                    }))
-            })
-    }
-
     pub(crate) fn info_bar(&self, width: f32, cx: &Context<Self>) -> Div {
         // 提示卡与条目同属工作台外框，颜色一致。
         let p = self.frame_theme();
@@ -597,41 +547,12 @@ impl Workspace {
         let colors = BarColors::new(background, foreground);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
-        let shortcuts = self.plugins.commands_at("statusBar", self.lang());
-        let has_plugins = !shortcuts.is_empty();
         let mut left = row()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
             .gap(px(if compact { 8. } else { 18. }))
-            .when(has_plugins, |el| {
-                let limit = (width * 0.24).clamp(56., 300.);
-                el.child(
-                    row()
-                        .id("plugin-status-strip")
-                        .flex_none()
-                        .max_w(px(limit))
-                        .h_full()
-                        .gap(px(5.))
-                        .track_scroll(&self.plugins.status_scroll)
-                        .overflow_x_scroll()
-                        .on_scroll(cx.listener(|ui, e: &gpui::ScrollEvent, _, cx| {
-                            let delta = e.delta.pixel_delta(px(28.));
-                            if delta.y.abs() > delta.x.abs() {
-                                let scroll = &ui.plugins.status_scroll;
-                                scroll.set_offset(gpui::point(scroll.offset().x + delta.y, px(0.)));
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        }))
-                        .children(
-                            shortcuts.into_iter().map(|s| {
-                                self.plugin_status_item(s, limit.min(154.), colors, p, cx)
-                            }),
-                        ),
-                )
-            })
             .children(
                 order
                     .info_items()
@@ -718,9 +639,7 @@ impl Workspace {
             );
         }
         // Keep the token count visible even at minimum width with a wide project tree.
-        let max_metrics = if has_plugins && width < 557. {
-            ((width - 178.).max(0.) / 76.).floor() as usize
-        } else if width < 485. {
+        let max_metrics = if width < 485. {
             5
         } else if width < 557. {
             6

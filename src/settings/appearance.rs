@@ -29,6 +29,7 @@ pub struct Preferences {
     pub(crate) hook_toasts: super::integration::HookToasts,
     pub(crate) hook_window: Option<gpui::AnyWindowHandle>,
     pub(crate) project_filter: crate::tree::ProjectFilter,
+    pub(crate) local_collapsed: bool,
     pub(crate) stats_beside_git: bool,
     pub(crate) status_search: crate::find::Line,
     pub(crate) searching_status: bool,
@@ -231,7 +232,7 @@ impl Appearance {
             self.general.mono_face = crate::platform::initial_terminal_font();
         }
     }
-    /// 右侧面板的出厂皮肤是固定黑底，和浅色工作台放在一起很突兀，一并改为跟随。
+    /// 切换到默认 Claude 主题，并把出厂黑底侧栏改为跟随工作台外框（默认与终端同色）。
     fn use_claude(&mut self) {
         self.general.use_claude();
         self.sidebar.follow_frame();
@@ -522,6 +523,7 @@ fn initial_style_applies_only_to_new_workspaces() -> anyhow::Result<()> {
     let fresh = Settings::load(&dir.path().join("workspace.json"))?;
     let a = &fresh.appearance;
     assert!(fresh.light && a.valid());
+    assert!(!a.general.frame);
     // 主题编号优先；旧序号留给退回旧版时使用。
     assert_eq!(a.general.palettes(), (0, 5));
     assert_eq!(a.theme(true).primary, 0xb25435);

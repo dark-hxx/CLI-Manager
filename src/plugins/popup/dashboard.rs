@@ -3,7 +3,7 @@
 mod flyout;
 use super::{Control, Pick, Popup, Row, Workspace, panel::qr_view};
 use crate::{
-    plugins::services::{Dashboard, Section, Side},
+    plugins::services::{Dashboard, RowStatus, Section, Side},
     style::*,
 };
 use gpui::{
@@ -14,6 +14,7 @@ use std::cell::Cell;
 
 pub(super) struct Board {
     sections: Vec<Section>,
+    aligned: bool,
     reveal: Cell<Option<usize>>,
     menu_scroll: ScrollHandle,
 }
@@ -101,6 +102,7 @@ impl Popup {
             .unwrap_or(0);
         self.dashboard = Some(Board {
             sections: layout.sections,
+            aligned: layout.aligned,
             reveal: Default::default(),
             menu_scroll: Default::default(),
         });
@@ -226,7 +228,32 @@ impl Workspace {
                         .map(|(index, s)| self.dashboard_section(model, s, index, p, reveal, cx)),
                 )
         };
-        let content = if dual { row().items_start() } else { col() };
+        let content = if dual && board.aligned {
+            // 同序的左右两张卡片放进同一行，高的一张决定行高，下面的卡片也随之对齐。
+            let on = |side| board.sections.iter().filter(move |s| s.side == side);
+            let rows = on(Side::Left).count().max(on(Side::Right).count());
+            col().children((0..rows).map(|index| {
+                row().flex_none().items_stretch().gap(px(14.)).children(
+                    [Side::Left, Side::Right].map(|side| {
+                        on(side)
+                            .nth(index)
+                            .map_or_else(div, |s| {
+                                self.dashboard_section(model, s, index, p, reveal, cx)
+                            })
+                            .flex_1()
+                            .min_w_0()
+                    }),
+                )
+            }))
+        } else {
+            let content = if dual { row().items_start() } else { col() };
+            content.children(
+                [Side::Left, Side::Right]
+                    .into_iter()
+                    .filter(|side| board.sections.iter().any(|s| s.side == *side))
+                    .map(cards),
+            )
+        };
         let scroll = col()
             .id("plugin-dashboard-body")
             .min_h_0()
@@ -243,13 +270,7 @@ impl Workspace {
                     .px(px(18.))
                     .pb(px(18.))
                     .pt(px(4.))
-                    .gap(px(14.))
-                    .children(
-                        [Side::Left, Side::Right]
-                            .into_iter()
-                            .filter(|side| board.sections.iter().any(|s| s.side == *side))
-                            .map(cards),
-                    ),
+                    .gap(px(14.)),
             );
         let more_open = model.menu_items().is_some();
         let dialog = p
@@ -825,6 +846,57 @@ impl Workspace {
                         .filter_map(|id| self.inline_trigger(model, id, p, reveal, cx))
                         .map(|(_, el)| el)
                         .collect();
+                    let more = anchor.map(|i| self.more_button(model, i, p, reveal, cx));
+                    if let Some(status) = info.status {
+                        let dot = match status {
+                            RowStatus::Online => p.green,
+                            RowStatus::Busy => 0xe7c54e,
+                            RowStatus::Error => p.red,
+                            RowStatus::Offline => p.muted,
+                        };
+                        card = card.child(
+                            col()
+                                .flex_none()
+                                .min_w_0()
+                                .when(n > 0, |c| {
+                                    c.pt(px(12.)).border_t_1().border_color(p.menu_separator())
+                                })
+                                .child(
+                                    row()
+                                        .min_w_0()
+                                        .min_h(px(28.))
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .size(px(8.))
+                                                .rounded_full()
+                                                .bg(rgb(dot)),
+                                        )
+                                        .child(
+                                            text(&info.label, 13.5, p.text)
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .id(format!("{key}-label"))
+                                                .tooltip(p.tip(info.label.clone())),
+                                        )
+                                        .children(inline_els)
+                                        .children(more),
+                                )
+                                .child(
+                                    text(&value, 12., p.sub)
+                                        .min_w_0()
+                                        .pl(px(16.))
+                                        .line_height(px(17.))
+                                        .truncate()
+                                        .id(format!("{key}-value"))
+                                        .tooltip(p.tip(value.clone())),
+                                ),
+                        );
+                        continue;
+                    }
                     let r = row()
                         .flex_none()
                         .min_w_0()
@@ -849,9 +921,7 @@ impl Workspace {
                                 .tooltip(p.tip(value.clone())),
                         )
                         .children(inline_els)
-                        .when_some(anchor, |d, i| {
-                            d.child(self.more_button(model, i, p, reveal, cx))
-                        });
+                        .children(more);
                     col().flex_none().min_w_0().child(r)
                 };
                 card = card.child(line);

@@ -577,6 +577,7 @@ fn device_list(
                 copy: false,
                 copy_value: None,
                 inline: Vec::new(),
+                status: None,
             });
         } else {
             body.push_str(&format!("\n{name}{current} · {} · {seen}", &d.id[..8]));

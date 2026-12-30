@@ -10,6 +10,72 @@ use std::{
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 #[test]
+fn has_enabled_remote_workspace_tracks_install_enable_disable_and_non_remote() -> Result<()> {
+    let make_item =
+        |id: &str, enabled: bool, status: Status, reqs: &[&str]| -> Result<super::Item> {
+            let m: Manifest = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": id,
+                "version": "1.0.0",
+                "apiVersion": 1,
+                "type": "native",
+                "target": "windows-x64",
+                "entry": "bin/plugin.exe",
+                "files": {},
+                "requires": reqs,
+                "permissions": []
+            }))?;
+            Ok(super::Item {
+                manifest: m,
+                origin: super::trust::Origin::Developer,
+                enabled,
+                status,
+                values: Default::default(),
+                previous: None,
+                usage: None,
+            })
+        };
+
+    let mut panel = super::Panel::default();
+    assert!(!panel.has_enabled_remote_workspace());
+
+    // Non-remote enabled plugin must not show the local section header.
+    panel.items = vec![make_item(
+        "example.other",
+        true,
+        Status::Ready,
+        &[super::capabilities::CONTEXT],
+    )?];
+    assert!(!panel.has_enabled_remote_workspace());
+
+    // Installed but disabled remote plugin must not show it either.
+    panel.items = vec![make_item(
+        "example.remote",
+        false,
+        Status::Disabled,
+        &[
+            super::capabilities::REMOTE_BRIDGE,
+            super::capabilities::REMOTE_WORKSPACE,
+        ],
+    )?];
+    assert!(!panel.has_enabled_remote_workspace());
+
+    // Blocked remote plugin must not show it even if enabled flag is true.
+    panel.items[0].enabled = true;
+    panel.items[0].status = Status::Blocked("revoked".into());
+    assert!(!panel.has_enabled_remote_workspace());
+
+    // Enabled & ready/running remote plugin shows it.
+    panel.items[0].status = Status::Ready;
+    assert!(panel.has_enabled_remote_workspace());
+
+    // Uninstalled (removed) hides it again.
+    panel.items.clear();
+    assert!(!panel.has_enabled_remote_workspace());
+    Ok(())
+}
+
+#[test]
 fn sidebar_menu_mount_appears_on_enable_and_vanishes_on_disable_or_uninstall() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut m: Manifest = serde_json::from_value(serde_json::json!({
@@ -1544,6 +1610,63 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+
+    // 4b. Projects shared while connected reach the cached list without a reconnect.
+    let late_dir = tempfile::tempdir()?;
+    run_agent_cli(&[
+        "projects",
+        "add",
+        late_dir.path().to_str().unwrap(),
+        "--name",
+        "e2e-late",
+    ])?;
+    let push_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let v = bridge.call(
+            "workspace.list_projects",
+            serde_json::json!({ "hostId": host_id }),
+            Duration::from_secs(5),
+        )?;
+        let names: Vec<_> = v["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        if names == ["e2e-proj", "e2e-late"] {
+            break;
+        }
+        assert!(
+            Instant::now() < push_deadline,
+            "project shared while online did not reach the peer: {v}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // 4c. The outgoing record passes host validation and names the real computer,
+    //     even though the plugin starts without the usual environment variables.
+    let Effect::Panel(spec) = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version: version.clone(),
+            action: "poll".into(),
+            text: None,
+        },
+        true,
+        None,
+        Default::default(),
+    )?
+    else {
+        panic!("expected LivePanel after connecting");
+    };
+    let board = spec.live.unwrap().dashboard.unwrap();
+    assert!(board.aligned);
+    let record = &board.sections[3].details.as_ref().unwrap().rows[0];
+    assert_eq!(record.status, Some(super::services::RowStatus::Online));
+    assert!(record.value.starts_with(&bind_addr), "{}", record.value);
+    let devices = run_agent_cli(&["devices", "list"])?;
+    assert!(record.label != "clim-host", "host name fell back");
+    assert!(!devices.contains("clim-desktop"), "{devices}");
 
     // 5. Open remote terminal, verify shell output, attach 2nd reader, and test takeover.
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };

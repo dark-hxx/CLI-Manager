@@ -21,6 +21,14 @@ pub struct StoredProject {
     pub path: PathBuf,
     #[serde(default)]
     pub host_project_id: Option<u64>,
+    #[serde(default)]
+    pub group: Vec<String>,
+    #[serde(default)]
+    pub default_tool: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub color: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -85,15 +93,86 @@ impl ProjectStore {
         host_project_id: Option<u64>,
         allow_root: bool,
     ) -> Result<StoredProject> {
+        self.add_with_meta(
+            raw_dir,
+            name,
+            host_project_id,
+            Vec::new(),
+            None,
+            None,
+            None,
+            allow_root,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_with_meta(
+        &mut self,
+        raw_dir: &Path,
+        name: Option<String>,
+        host_project_id: Option<u64>,
+        group: Vec<String>,
+        default_tool: Option<String>,
+        icon: Option<String>,
+        color: Option<u32>,
+        allow_root: bool,
+    ) -> Result<StoredProject> {
         let canonical = validate_project_dir(raw_dir, allow_root)?;
-        if let Some(existing) = self.projects.iter_mut().find(|p| p.path == canonical) {
+        let clean_group: Vec<String> = group
+            .into_iter()
+            .map(|g| sanitize_label(&g, 80))
+            .filter(|g| !g.is_empty() && g != "project")
+            .take(8)
+            .collect();
+        let clean_tool = default_tool
+            .map(|t| sanitize_label(&t, 32))
+            .filter(|t| !t.is_empty() && t != "project");
+        let clean_icon = icon
+            .map(|i| sanitize_label(&i, 64))
+            .filter(|i| !i.is_empty() && i != "project");
+        // 本机可以有多个项目共用一个目录，它们各自的名称和文件夹都要保留。
+        // 只有没带本机项目号的旧记录才按目录认领，命令行添加也仍按目录去重。
+        let same_dir = |owner: Option<Option<u64>>| {
+            self.projects
+                .iter()
+                .position(|p| p.path == canonical && owner.is_none_or(|o| p.host_project_id == o))
+        };
+        let known = match host_project_id {
+            Some(_) => same_dir(Some(host_project_id)).or_else(|| same_dir(Some(None))),
+            None => same_dir(None),
+        };
+        if let Some(index) = known {
+            let existing = &mut self.projects[index];
+            let mut changed = false;
             if let Some(hid) = host_project_id {
                 existing.host_project_id = Some(hid);
-                let out = existing.clone();
-                self.save()?;
-                return Ok(out);
+                changed = true;
             }
-            return Ok(existing.clone());
+            if !clean_group.is_empty() || existing.group != clean_group {
+                existing.group = clean_group;
+                changed = true;
+            }
+            if clean_tool.is_some() {
+                existing.default_tool = clean_tool;
+                changed = true;
+            }
+            if clean_icon.is_some() {
+                existing.icon = clean_icon;
+                changed = true;
+            }
+            if color.is_some() {
+                existing.color = color;
+                changed = true;
+            }
+            if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+                existing.name = sanitize_label(&n, 80);
+                changed = true;
+            }
+            let out = existing.clone();
+            if changed {
+                self.save()?;
+            }
+            return Ok(out);
         }
         ensure!(self.projects.len() < 512, "project limit (512) reached");
         let display_name = name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
@@ -107,10 +186,32 @@ impl ProjectStore {
             name: sanitize_label(&display_name, 80),
             path: canonical,
             host_project_id,
+            group: clean_group,
+            default_tool: clean_tool,
+            icon: clean_icon,
+            color,
         };
         self.projects.push(entry.clone());
         self.save()?;
         Ok(entry)
+    }
+
+    /// 让这批记录按给定顺序占用它们原有的位置，其余记录不动，
+    /// 对端的文件夹和项目顺序才与本机项目树一致。
+    pub fn arrange(&mut self, ids: &[String]) -> Result<()> {
+        let rank = |p: &StoredProject| ids.iter().position(|id| *id == p.id);
+        let slots: Vec<usize> = (0..self.projects.len())
+            .filter(|&i| rank(&self.projects[i]).is_some())
+            .collect();
+        let mut batch: Vec<_> = slots.iter().map(|&i| self.projects[i].clone()).collect();
+        if batch.is_sorted_by_key(rank) {
+            return Ok(());
+        }
+        batch.sort_by_key(rank);
+        for (slot, project) in slots.into_iter().zip(batch) {
+            self.projects[slot] = project;
+        }
+        self.save()
     }
 
     pub fn clear(&mut self) -> Result<usize> {
@@ -143,6 +244,10 @@ impl ProjectStore {
                 display_path: strip_win_verbatim(&p.path),
                 available_tools: tools.clone(),
                 active_sessions: Vec::new(),
+                group: p.group.clone(),
+                default_tool: p.default_tool.clone(),
+                icon: p.icon.clone(),
+                color: p.color,
             })
             .collect()
     }
@@ -390,8 +495,92 @@ mod tests {
         assert_eq!(updated.host_project_id, Some(42));
         let reloaded = ProjectStore::load(data.path()).unwrap();
         assert_eq!(reloaded.list()[0].host_project_id, Some(42));
+        let meta = store
+            .add_with_meta(
+                proj.path(),
+                Some("alpha".into()),
+                Some(42),
+                vec!["Work".into(), "Rust".into()],
+                Some("codex".into()),
+                Some("code".into()),
+                Some(0x3b82f6),
+                false,
+            )
+            .unwrap();
+        assert_eq!(meta.group, vec!["Work", "Rust"]);
+        assert_eq!(meta.default_tool.as_deref(), Some("codex"));
+        assert_eq!(meta.icon.as_deref(), Some("code"));
+        assert_eq!(meta.color, Some(0x3b82f6));
+        let remote = store.to_remote_projects("h-1");
+        assert_eq!(remote[0].group, vec!["Work", "Rust"]);
+        assert_eq!(remote[0].default_tool.as_deref(), Some("codex"));
         assert_eq!(store.clear().unwrap(), 1);
         assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn projects_sharing_a_directory_keep_their_own_names_and_folders() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::load(data.path()).unwrap();
+        let mut share = |id: u64, name: &str, group: &str| {
+            store
+                .add_with_meta(
+                    dir.path(),
+                    Some(name.into()),
+                    Some(id),
+                    vec![group.into()],
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .unwrap()
+        };
+        let api = share(1, "api", "Work");
+        let review = share(2, "review", "Review");
+        assert_ne!(api.id, review.id);
+        // 再次共享只更新各自的记录，对端持有的项目 ID 不变。
+        assert_eq!(share(1, "api", "Moved").id, api.id);
+        assert_eq!(share(2, "review", "Review").id, review.id);
+        let saved = ProjectStore::load(data.path()).unwrap();
+        let rows: Vec<_> = saved
+            .list()
+            .iter()
+            .map(|p| (p.host_project_id, p.name.as_str(), p.group.join("/")))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (Some(1), "api", "Moved".to_owned()),
+                (Some(2), "review", "Review".to_owned()),
+            ]
+        );
+        // 命令行按目录添加时不再新增第三条。
+        store.add(dir.path(), None, false).unwrap();
+        assert_eq!(store.list().len(), 2);
+    }
+
+    #[test]
+    fn arrange_reorders_only_the_given_records() {
+        let data = tempfile::tempdir().unwrap();
+        let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+        let mut store = ProjectStore::load(data.path()).unwrap();
+        let ids: Vec<String> = dirs
+            .iter()
+            .map(|d| store.add(d.path(), None, false).unwrap().id)
+            .collect();
+        store
+            .arrange(&[ids[3].clone(), ids[2].clone(), ids[0].clone()])
+            .unwrap();
+        let saved = ProjectStore::load(data.path()).unwrap();
+        let order: Vec<_> = saved.list().iter().map(|p| p.id.clone()).collect();
+        assert_eq!(
+            order,
+            [&ids[3], &ids[1], &ids[2], &ids[0]].map(String::clone)
+        );
+        store.arrange(&["missing".into()]).unwrap();
+        assert_eq!(store.list().len(), 4);
     }
 
     #[cfg(unix)]

@@ -24,50 +24,47 @@ impl RenderOnce for PinnedProjects {
         let scroll = state.read(cx).scroll.clone();
         let p = self.theme;
         let count = self.entries.len();
-        let header = row()
-            .id("pinned-heading")
-            .flex_none()
-            .h(px(29.))
-            .gap(px(6.))
-            .px(px(8.))
-            .rounded(px(8.))
-            .bg(rgb(mix(p.panel, p.nav, 58)))
-            .hover(move |s| s.bg(rgb(p.hover)))
-            .cursor_pointer()
-            .child(p.tree_icon(if collapsed { CHEVRON } else { DOWN }, 12., p.muted))
-            .child(p.tree_icon(PIN, 15., p.primary))
-            .child(
-                text(self.title, if self.dense { 11. } else { 12. }, p.sub)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .min_w_0()
-                    .flex_1()
-                    .truncate(),
-            )
-            .when(self.counts, |el| el.child(count_chip(count, None, p)))
-            .on_click(move |_, _, cx| {
-                state.update(cx, |state, cx| {
-                    state.collapsed = !state.collapsed;
-                    cx.notify();
-                });
+        let header = chrome::section_header(
+            "pinned-heading",
+            collapsed,
+            p.tree_icon(PIN, 14., p.primary),
+            self.title,
+            self.counts.then_some((count, None)),
+            self.dense,
+            self.inset,
+            p,
+        )
+        .on_click(move |_, _, cx| {
+            state.update(cx, |state, cx| {
+                state.collapsed = !state.collapsed;
+                cx.notify();
             });
+        });
         // 上限相对于扣除工具、筛选和批量操作后的列表区，少量置顶项按实际高度收缩。
         col()
-            .relative()
             .flex_none()
             .min_h_0()
             .max_h(relative(0.30))
-            .child(
-                col()
-                    .id("pinned-project-list")
-                    .min_h_0()
-                    .track_scroll(&scroll)
-                    .overflow_y_scroll()
-                    .px(px(self.inset))
-                    .pt(px(if self.dense { 2. } else { 4. }))
-                    .child(header)
-                    .when(!collapsed, |list| list.children(self.entries)),
-            )
-            .child(scroll_flash("pinned-scrollbar", &scroll, p))
+            .pt(px(if self.dense { 2. } else { 4. }))
+            .child(header)
+            .when(!collapsed, |el| {
+                el.child(
+                    col()
+                        .relative()
+                        .min_h_0()
+                        .child(
+                            col()
+                                .id("pinned-project-list")
+                                .min_h_0()
+                                .track_scroll(&scroll)
+                                .overflow_y_scroll()
+                                .px(px(self.inset))
+                                .pt(px(if self.dense { 2. } else { 4. }))
+                                .children(self.entries),
+                        )
+                        .child(scroll_flash("pinned-scrollbar", &scroll, p)),
+                )
+            })
     }
 }
 

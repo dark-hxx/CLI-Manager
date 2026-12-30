@@ -10,6 +10,9 @@ use std::io;
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_WIRE_FRAME: usize = 1024 * 1024;
 
+/// 共享项目变更后由被控端推送，`data` 与 `workspace.list_projects` 的结果同形，另带 `hostId`。
+pub const PROJECTS_CHANGED: &str = "workspace.projects_changed";
+
 pub const STREAM_CONTROL: u8 = 0x01;
 pub const STREAM_TERMINAL: u8 = 0x02;
 pub const STREAM_LOG_TAIL: u8 = 0x03;
@@ -229,6 +232,16 @@ pub fn render_ascii_qr(text: &str) -> Result<String> {
         y += 2;
     }
     Ok(out)
+}
+
+/// 对端记录里显示的电脑名。宿主启动插件时会清空环境变量，所以先问系统。
+pub fn device_name() -> String {
+    sysinfo::System::host_name()
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "clim-desktop".into())
 }
 
 pub fn current_os_name() -> &'static str {

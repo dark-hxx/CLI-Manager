@@ -518,15 +518,8 @@ impl Workspace {
         self.read_files(PathBuf::new(), cx);
     }
 
+    // 远程标签活动时照常读取本机项目，由 files_panel 决定是否显示；跳过会让切回后的树一直为空。
     fn read_files(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
-        if self
-            .active()
-            .and_then(|id| self.tab(id))
-            .is_some_and(|t| t.is_remote())
-        {
-            cx.notify();
-            return;
-        }
         let (Some(project), Some(root)) =
             (self.project_id(), self.project_dir().map(Path::to_owned))
         else {

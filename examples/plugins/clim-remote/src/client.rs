@@ -93,12 +93,6 @@ fn parse_remote_os(raw: &str) -> RemoteOs {
     }
 }
 
-fn device_name() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "clim-desktop".into())
-}
-
 struct HostRuntime {
     saved: SavedHost,
     state: RemoteHostState,
@@ -109,6 +103,8 @@ struct HostRuntime {
     rpc_tx: Option<mpsc::UnboundedSender<OutboundRpc>>,
     stream_tx: Option<mpsc::UnboundedSender<oneshot::Sender<Result<yamux::Stream>>>>,
     want_connected: bool,
+    /// 当前有效的重连循环；取消后再连会换号，旧循环据此退出。
+    run_id: u64,
 }
 
 impl HostRuntime {
@@ -154,9 +150,17 @@ struct ClientState {
     uploads: HashMap<u32, UploadProxy>,
     log_cancels: HashMap<u32, Arc<AtomicBool>>,
     bridge: Option<BridgeSender>,
+    next_run: u64,
 }
 
 impl ClientState {
+    /// 主机仍要保持连接，且 `run_id` 这轮循环没有被取消或替换。
+    fn running(&mut self, host_id: &str, run_id: u64) -> Option<&mut HostRuntime> {
+        self.hosts
+            .get_mut(host_id)
+            .filter(|h| h.want_connected && h.run_id == run_id)
+    }
+
     fn load(storage_dir: &Path) -> Result<Self> {
         tls::ensure_crypto_ready()?;
         fs::create_dir_all(storage_dir)?;
@@ -183,6 +187,7 @@ impl ClientState {
                     rpc_tx: None,
                     stream_tx: None,
                     want_connected: false,
+                    run_id: 0,
                 },
             );
         }
@@ -194,6 +199,7 @@ impl ClientState {
             uploads: HashMap::new(),
             log_cancels: HashMap::new(),
             bridge: None,
+            next_run: 1,
         })
     }
 
@@ -415,7 +421,7 @@ impl ClientEngine {
                 &mut st,
                 &PairReq {
                     client_pk: identity.public_key,
-                    device_name: device_name(),
+                    device_name: wire::device_name(),
                     proof,
                 },
             )
@@ -454,6 +460,7 @@ impl ClientEngine {
                     rpc_tx: None,
                     stream_tx: None,
                     want_connected: false,
+                    run_id: 0,
                 },
             );
             st.save_hosts()?;
@@ -478,6 +485,7 @@ impl ClientEngine {
     pub fn connect_host(&self, host_id: &str) {
         let start = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let run_id = st.next_run;
             let Some(h) = st.hosts.get_mut(host_id) else {
                 return;
             };
@@ -485,16 +493,18 @@ impl ClientEngine {
                 return;
             }
             h.want_connected = true;
+            h.run_id = run_id;
             h.state = RemoteHostState::Connecting;
             h.error = None;
             let saved = h.saved.clone();
             let identity = st.identity.clone();
+            st.next_run += 1;
             st.emit_hosts();
-            (saved, identity)
+            (saved, identity, run_id)
         };
         let engine_state = self.state.clone();
         self.rt.spawn(async move {
-            run_host_loop(engine_state, start.0, start.1).await;
+            run_host_loop(engine_state, start.0, start.1, start.2).await;
         });
     }
 
@@ -1011,10 +1021,15 @@ async fn open_remote_stream(
         .map_err(|e| RpcError::new(ErrorCode::HostOffline, format!("open stream failed: {e}")))
 }
 
-async fn run_host_loop(state: Arc<Mutex<ClientState>>, saved: SavedHost, identity: IdentityKey) {
+async fn run_host_loop(
+    state: Arc<Mutex<ClientState>>,
+    saved: SavedHost,
+    identity: IdentityKey,
+    run_id: u64,
+) {
     let Some(host_pk) = hex_decode_32(&saved.host_pk_hex) else {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(h) = st.hosts.get_mut(&saved.host_id) {
+        if let Some(h) = st.running(&saved.host_id, run_id) {
             h.state = RemoteHostState::Incompatible;
             h.error = Some("invalid pinned host public key".into());
             h.want_connected = false;
@@ -1028,14 +1043,13 @@ async fn run_host_loop(state: Arc<Mutex<ClientState>>, saved: SavedHost, identit
         let want = state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .hosts
-            .get(&saved.host_id)
-            .is_some_and(|h| h.want_connected);
+            .running(&saved.host_id, run_id)
+            .is_some();
         if !want {
             return;
         }
 
-        let res = connect_once(&state, &saved, host_pk, &identity).await;
+        let res = connect_once(&state, &saved, host_pk, &identity, run_id).await;
         let stop_permanently = match res {
             Ok(()) => {
                 backoff = Duration::from_secs(1);
@@ -1047,7 +1061,7 @@ async fn run_host_loop(state: Arc<Mutex<ClientState>>, saved: SavedHost, identit
                     err_code,
                     Some(ErrorCode::ProtocolMismatch | ErrorCode::AuthRevoked)
                 );
-                if let Some(h) = st.hosts.get_mut(&saved.host_id) {
+                if let Some(h) = st.running(&saved.host_id, run_id) {
                     h.rpc_tx.take();
                     h.stream_tx.take();
                     h.state = match err_code {
@@ -1070,9 +1084,8 @@ async fn run_host_loop(state: Arc<Mutex<ClientState>>, saved: SavedHost, identit
         let still_want = state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .hosts
-            .get(&saved.host_id)
-            .is_some_and(|h| h.want_connected);
+            .running(&saved.host_id, run_id)
+            .is_some();
         if !still_want {
             return;
         }
@@ -1086,6 +1099,7 @@ async fn connect_once(
     saved: &SavedHost,
     host_pk: [u8; 32],
     identity: &IdentityKey,
+    run_id: u64,
 ) -> Result<(), (Option<ErrorCode>, String)> {
     let (cfg, _) = tls::build_client_config(identity, Some(host_pk), None)
         .map_err(|e| (None, e.to_string()))?;
@@ -1132,7 +1146,7 @@ async fn connect_once(
         &mut ctrl,
         &ClientHello {
             protocol_version: wire::PROTOCOL_VERSION,
-            device_name: device_name(),
+            device_name: wire::device_name(),
         },
     )
     .await
@@ -1164,7 +1178,7 @@ async fn connect_once(
     let (rpc_tx, mut rpc_rx) = mpsc::unbounded_channel::<OutboundRpc>();
     {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(h) = st.hosts.get_mut(&saved.host_id) {
+        if let Some(h) = st.running(&saved.host_id, run_id) {
             h.state = RemoteHostState::Online;
             h.os = parse_remote_os(&server_hello.os);
             h.arch = server_hello.arch;
@@ -1175,12 +1189,19 @@ async fn connect_once(
             h.stream_tx = Some(stream_req_tx);
             let _ = st.save_hosts();
             st.emit_hosts();
+        } else {
+            // 握手途中已取消或另起了一轮连接。
+            driver.abort();
+            return Ok(());
         }
     }
 
     // Fetch initial project list automatically.
     let state_fetch = state.clone();
     let hid_fetch = saved.host_id.clone();
+    // 推送可能先于首次拉取的结果处理完，此时不能再用较旧的列表覆盖。
+    let pushed = Arc::new(AtomicBool::new(false));
+    let pushed_fetch = pushed.clone();
     tokio::spawn(async move {
         let (tx, rx) = oneshot::channel();
         if rpc_tx
@@ -1194,7 +1215,9 @@ async fn connect_once(
             && let Ok(projs) = serde_json::from_value::<Vec<RemoteProject>>(val["projects"].clone())
         {
             let mut st = state_fetch.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(h) = st.hosts.get_mut(&hid_fetch) {
+            if !pushed_fetch.load(Ordering::Acquire)
+                && let Some(h) = st.hosts.get_mut(&hid_fetch)
+            {
                 h.projects = projs;
                 st.emit_projects(&hid_fetch);
             }
@@ -1227,6 +1250,18 @@ async fn connect_once(
                             });
                         }
                     }
+                    Ok(ControlMsg::Event(mut ev)) if ev.event == wire::PROJECTS_CHANGED => {
+                        if let Ok(projs) =
+                            serde_json::from_value::<Vec<RemoteProject>>(ev.data["projects"].take())
+                        {
+                            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                            pushed.store(true, Ordering::Release);
+                            if let Some(h) = st.hosts.get_mut(&saved.host_id) {
+                                h.projects = projs;
+                                st.emit_projects(&saved.host_id);
+                            }
+                        }
+                    }
                     Ok(ControlMsg::Event(ev)) => {
                         let st = state.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(ref bridge) = st.bridge {
@@ -1248,14 +1283,11 @@ async fn connect_once(
     driver.abort();
     {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(h) = st.hosts.get_mut(&saved.host_id) {
+        // 用户主动断开时 disconnect_host 已改好状态，这里只处理意外中断。
+        if let Some(h) = st.running(&saved.host_id, run_id) {
             h.rpc_tx.take();
             h.stream_tx.take();
-            if h.want_connected {
-                h.state = RemoteHostState::Connecting;
-            } else {
-                h.state = RemoteHostState::Offline;
-            }
+            h.state = RemoteHostState::Connecting;
             st.emit_hosts();
         }
     }
@@ -1464,6 +1496,62 @@ mod tests {
     use crate::agent::{AgentState, serve_on_listener};
     use tokio::net::TcpListener;
 
+    /// 重试等待期间取消再连，旧的重连循环必须退出，否则每轮都会连两次。
+    #[tokio::test]
+    async fn cancelling_a_retry_and_reconnecting_keeps_one_loop() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?.to_string();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = attempts.clone();
+        tokio::spawn(async move {
+            // 接上就断，让每次连接都失败。
+            while listener.accept().await.is_ok() {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let engine = ClientEngine::load(dir.path())?;
+        engine.state.lock().unwrap().hosts.insert(
+            "h".into(),
+            HostRuntime {
+                saved: SavedHost {
+                    host_id: "h".into(),
+                    label: "h".into(),
+                    addr,
+                    host_pk_hex: hex_encode_32(&IdentityKey::generate().public_key),
+                    fingerprint_short: String::new(),
+                    read_only: false,
+                    last_connected_ms: 0,
+                },
+                state: RemoteHostState::Offline,
+                os: RemoteOs::Other,
+                arch: String::new(),
+                error: None,
+                projects: Vec::new(),
+                rpc_tx: None,
+                stream_tx: None,
+                want_connected: false,
+                run_id: 0,
+            },
+        );
+        engine.connect_host("h");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while engine.saved_hosts()[0].error.is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        engine.disconnect_host("h");
+        engine.connect_host("h");
+        // 失败后依次等 1、2 秒：只剩一个循环时，两秒内最多 1 + 2 次。
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let n = attempts.load(Ordering::SeqCst);
+        assert!((2..=3).contains(&n), "{n} attempts");
+        engine.disconnect_host("h");
+        tokio::task::spawn_blocking(move || drop(engine)).await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn client_engine_pairs_lists_projects_and_runs_shell_rpc() -> Result<()> {
         let agent_dir = tempfile::tempdir()?;
@@ -1523,6 +1611,42 @@ mod tests {
         })
         .await??;
         assert_eq!(res["projects"][0]["remoteProjectId"], proj.id);
+
+        // 保持连接时增减共享项目，对端列表自动更新，不必重连。
+        let extra_dir = tempfile::tempdir()?;
+        let admin = |method: &str, params: Value| {
+            agent
+                .handle_admin(crate::agent::admin_ipc::AdminReq {
+                    method: method.into(),
+                    params,
+                })
+                .result
+                .unwrap()
+        };
+        let names = |engine: &ClientEngine| {
+            let st = engine.state.lock().unwrap();
+            let projects = &st.hosts[&saved.host_id].projects;
+            projects.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+        };
+        let extra = admin(
+            "projects.add",
+            json!({ "dir": extra_dir.path(), "name": "beta" }),
+        );
+        for expected in [vec!["alpha", "beta"], vec!["beta"]] {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while names(&engine) != expected {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "expected {expected:?}, got {:?}",
+                    names(&engine)
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            if expected.len() == 2 {
+                admin("projects.remove", json!({ "id": proj.id }));
+            }
+        }
+        assert_eq!(extra["name"], "beta");
 
         engine.disconnect_host(&saved.host_id);
         srv.abort();

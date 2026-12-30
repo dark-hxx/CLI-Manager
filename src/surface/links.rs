@@ -69,10 +69,11 @@ fn trim_end(text: &str) -> &str {
     end
 }
 
+/// `cwd` 为空表示输出来自另一台机器，其中的路径不能当成本机文件，只识别网页链接。
 fn resolve(
     term: &Term<impl EventListener>,
     mut at: CellPoint,
-    cwd: &Path,
+    cwd: Option<&Path>,
     wsl: Option<&Place>,
 ) -> Option<Link> {
     let cell = &term.grid()[at];
@@ -84,7 +85,11 @@ fn resolve(
         return None;
     }
     let explicit = cell.hyperlink().is_some();
-    web(term, at).or_else(|| (!explicit).then(|| file(term, at, cwd, wsl)).flatten())
+    let link = web(term, at);
+    let Some(cwd) = cwd else {
+        return link.filter(|link| matches!(link.target, Target::Web(_)));
+    };
+    link.or_else(|| (!explicit).then(|| file(term, at, cwd, wsl)).flatten())
 }
 
 fn soft_wrapped(term: &Term<impl EventListener>, line: Line) -> bool {
@@ -349,7 +354,7 @@ pub(super) fn at(
     term: &Term<impl EventListener>,
     geo: &Geometry,
     pos: Point<Pixels>,
-    cwd: &Path,
+    cwd: Option<&Path>,
     wsl: Option<&Place>,
 ) -> Option<Link> {
     if !geo.bounds.contains(&pos) {
@@ -379,7 +384,7 @@ impl Workspace {
             &session.term.lock(),
             tab.geometry.as_ref()?,
             pos,
-            &session.cwd,
+            (!tab.is_remote()).then_some(session.cwd.as_path()),
             session.wsl.as_ref(),
         )
     }
@@ -425,7 +430,7 @@ pub(super) fn highlight(
     term: &Term<impl EventListener>,
     geo: &Geometry,
     pos: Point<Pixels>,
-    cwd: &Path,
+    cwd: Option<&Path>,
     wsl: Option<&Place>,
 ) -> Highlight {
     let Some(link) = at(term, geo, pos, cwd, wsl) else {

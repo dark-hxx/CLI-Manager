@@ -109,11 +109,13 @@ pub(crate) struct Shortcut {
     pub version: String,
     pub command: String,
     pub title: String,
+    #[allow(dead_code)]
     status_action: Option<String>,
     pub name: String,
 }
 
 impl Shortcut {
+    #[cfg(test)]
     pub(crate) fn status_tooltip(&self, lang: Language, enabled: bool) -> String {
         if !enabled {
             return format!(

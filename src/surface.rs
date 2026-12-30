@@ -654,6 +654,7 @@ impl Workspace {
                             let tab = ui.tabs.iter_mut().find(|t| t.id == id)?;
                             let changed = tab.geometry.as_ref().is_none_or(|g| g.size != geo.size);
                             tab.geometry = Some(geo.clone());
+                            let remote = tab.is_remote();
                             let crate::workspace::Process::Open(session) = &mut tab.process else {
                                 return None;
                             };
@@ -671,7 +672,7 @@ impl Workspace {
                                             &term,
                                             &geo,
                                             pos,
-                                            &session.cwd,
+                                            (!remote).then_some(session.cwd.as_path()),
                                             session.wsl.as_ref(),
                                         ),
                                     )

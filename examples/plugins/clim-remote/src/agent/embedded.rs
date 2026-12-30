@@ -38,6 +38,7 @@ pub struct ControlledDeviceInfo {
     pub last_seen_ms: i64,
     pub read_only: bool,
     pub online: bool,
+    pub ip: Option<String>,
 }
 
 impl Default for AgentPrefs {
@@ -294,27 +295,37 @@ impl EmbeddedAgent {
         Ok(trimmed)
     }
 
-    pub fn add_projects_with_ids(&self, rows: &[(u64, String, String)]) -> usize {
+    pub fn add_projects_with_meta(&self, rows: &[clim_plugin_sdk::ProjectRef]) -> usize {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = inner
             .state
             .projects
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let mut added = 0usize;
-        for (host_id, dir, name) in rows {
-            if dir.is_empty() {
+        let mut shared = Vec::with_capacity(rows.len());
+        for r in rows {
+            if r.path.is_empty() {
                 continue;
             }
-            let opt_name = (!name.is_empty()).then(|| name.clone());
-            if store
-                .add_with_host_id(Path::new(dir), opt_name, Some(*host_id), false)
-                .is_ok()
-            {
-                added += 1;
+            let opt_name = (!r.name.is_empty()).then(|| r.name.clone());
+            if let Ok(project) = store.add_with_meta(
+                Path::new(&r.path),
+                opt_name,
+                Some(r.id),
+                r.group.clone(),
+                r.tool.clone(),
+                r.icon.clone(),
+                r.color,
+                false,
+            ) {
+                shared.push(project.id);
             }
         }
-        added
+        // 顺序只影响对端显示，写入失败不算共享失败。
+        let _ = store.arrange(&shared);
+        drop(store);
+        inner.state.announce_projects();
+        shared.len()
     }
 
     pub fn bound_project_ids(&self) -> Vec<u64> {
@@ -338,6 +349,7 @@ impl EmbeddedAgent {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear()?;
+        inner.state.announce_projects();
         Ok(removed)
     }
 
@@ -391,6 +403,7 @@ impl EmbeddedAgent {
                 last_seen_ms: d.last_seen_ms,
                 read_only: d.read_only,
                 online: store.is_online(&d.id),
+                ip: d.last_ip.clone(),
             })
             .collect();
         list.sort_by(|a, b| {
@@ -534,6 +547,52 @@ mod tests {
 
         agent.stop_listener();
         assert!(!agent.status().running);
+    }
+
+    #[test]
+    fn sharing_and_clearing_projects_notify_connected_devices_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = AgentPrefs {
+            bind_ip: Ipv4Addr::LOCALHOST.to_string(),
+            port: probe_free_port(),
+            ..AgentPrefs::default()
+        };
+        fs::write(
+            dir.path().join("agent_prefs.json"),
+            serde_json::to_vec(&prefs).unwrap(),
+        )
+        .unwrap();
+        let agent = EmbeddedAgent::start_auto(dir.path()).unwrap();
+        let mut events = agent.inner.lock().unwrap().state.hooks_tx.subscribe();
+        let work = tempfile::tempdir().unwrap();
+        let row = |id: u64, name: &str, group: &str| clim_plugin_sdk::ProjectRef {
+            id,
+            name: name.into(),
+            path: work.path().display().to_string(),
+            group: vec![group.into()],
+            tool: None,
+            icon: None,
+            color: None,
+        };
+        let mut names = |event: &str| {
+            let sent = events.try_recv().unwrap();
+            assert_eq!(sent.event, event);
+            assert!(events.try_recv().is_err());
+            let rows = sent.data["projects"].as_array().unwrap().clone();
+            rows.iter()
+                .map(|p| format!("{}/{}", p["group"][0], p["name"]).replace('"', ""))
+                .collect::<Vec<_>>()
+        };
+        let changed = crate::wire::PROJECTS_CHANGED;
+        assert_eq!(agent.add_projects_with_meta(&[row(1, "old", "")]), 1);
+        assert_eq!(names(changed), ["null/old"]);
+        // 重新共享补上文件夹，并按本机项目树的顺序排列。
+        let rows = [row(2, "api", "Work"), row(1, "old", "Work")];
+        assert_eq!(agent.add_projects_with_meta(&rows), 2);
+        assert_eq!(names(changed), ["Work/api", "Work/old"]);
+        assert_eq!(agent.clear_projects().unwrap(), 2);
+        assert!(names(changed).is_empty());
+        agent.stop_listener();
     }
 
     fn probe_free_port() -> u16 {

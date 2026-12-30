@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -29,6 +30,9 @@ pub struct DeviceRecord {
     pub last_seen_ms: i64,
     #[serde(default)]
     pub read_only: bool,
+    /// 最近一次连入的来源地址，旧记录没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ip: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -129,6 +133,7 @@ impl DeviceStore {
             paired_at_ms: ts,
             last_seen_ms: ts,
             read_only: false,
+            last_ip: None,
         };
         self.devices.push(rec.clone());
         self.authorized_pks
@@ -139,9 +144,25 @@ impl DeviceStore {
         Ok(rec)
     }
 
-    pub fn touch(&mut self, device_id: &str) {
+    /// 记下连入或断开的时间。只用于显示，写盘失败不影响连接。
+    pub fn touch(&mut self, device_id: &str, ip: Option<IpAddr>) {
         if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id) {
             d.last_seen_ms = now_ms();
+            if let Some(ip) = ip {
+                d.last_ip = Some(ip.to_canonical().to_string());
+            }
+            let _ = self.save();
+        }
+    }
+
+    /// 对端每次连上都会报电脑名，改名后不必重新配对。
+    pub fn rename(&mut self, device_id: &str, name: &str) {
+        let name = clean_name(name);
+        if let Some(d) = self.devices.iter_mut().find(|d| d.id == device_id)
+            && d.name != name
+        {
+            d.name = name;
+            let _ = self.save();
         }
     }
 
@@ -161,6 +182,7 @@ impl DeviceStore {
             list.retain(|(id, _)| *id != conn_id);
             if list.is_empty() {
                 self.active_conns.remove(device_id);
+                self.touch(device_id, None);
             }
         }
     }
@@ -183,6 +205,7 @@ impl DeviceStore {
             for (_, tx) in conns {
                 let _ = tx.send(true);
             }
+            self.touch(device_id, None);
         }
     }
 
@@ -558,5 +581,37 @@ mod tests {
 
         let reloaded = DeviceStore::load(dir.path()).unwrap();
         assert!(reloaded.is_read_only(&rec.id));
+    }
+
+    #[test]
+    fn records_keep_the_current_name_address_and_disconnect_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = DeviceStore::load(dir.path()).unwrap();
+        let id = store.register([7u8; 32], "clim-desktop").unwrap().id;
+        let saved = || {
+            let store = DeviceStore::load(dir.path()).unwrap();
+            store.list()[0].clone()
+        };
+
+        store.touch(&id, Some("::ffff:10.0.0.5".parse().unwrap()));
+        store.rename(&id, "  WORK-PC\n");
+        assert_eq!(saved().name, "WORK-PC");
+        assert_eq!(saved().last_ip.as_deref(), Some("10.0.0.5"));
+
+        // 还有别的连接时不算断开，最后一个断开才更新时间并保留地址。
+        let (first, _rx1) = store.register_connection(&id);
+        let (second, _rx2) = store.register_connection(&id);
+        store.devices[0].last_seen_ms = 1;
+        store.unregister_connection(&id, first);
+        assert_eq!(store.list()[0].last_seen_ms, 1);
+        store.unregister_connection(&id, second);
+        assert!(saved().last_seen_ms > 1);
+        assert_eq!(saved().last_ip.as_deref(), Some("10.0.0.5"));
+
+        // 撤权后的收尾不会把设备写回来。
+        let (conn, _rx) = store.register_connection(&id);
+        assert!(store.revoke(&id).unwrap());
+        store.unregister_connection(&id, conn);
+        assert!(DeviceStore::load(dir.path()).unwrap().list().is_empty());
     }
 }

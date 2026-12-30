@@ -961,6 +961,14 @@ impl Render for Workspace {
                     el.child(self.document_menu(documents, menu.position, p, cx))
                 } else if let Some(files) = &menu.files {
                     el.child(self.file_menu(files, menu.position, p, window.viewport_size(), cx))
+                } else if let Some(remote) = &menu.remote {
+                    el.child(self.remote_menu(
+                        remote,
+                        menu.position,
+                        p,
+                        f32::from(window.viewport_size().height),
+                        cx,
+                    ))
                 } else {
                     el.child(self.context_menu(
                         menu,

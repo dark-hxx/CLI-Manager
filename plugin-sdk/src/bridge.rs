@@ -229,6 +229,14 @@ pub mod workspace {
         pub display_path: String,
         pub available_tools: Vec<RemoteTool>,
         pub active_sessions: Vec<RemoteSessionSummary>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub group: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub default_tool: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub color: Option<u32>,
     }
 }
 

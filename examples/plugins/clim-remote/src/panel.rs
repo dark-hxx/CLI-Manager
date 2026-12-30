@@ -9,10 +9,12 @@
 //!   read-only ("仅观看") toggle, and full-width Connect button.
 //!
 //! Bottom row:
-//! - Left card ("被控记录 / Incoming Control"): paired incoming devices with online
-//!   status, relative last-seen time, per-device permission toggle, and revoke.
-//! - Right card ("主控记录 / Outgoing Control"): saved outgoing hosts with status,
-//!   connect/disconnect toggle, per-host read-only toggle, and remove.
+//! - Left card ("被控记录 / Incoming Control"): one record per device that has
+//!   connected here: status dot and name, view-only switch, revoke in the row menu,
+//!   then source IP and connected / last-seen time.
+//! - Right card ("主控记录 / Outgoing Control"): one record per saved host: status
+//!   dot and name, connect / cancel / disconnect button, view-only switch, remove in
+//!   the row menu, then address, state in words and the failure reason if any.
 use crate::{
     agent::{devices::PasswordMode, embedded::EmbeddedAgent},
     client::ClientEngine,
@@ -20,8 +22,8 @@ use crate::{
 };
 use clim_plugin_sdk::{
     Choice, Control, Dashboard, DashboardDetails, DashboardRow, DashboardSection, Fields,
-    HostContext, Live, Panel, PanelAction, Plugin, ProjectRef, Reply, Side,
-    bridge::workspace::RemoteHostState,
+    HostContext, Live, Panel, PanelAction, Plugin, ProjectRef, Reply, RowStatus, Side,
+    bridge::workspace::{RemoteHost, RemoteHostState},
 };
 use std::{io, net::IpAddr};
 
@@ -82,38 +84,98 @@ impl RemotePanel {
             .unwrap_or_else(|| "ip_0".into())
     }
 
-    fn rel_time(&self, ts_ms: i64) -> String {
-        if ts_ms <= 0 {
-            return String::new();
-        }
+    /// 距今多久；不足一分钟返回 `None`，由调用方写成“刚刚”。
+    fn elapsed(&self, ts_ms: i64) -> Option<String> {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(ts_ms);
-        let secs = ((now_ms - ts_ms).max(0)) / 1000;
-        if secs < 60 {
-            self.t("刚刚", "just now").into()
-        } else if secs < 3600 {
-            let m = secs / 60;
-            if self.zh {
-                format!("{m} 分钟前")
-            } else {
-                format!("{m}m ago")
-            }
-        } else if secs < 86_400 {
-            let h = secs / 3600;
-            if self.zh {
-                format!("{h} 小时前")
-            } else {
-                format!("{h}h ago")
-            }
+            .map_or(ts_ms, |d| d.as_millis() as i64);
+        let mins = (now_ms - ts_ms).max(0) / 60_000;
+        let (n, zh, en) = match mins {
+            0 => return None,
+            1..60 => (mins, "分钟", "m"),
+            60..1440 => (mins / 60, "小时", "h"),
+            _ => (mins / 1440, "天", "d"),
+        };
+        Some(if self.zh {
+            format!("{n} {zh}")
         } else {
-            let d = secs / 86_400;
-            if self.zh {
-                format!("{d} 天前")
-            } else {
-                format!("{d}d ago")
+            format!("{n}{en}")
+        })
+    }
+
+    fn connected_for(&self, ts_ms: i64) -> String {
+        match self.elapsed(ts_ms) {
+            Some(d) => format!("{} {d}", self.t("已连接", "Connected")),
+            None => self.t("刚刚连接", "Just connected").into(),
+        }
+    }
+
+    /// `zh` / `en` 说明这个时间点发生了什么，例如“在线”“连接过”。
+    fn offline_since(&self, ts_ms: i64, zh: &str, en: &str) -> String {
+        let offline = self.t("离线", "Offline");
+        match self.elapsed(ts_ms) {
+            _ if ts_ms <= 0 => offline.into(),
+            Some(d) if self.zh => format!("{offline} · {d}前{zh}"),
+            Some(d) => format!("{offline} · {en} {d} ago"),
+            None if self.zh => format!("{offline} · 刚刚{zh}"),
+            None => format!("{offline} · {en} just now"),
+        }
+    }
+
+    /// 记录卡的副标题：说明这张卡记的是什么，放不下时注明总数。
+    fn record_note(&self, total: usize, some: &str, none: &str) -> String {
+        match total {
+            0 => none.into(),
+            n if n > MAX_RECORD_ROWS => format!(
+                "{some} · {}",
+                if self.zh {
+                    format!("共 {n} 台，显示 {MAX_RECORD_ROWS} 台")
+                } else {
+                    format!("showing {MAX_RECORD_ROWS} of {n}")
+                }
+            ),
+            _ => some.into(),
+        }
+    }
+
+    fn record_name(&self, name: &str) -> String {
+        match clamp_body(name.to_owned(), 100).trim() {
+            "" => self.t("未命名设备", "Unnamed device").into(),
+            name => name.to_owned(),
+        }
+    }
+
+    /// 主控记录的圆点状态与状态文字。
+    fn host_state(&self, h: &RemoteHost, last_connected_ms: i64) -> (RowStatus, String) {
+        let with_reason = |text: &str| match h.error.as_deref().map(str::trim) {
+            Some(e) if !e.is_empty() => format!("{text} · {e}"),
+            _ => text.to_owned(),
+        };
+        match h.state {
+            RemoteHostState::Online => (RowStatus::Online, self.connected_for(last_connected_ms)),
+            RemoteHostState::Connecting => {
+                (RowStatus::Busy, self.t("正在连接…", "Connecting…").into())
             }
+            RemoteHostState::AuthRevoked => (
+                RowStatus::Error,
+                self.t(
+                    "授权已撤销，需重新输入密码连接",
+                    "Access revoked, connect again with the password",
+                )
+                .into(),
+            ),
+            RemoteHostState::Incompatible => (
+                RowStatus::Error,
+                with_reason(self.t("插件版本不兼容", "Incompatible plugin version")),
+            ),
+            RemoteHostState::Offline if wants_connection(h) => (
+                RowStatus::Busy,
+                with_reason(self.t("连接失败，正在重试", "Failed, retrying")),
+            ),
+            RemoteHostState::Offline => (
+                RowStatus::Offline,
+                self.offline_since(last_connected_ms, "连接过", "last connected"),
+            ),
         }
     }
 
@@ -249,6 +311,7 @@ impl RemotePanel {
                 copy: true,
                 copy_value: Some(st.endpoint.clone()),
                 inline: vec!["host.ip".into(), "host.port".into()],
+                status: None,
             },
             DashboardRow {
                 label: String::new(),
@@ -262,6 +325,7 @@ impl RemotePanel {
                     "host.refresh_pw".into(),
                     "host.fixed_pw".into(),
                 ],
+                status: None,
             },
             DashboardRow {
                 label: self.t("接入权限", "Access Policy").into(),
@@ -270,6 +334,7 @@ impl RemotePanel {
                 copy: false,
                 copy_value: None,
                 inline: vec!["host.perm".into()],
+                status: None,
             },
             DashboardRow {
                 label: self.t("共享项目", "Shared Projects").into(),
@@ -282,6 +347,7 @@ impl RemotePanel {
                 copy: false,
                 copy_value: None,
                 inline: vec!["workspace.all".into()],
+                status: None,
             },
         ];
 
@@ -309,7 +375,7 @@ impl RemotePanel {
         };
         let selected_perm = if incoming_ro { "ro" } else { "rw" };
 
-        let controls = vec![
+        let mut controls = vec![
             Control::Choice {
                 id: "host.ip".into(),
                 label: self.t("切换 IP", "Switch IP").into(),
@@ -449,8 +515,15 @@ impl RemotePanel {
         }
         left_items.extend(left_menu.clone());
 
+        let view_only = self.t("仅观看", "View only").to_owned();
+
         // Bottom-left card: 被控记录 / Incoming control devices + live permissions.
         let devices = self.embedded.controlled_devices();
+        let dev_body = self.record_note(
+            devices.len(),
+            self.t("连接过本机的设备", "Devices that connected to this machine"),
+            self.t("还没有设备连接过本机", "No device has connected here yet"),
+        );
         self.rendered_device_ids = devices
             .iter()
             .take(MAX_RECORD_ROWS)
@@ -459,63 +532,53 @@ impl RemotePanel {
         let mut dev_rows = Vec::new();
         let mut dev_items = Vec::new();
         for (i, d) in devices.iter().take(MAX_RECORD_ROWS).enumerate() {
-            let status_txt = if d.online {
-                self.t("在线", "Online")
+            let mut value: Vec<String> = d.ip.iter().cloned().collect();
+            value.push(if d.online {
+                self.connected_for(d.last_seen_ms)
             } else {
-                self.t("离线", "Offline")
-            };
-            let mode_txt = if d.read_only || incoming_ro {
-                self.t("仅观看", "RO")
-            } else {
-                self.t("可控", "RW")
-            };
-            let rel = self.rel_time(d.last_seen_ms);
-            let value = if rel.is_empty() {
-                format!("{status_txt} · {mode_txt}")
-            } else {
-                format!("{status_txt} · {mode_txt} · {rel}")
-            };
+                self.offline_since(d.last_seen_ms, "在线", "last seen")
+            });
+            if incoming_ro && !d.read_only {
+                // 开关只管这台设备；全局仅观看时它关着也不能控制，要说清楚。
+                value.push(self.t("全局仅观看", "View only for all").into());
+            }
             let perm_id = format!("dev.perm.{i}");
             let revoke_id = format!("dev.revoke.{i}");
-            actions.push(PanelAction {
+            controls.push(Control::Toggle {
                 id: perm_id.clone(),
-                label: if d.read_only {
-                    self.t("允许控制", "Allow").into()
-                } else {
-                    self.t("仅观看", "RO").into()
-                },
-                confirm: false,
-                paste: false,
-                icon: None,
-                danger: false,
+                label: view_only.clone(),
+                on: d.read_only,
             });
             actions.push(PanelAction {
                 id: revoke_id.clone(),
-                label: self.t("撤权", "Revoke").into(),
+                label: self.t("撤销授权", "Revoke access").into(),
                 confirm: false,
                 paste: false,
                 icon: None,
                 danger: true,
             });
-            dev_items.push(perm_id.clone());
-            dev_items.push(revoke_id.clone());
+            dev_items.extend([perm_id.clone(), revoke_id.clone()]);
             dev_rows.push(DashboardRow {
-                label: d.name.clone(),
-                value,
-                action: None,
-                copy: false,
-                copy_value: None,
-                inline: vec![perm_id, revoke_id],
+                label: self.record_name(&d.name),
+                value: clamp_body(value.join(" · "), 250),
+                action: Some(revoke_id),
+                inline: vec![perm_id],
+                status: Some(if d.online {
+                    RowStatus::Online
+                } else {
+                    RowStatus::Offline
+                }),
+                ..Default::default()
             });
         }
-        let dev_body = if dev_rows.is_empty() {
-            self.t("暂无连入设备记录", "No incoming devices yet").into()
-        } else {
-            String::new()
-        };
 
         // Bottom-right card: 主控记录 / Outgoing control hosts + live permissions.
         let hosts = self.engine.saved_hosts_detailed();
+        let out_body = self.record_note(
+            hosts.len(),
+            self.t("本机连接过的主机", "Hosts this machine connected to"),
+            self.t("还没有连接过其他主机", "No host connected from here yet"),
+        );
         self.rendered_host_ids = hosts
             .iter()
             .take(MAX_RECORD_ROWS)
@@ -524,80 +587,47 @@ impl RemotePanel {
         let mut out_rows = Vec::new();
         let mut out_items = Vec::new();
         for (i, (h, ro, ts)) in hosts.iter().take(MAX_RECORD_ROWS).enumerate() {
-            let state = match h.state {
-                RemoteHostState::Online => self.t("在线", "Online"),
-                RemoteHostState::Connecting => self.t("连接中", "Connecting"),
-                RemoteHostState::AuthRevoked => self.t("已撤权", "Revoked"),
-                RemoteHostState::Incompatible => self.t("不兼容", "Mismatch"),
-                RemoteHostState::Offline => self.t("离线", "Offline"),
-            };
-            let mode = if *ro {
-                self.t("仅观看", "RO")
-            } else {
-                self.t("可控", "RW")
-            };
-            let rel = self.rel_time(*ts);
-            let value = if rel.is_empty() {
-                format!("{} · {state} · {mode}", h.endpoint_hint)
-            } else {
-                format!("{} · {state} · {mode} · {rel}", h.endpoint_hint)
-            };
+            let (status, state) = self.host_state(h, *ts);
             let conn_id = format!("out.conn.{i}");
             let perm_id = format!("out.perm.{i}");
             let del_id = format!("out.del.{i}");
-            let is_active = matches!(
-                h.state,
-                RemoteHostState::Online | RemoteHostState::Connecting
-            );
             actions.push(PanelAction {
                 id: conn_id.clone(),
-                label: if is_active {
-                    self.t("断开", "Drop").into()
+                label: if h.state == RemoteHostState::Online {
+                    self.t("断开", "Disconnect").into()
+                } else if wants_connection(h) {
+                    self.t("取消", "Cancel").into()
                 } else {
-                    self.t("连接", "Join").into()
+                    self.t("连接", "Connect").into()
                 },
                 confirm: false,
                 paste: false,
                 icon: None,
                 danger: false,
             });
-            actions.push(PanelAction {
+            controls.push(Control::Toggle {
                 id: perm_id.clone(),
-                label: if *ro {
-                    self.t("可控", "RW").into()
-                } else {
-                    self.t("仅观看", "RO").into()
-                },
-                confirm: false,
-                paste: false,
-                icon: None,
-                danger: false,
+                label: view_only.clone(),
+                on: *ro,
             });
             actions.push(PanelAction {
                 id: del_id.clone(),
-                label: self.t("移除", "Remove").into(),
+                label: self.t("移除记录", "Remove record").into(),
                 confirm: false,
                 paste: false,
                 icon: None,
                 danger: true,
             });
-            out_items.push(conn_id.clone());
-            out_items.push(perm_id.clone());
-            out_items.push(del_id.clone());
+            out_items.extend([conn_id.clone(), perm_id.clone(), del_id.clone()]);
             out_rows.push(DashboardRow {
-                label: h.label.clone(),
-                value,
-                action: None,
-                copy: false,
-                copy_value: None,
-                inline: vec![conn_id, perm_id, del_id],
+                label: self.record_name(&h.label),
+                value: clamp_body(format!("{} · {state}", h.endpoint_hint), 250),
+                action: Some(del_id),
+                inline: vec![conn_id, perm_id],
+                status: Some(status),
+                ..Default::default()
             });
         }
-        let out_body = if out_rows.is_empty() {
-            self.t("暂无主动连接记录", "No outgoing hosts yet").into()
-        } else {
-            String::new()
-        };
 
         let right_body = self
             .t(
@@ -688,15 +718,33 @@ impl RemotePanel {
             poll: Some("poll".into()),
             expires_at: self.show_qr.then_some(self.pair_expires_ms).flatten(),
             controls,
-            dashboard: Some(Dashboard { sections }),
+            dashboard: Some(Dashboard {
+                sections,
+                aligned: true,
+            }),
         };
         Reply::LivePanel(panel, live)
     }
 }
 
+/// 正在连着、正在连，或失败后还在自动重试。
+fn wants_connection(h: &RemoteHost) -> bool {
+    match h.state {
+        RemoteHostState::Online | RemoteHostState::Connecting => true,
+        RemoteHostState::Offline => h.error.is_some(),
+        RemoteHostState::AuthRevoked | RemoteHostState::Incompatible => false,
+    }
+}
+
+/// 宿主会拒绝含控制字符或双向控制符的文字，而且一处不合格整个面板都打不开；
+/// 设备名和错误原因来自对端，先在这里清掉。
 fn clamp_body(s: String, max: usize) -> String {
     let clean: String = s
         .chars()
+        .filter(|c| {
+            !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     if clean.len() <= max {
@@ -728,12 +776,8 @@ impl Plugin for RemotePanel {
     }
 
     fn exchange(&mut self, rows: Vec<ProjectRef>) -> io::Result<()> {
-        let triples: Vec<(u64, String, String)> = rows
-            .into_iter()
-            .filter(|r| !r.path.is_empty())
-            .map(|r| (r.id, r.path, r.name))
-            .collect();
-        let added = self.embedded.add_projects_with_ids(&triples);
+        let filtered: Vec<ProjectRef> = rows.into_iter().filter(|r| !r.path.is_empty()).collect();
+        let added = self.embedded.add_projects_with_meta(&filtered);
         self.notice = format!(
             "{} {added} {}",
             self.t("已共享", "Shared"),
@@ -999,20 +1043,18 @@ impl Plugin for RemotePanel {
                     .and_then(|s| s.parse::<usize>().ok())
                 {
                     if let Some(host_id) = self.rendered_host_ids.get(idx).cloned() {
-                        let active = self
+                        let host = self
                             .engine
                             .saved_hosts()
                             .into_iter()
-                            .find(|h| h.host_id == host_id)
-                            .is_some_and(|h| {
-                                matches!(
-                                    h.state,
-                                    RemoteHostState::Online | RemoteHostState::Connecting
-                                )
-                            });
-                        if active {
+                            .find(|h| h.host_id == host_id && wants_connection(h));
+                        if let Some(host) = host {
                             self.engine.disconnect_host(&host_id);
-                            self.notice = self.t("已断开连接", "Disconnected").into();
+                            self.notice = if host.state == RemoteHostState::Online {
+                                self.t("已断开连接", "Disconnected").into()
+                            } else {
+                                self.t("已取消连接", "Cancelled").into()
+                            };
                         } else {
                             self.engine.connect_host(&host_id);
                             self.notice = self.t("正在重新连接…", "Reconnecting…").into();
@@ -1061,5 +1103,220 @@ impl Plugin for RemotePanel {
             }
         }
         Ok(self.render())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    const HOUR: i64 = 3_600_000;
+
+    fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    /// 本机监听在空闲的回环端口上，自己连自己就能同时得到两张卡的记录。
+    fn panel() -> (RemotePanel, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (host, client) = (dir.path().join("host"), dir.path().join("client"));
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::create_dir_all(&client).unwrap();
+        std::fs::write(
+            host.join("agent_prefs.json"),
+            format!(r#"{{"bindIp":"127.0.0.1","port":{port}}}"#),
+        )
+        .unwrap();
+        let embedded = EmbeddedAgent::start_auto(&host).unwrap();
+        assert_eq!(embedded.status().endpoint, format!("127.0.0.1:{port}"));
+        let engine = ClientEngine::load(&client).unwrap();
+        (RemotePanel::new(engine, embedded), dir)
+    }
+
+    struct Card {
+        body: String,
+        /// 名字、说明、圆点。
+        rows: Vec<(String, String, RowStatus)>,
+        /// 第一条记录里的按钮文字、“仅观看”开关、菜单项。
+        button: Option<String>,
+        view_only: Option<bool>,
+        menu: Option<(String, bool)>,
+    }
+
+    fn card(reply: Reply, title: &str) -> Card {
+        let Reply::LivePanel(panel, live) = reply else {
+            panic!("expected a live panel");
+        };
+        let board = live.dashboard.unwrap();
+        assert!(board.aligned);
+        let section = board
+            .sections
+            .into_iter()
+            .find(|s| s.title == title)
+            .unwrap();
+        let rows = section.details.map(|d| d.rows).unwrap_or_default();
+        let action = |id: &String| panel.actions.iter().find(|a| a.id == *id);
+        let first = rows.first();
+        for id in rows.iter().flat_map(|r| r.inline.iter().chain(&r.action)) {
+            assert!(section.items.contains(id), "{id} is not in the section");
+        }
+        let ids = || first.iter().flat_map(|r| &r.inline);
+        Card {
+            body: section.body,
+            button: ids().find_map(action).map(|a| a.label.clone()),
+            view_only: ids().find_map(|id| {
+                live.controls.iter().find_map(|c| match c {
+                    Control::Toggle { id: cid, label, on } if cid == id => {
+                        assert_eq!(label, "仅观看");
+                        Some(*on)
+                    }
+                    _ => None,
+                })
+            }),
+            menu: first
+                .and_then(|r| r.action.as_ref())
+                .and_then(action)
+                .map(|a| (a.label.clone(), a.danger)),
+            rows: rows
+                .into_iter()
+                .map(|r| (r.label, r.value, r.status.unwrap()))
+                .collect(),
+        }
+    }
+
+    fn wait(p: &mut RemotePanel, title: &str, what: &str, ok: impl Fn(&Card) -> bool) -> Card {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let card = card(p.render(), title);
+            if ok(&card) {
+                return card;
+            }
+            assert!(Instant::now() < end, "timed out: {what}: {:?}", card.rows);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn is(status: RowStatus) -> impl Fn(&Card) -> bool {
+        move |c| c.rows.first().is_some_and(|r| r.2 == status)
+    }
+
+    #[test]
+    fn both_record_cards_follow_a_real_connection() {
+        const IN: &str = "被控记录";
+        const OUT: &str = "主控记录";
+        let (mut p, _dir) = panel();
+        assert_eq!(card(p.render(), IN).body, "还没有设备连接过本机");
+        assert_eq!(card(p.render(), OUT).body, "还没有连接过其他主机");
+
+        let st = p.embedded.status();
+        p.engine
+            .connect_by_addr(&st.endpoint, Some(&st.password), false)
+            .unwrap();
+        let me = crate::wire::device_name();
+        let out = wait(&mut p, OUT, "host online", is(RowStatus::Online));
+        assert_eq!(out.body, "本机连接过的主机");
+        assert_eq!(out.rows[0].0, me);
+        assert_eq!(out.rows[0].1, format!("{} · 刚刚连接", st.endpoint));
+        assert_eq!(out.button.as_deref(), Some("断开"));
+        assert_eq!(out.view_only, Some(false));
+        assert_eq!(out.menu, Some(("移除记录".into(), true)));
+        let inc = wait(&mut p, IN, "device online", is(RowStatus::Online));
+        assert_eq!(inc.body, "连接过本机的设备");
+        assert_eq!(inc.rows[0].0, me);
+        assert_eq!(inc.rows[0].1, "127.0.0.1 · 刚刚连接");
+        assert_eq!((inc.button, inc.view_only), (None, Some(false)));
+        assert_eq!(inc.menu, Some(("撤销授权".into(), true)));
+
+        // 开关显示的是这条记录自己的设置；被全局设置压住时写明原因。
+        p.panel_action("out.perm.0", None, None).unwrap();
+        assert_eq!(card(p.render(), OUT).view_only, Some(true));
+        p.panel_action("host.perm", Some("ro".into()), None)
+            .unwrap();
+        let inc = card(p.render(), IN);
+        assert_eq!(inc.view_only, Some(false));
+        assert!(inc.rows[0].1.ends_with(" · 全局仅观看"));
+        p.panel_action("dev.perm.0", None, None).unwrap();
+        let inc = card(p.render(), IN);
+        assert_eq!(inc.view_only, Some(true));
+        assert!(!inc.rows[0].1.contains("全局仅观看"));
+
+        wait(&mut p, OUT, "host online again", is(RowStatus::Online));
+        p.panel_action("out.conn.0", None, None).unwrap();
+        let out = card(p.render(), OUT);
+        assert_eq!(
+            out.rows[0].1,
+            format!("{} · 离线 · 刚刚连接过", st.endpoint)
+        );
+        assert_eq!(out.button.as_deref(), Some("连接"));
+        let inc = wait(&mut p, IN, "device offline", is(RowStatus::Offline));
+        assert_eq!(inc.rows[0].1, "127.0.0.1 · 离线 · 刚刚在线");
+
+        // 连不上时一直在重试，按钮要能把它停下来。
+        p.embedded.stop_listener();
+        p.panel_action("out.conn.0", None, None).unwrap();
+        let out = wait(&mut p, OUT, "retrying", |c| {
+            c.rows[0].1.contains("连接失败，正在重试 · ")
+        });
+        assert_eq!(out.rows[0].2, RowStatus::Busy);
+        assert_eq!(out.button.as_deref(), Some("取消"));
+        p.panel_action("out.conn.0", None, None).unwrap();
+        let out = card(p.render(), OUT);
+        assert!(out.rows[0].1.ends_with(" · 离线 · 刚刚连接过"));
+        assert_eq!(out.button.as_deref(), Some("连接"));
+
+        p.embedded.start_listener().unwrap();
+        p.panel_action("out.conn.0", None, None).unwrap();
+        wait(
+            &mut p,
+            OUT,
+            "host online after retry",
+            is(RowStatus::Online),
+        );
+        wait(&mut p, IN, "device online", is(RowStatus::Online));
+        p.panel_action("dev.revoke.0", None, None).unwrap();
+        assert!(card(p.render(), IN).rows.is_empty());
+        let out = wait(&mut p, OUT, "revoked", is(RowStatus::Error));
+        assert!(out.rows[0].1.contains("授权已撤销"));
+        assert_eq!(out.button.as_deref(), Some("连接"));
+        p.panel_action("out.del.0", None, None).unwrap();
+        assert!(card(p.render(), OUT).rows.is_empty());
+        p.embedded.stop_listener();
+    }
+
+    #[test]
+    fn record_text_says_how_long_and_stays_valid_for_the_host() {
+        let (mut p, _dir) = panel();
+        p.embedded.stop_listener();
+        let ago = |ms: i64| now() - ms;
+        assert_eq!(p.connected_for(ago(22 * 60_000 + 500)), "已连接 22 分钟");
+        assert_eq!(p.connected_for(ago(3 * HOUR + 500)), "已连接 3 小时");
+        assert_eq!(
+            p.offline_since(ago(49 * HOUR), "在线", "last seen"),
+            "离线 · 2 天前在线"
+        );
+        assert_eq!(p.offline_since(0, "在线", "last seen"), "离线");
+        assert_eq!(
+            p.record_note(7, "连接过本机的设备", ""),
+            "连接过本机的设备 · 共 7 台，显示 5 台"
+        );
+        p.zh = false;
+        assert_eq!(p.connected_for(ago(3 * HOUR + 500)), "Connected 3h");
+        assert_eq!(
+            p.offline_since(ago(49 * HOUR), "在线", "last seen"),
+            "Offline · last seen 2d ago"
+        );
+        // 对端发来的名字不能让整个面板打不开。
+        assert_eq!(p.record_name("\u{202e}PC\n\u{2066}"), "PC");
+        assert_eq!(p.record_name(" \u{200f} "), "Unnamed device");
+        assert!(p.record_name(&"名".repeat(80)).len() <= 100);
     }
 }

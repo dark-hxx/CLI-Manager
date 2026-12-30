@@ -262,6 +262,7 @@ pub struct Workspace {
     pub(crate) immersive: bool,
     pub(crate) tab_hover: crate::terminal_tabs::Hover,
     pub project_scroll: ScrollHandle,
+    pub(crate) remote_scroll: ScrollHandle,
     pub branch: Option<String>,
     pub picking: bool,
     writer: Option<Writer>,
@@ -412,6 +413,7 @@ impl Workspace {
             immersive: false,
             tab_hover: Default::default(),
             project_scroll: ScrollHandle::new(),
+            remote_scroll: ScrollHandle::new(),
             branch: None,
             picking: false,
         };
@@ -567,7 +569,8 @@ impl Workspace {
     }
     pub(crate) fn current(&self) -> Option<&crate::layout::Workspan> {
         let group = self.desktop.current()?;
-        (Some(self.tab(group.focus?)?.project) == self.project_id()).then_some(group)
+        let tab = self.tab(group.focus?)?;
+        shows_tab(tab.is_remote(), tab.project, self.project_id()).then_some(group)
     }
     pub fn tab(&self, id: u64) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == id)
@@ -776,7 +779,13 @@ impl Workspace {
             self.files.leave_pane();
         }
         self.prefs.last = Some(project);
-        if self.current().is_none() {
+        // 不能用 current() 判断：远程标签选中时它总有值，点本机项目就切不回来。
+        if self
+            .desktop
+            .focus()
+            .and_then(|id| self.tab(id))
+            .is_none_or(|t| t.project != project)
+        {
             let target = self
                 .desktop
                 .groups
@@ -1770,9 +1779,24 @@ fn git_head(dir: &Path) -> Option<String> {
     }
 }
 
+/// 远程标签不属于任何本机项目，选中后直接显示；本机标签须与侧栏所选项目一致。
+fn shows_tab(remote: bool, owner: u64, project: Option<u64>) -> bool {
+    remote || Some(owner) == project
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_tab_shows_without_a_matching_local_project() {
+        // 远程标签的项目号固定为 0，侧栏此时仍停在某个本机项目上，或一个项目都没有。
+        assert!(shows_tab(true, 0, Some(42)));
+        assert!(shows_tab(true, 0, None));
+        assert!(shows_tab(false, 42, Some(42)));
+        assert!(!shows_tab(false, 42, Some(7)));
+        assert!(!shows_tab(false, 42, None));
+    }
 
     #[test]
     fn reads_normal_and_linked_worktree_heads() -> anyhow::Result<()> {

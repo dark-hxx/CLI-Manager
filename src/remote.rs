@@ -223,6 +223,14 @@ pub(crate) struct RemoteProject {
     pub available_tools: Vec<RemoteTool>,
     #[serde(default)]
     pub active_sessions: Vec<RemoteSessionSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -433,6 +441,7 @@ pub(crate) struct RemoteRegistry {
     hosts_by_plugin: HashMap<String, Vec<RemoteHost>>,
     projects_by_host: HashMap<(String, String), Vec<RemoteProject>>,
     pub collapsed_hosts: HashSet<(String, String)>,
+    pub collapsed_folders: HashSet<(String, String, String)>,
     pub section_collapsed: bool,
 }
 
@@ -459,13 +468,21 @@ fn sanitize_host(mut h: RemoteHost) -> Option<RemoteHost> {
     Some(h)
 }
 
-fn sanitize_project(p: RemoteProject) -> Option<RemoteProject> {
+fn sanitize_project(mut p: RemoteProject) -> Option<RemoteProject> {
     if p.host_id.is_empty()
         || p.remote_project_id.is_empty()
         || !safe_text(&p.name, 120)
         || !safe_text(&p.display_path, 4096)
     {
         return None;
+    }
+    p.group.retain(|g| safe_text(g, 80) && !g.is_empty());
+    p.group.truncate(8);
+    if p.icon.as_deref().is_some_and(|i| !safe_text(i, 64)) {
+        p.icon = None;
+    }
+    if p.default_tool.as_deref().is_some_and(|t| !safe_text(t, 32)) {
+        p.default_tool = None;
     }
     Some(p)
 }
@@ -546,6 +563,8 @@ impl RemoteRegistry {
         self.hosts_by_plugin.remove(plugin_id);
         self.projects_by_host.retain(|(pid, _), _| pid != plugin_id);
         self.collapsed_hosts.retain(|(pid, _)| pid != plugin_id);
+        self.collapsed_folders
+            .retain(|(pid, _, _)| pid != plugin_id);
     }
 
     pub(crate) fn toggle_host(&mut self, plugin_id: &str, host_id: &str) {
@@ -558,6 +577,30 @@ impl RemoteRegistry {
     pub(crate) fn is_host_collapsed(&self, plugin_id: &str, host_id: &str) -> bool {
         self.collapsed_hosts
             .contains(&(plugin_id.to_owned(), host_id.to_owned()))
+    }
+
+    pub(crate) fn toggle_folder(&mut self, plugin_id: &str, host_id: &str, path_key: &str) {
+        let key = (
+            plugin_id.to_owned(),
+            host_id.to_owned(),
+            path_key.to_owned(),
+        );
+        if !self.collapsed_folders.remove(&key) {
+            self.collapsed_folders.insert(key);
+        }
+    }
+
+    pub(crate) fn is_folder_collapsed(
+        &self,
+        plugin_id: &str,
+        host_id: &str,
+        path_key: &str,
+    ) -> bool {
+        self.collapsed_folders.contains(&(
+            plugin_id.to_owned(),
+            host_id.to_owned(),
+            path_key.to_owned(),
+        ))
     }
 
     pub(crate) fn apply_event(&mut self, plugin_id: &str, event: &str, data: &Value) -> bool {
@@ -603,17 +646,60 @@ impl RemoteRegistry {
     }
 }
 
+pub(crate) fn remote_tool_key(tool: Tool) -> Option<&'static str> {
+    Some(match tool {
+        Tool::PowerShell => "powershell",
+        Tool::Zsh => "zsh",
+        Tool::Bash => "bash",
+        Tool::Fish => "fish",
+        Tool::Sh => "sh",
+        Tool::Cmd => "cmd",
+        Tool::GitBash => "gitbash",
+        Tool::Pwsh => "pwsh",
+        Tool::Wsl => "wsl",
+        Tool::CustomShell(_) => return None,
+        Tool::Codex => "codex",
+        Tool::Claude => "claude",
+        Tool::Pi => "pi",
+        Tool::Agy => "agy",
+        Tool::Grok => "grok",
+        Tool::DeepSeek => "deepseek",
+        Tool::OpenCode => "opencode",
+        Tool::Kimi => "kimi",
+        Tool::Qwen => "qwen",
+        Tool::Gemini => "gemini",
+        Tool::Copilot => "copilot",
+        Tool::Cline => "cline",
+        Tool::Omp => "omp",
+        Tool::ZCode => "zcode",
+    })
+}
+
 pub(crate) fn parse_remote_tool(raw: &str) -> Tool {
     match raw {
         "claude" => Tool::Claude,
         "codex" => Tool::Codex,
         "agy" => Tool::Agy,
+        "pi" => Tool::Pi,
+        "grok" => Tool::Grok,
+        "deepseek" => Tool::DeepSeek,
+        "opencode" => Tool::OpenCode,
+        "kimi" => Tool::Kimi,
+        "qwen" => Tool::Qwen,
+        "gemini" => Tool::Gemini,
+        "copilot" => Tool::Copilot,
+        "cline" => Tool::Cline,
+        "omp" => Tool::Omp,
+        "zcode" => Tool::ZCode,
         "bash" => Tool::Bash,
         "zsh" => Tool::Zsh,
+        "fish" => Tool::Fish,
         "sh" => Tool::Sh,
+        "gitbash" => Tool::GitBash,
         "pwsh" => Tool::Pwsh,
         "powershell" => Tool::PowerShell,
         "cmd" => Tool::Cmd,
+        "wsl" => Tool::Wsl,
         _ => Tool::Bash,
     }
 }
@@ -700,6 +786,10 @@ mod tests {
                 display_path: format!("/home/u/p-{i}"),
                 available_tools: Vec::new(),
                 active_sessions: Vec::new(),
+                group: Vec::new(),
+                default_tool: None,
+                icon: None,
+                color: None,
             })
             .collect();
         reg.set_projects("p", "h-1", too_many);

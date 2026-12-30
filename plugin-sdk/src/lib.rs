@@ -114,6 +114,9 @@ pub struct AgentEvents {
 #[derive(Default, Clone, serde::Serialize)]
 pub struct Dashboard {
     pub sections: Vec<DashboardSection>,
+    /// Two-column only: the nth left and nth right card share one height.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub aligned: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -147,7 +150,21 @@ pub struct DashboardRow {
     pub copy_value: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline: Vec<String>,
+    /// Draws the row as a record: status dot and name first, value on its own
+    /// line. The dot is only a hint, so value must also say the state in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<RowStatus>,
 }
+
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RowStatus {
+    Online,
+    Busy,
+    Error,
+    Offline,
+}
+
 #[derive(serde::Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
@@ -314,6 +331,14 @@ pub struct ProjectRef {
     pub name: String,
     #[serde(default)]
     pub path: String,
+    #[serde(default)]
+    pub group: Vec<String>,
+    #[serde(default)]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub color: Option<u32>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1059,6 +1084,7 @@ fn live_wire_extends_legacy_panel_without_altering_it() {
         copy: true,
         copy_value: Some("123456".into()),
         inline: vec!["mode".into()],
+        status: None,
     })
     .unwrap();
     assert_eq!(rich_row["copy_value"], json!("123456"));
@@ -1066,5 +1092,18 @@ fn live_wire_extends_legacy_panel_without_altering_it() {
     let plain_row = serde_json::to_value(DashboardRow::default()).unwrap();
     assert!(plain_row.get("copy_value").is_none());
     assert!(plain_row.get("inline").is_none());
+    assert!(plain_row.get("status").is_none());
+    let record = DashboardRow {
+        status: Some(RowStatus::Online),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_value(record).unwrap()["status"],
+        json!("online")
+    );
+    assert_eq!(
+        serde_json::to_value(Dashboard::default()).unwrap(),
+        json!({"sections":[]})
+    );
     assert_eq!(result, Reply::Panel(panel()).wire().unwrap());
 }

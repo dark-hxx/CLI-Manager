@@ -21,12 +21,13 @@ use clim_plugin_sdk::bridge::{
     ErrorCode, RpcError,
     telemetry::{LogSubscribeReq, LogSubscribeResp},
     terminal_v2::{TerminalOpenMode, TerminalOpenReq, TerminalOpenResp},
+    workspace::RemoteProject,
 };
 use futures_util::{AsyncReadExt, AsyncWriteExt};
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -71,9 +72,7 @@ impl AgentState {
         fs_ensure_dir(data_dir)?;
         let identity = IdentityKey::load_or_create(&data_dir.join("identity.key"))?;
         let host_id = format!("h-{}", identity.fingerprint_short());
-        let host_label = std::env::var("COMPUTERNAME")
-            .or_else(|_| std::env::var("HOSTNAME"))
-            .unwrap_or_else(|_| "clim-host".into());
+        let host_label = wire::device_name();
         let projects = projects::ProjectStore::load(data_dir)?;
         let devices = devices::DeviceStore::load(data_dir)?;
         let (hooks_tx, _) = broadcast::channel(128);
@@ -136,6 +135,7 @@ impl AgentState {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .add(Path::new(dir), name, allow_root)?;
+                self.announce_projects();
                 Ok(serde_json::to_value(added)?)
             }
             "projects.remove" => {
@@ -146,6 +146,7 @@ impl AgentState {
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(id)?;
                 ensure!(ok, "project not found: {id}");
+                self.announce_projects();
                 Ok(json!({"removed": id}))
             }
             "devices.list" => Ok(serde_json::to_value(
@@ -215,23 +216,39 @@ impl AgentState {
         }
     }
 
+    fn remote_projects(&self) -> Vec<RemoteProject> {
+        let mut projs = self
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .to_remote_projects(&self.host_id);
+        let sessions = self.ptys.lock().unwrap_or_else(|e| e.into_inner()).list();
+        for p in &mut projs {
+            p.active_sessions = sessions
+                .iter()
+                .filter(|s| s.remote_project_id == p.remote_project_id)
+                .cloned()
+                .collect();
+        }
+        projs
+    }
+
+    /// 对端只在连接成功时拉取一次项目列表，之后的共享变更由本机推送。
+    /// 调用前须释放 `projects` 锁。
+    pub fn announce_projects(&self) {
+        if self.hooks_tx.receiver_count() == 0 {
+            return;
+        }
+        let _ = self.hooks_tx.send(WireEvent {
+            event: wire::PROJECTS_CHANGED.into(),
+            data: json!({ "hostId": self.host_id, "projects": self.remote_projects() }),
+        });
+    }
+
     pub fn handle_rpc(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         match method {
             "workspace.list_projects" => {
-                let mut projs = self
-                    .projects
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .to_remote_projects(&self.host_id);
-                let sessions = self.ptys.lock().unwrap_or_else(|e| e.into_inner()).list();
-                for p in &mut projs {
-                    p.active_sessions = sessions
-                        .iter()
-                        .filter(|s| s.remote_project_id == p.remote_project_id)
-                        .cloned()
-                        .collect();
-                }
-                serde_json::to_value(json!({ "projects": projs }))
+                serde_json::to_value(json!({ "projects": self.remote_projects() }))
                     .map_err(|e| RpcError::new(ErrorCode::Internal, e.to_string()))
             }
             "workspace.terminate_session" => {
@@ -358,11 +375,11 @@ pub async fn serve_listener_until(
             }
             res = listener.accept() => res,
         };
-        let (tcp, _peer) = accepted?;
+        let (tcp, peer) = accepted?;
         let state = state.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
-            let _ = handle_connection(state, acceptor, tcp).await;
+            let _ = handle_connection(state, acceptor, tcp, peer.ip()).await;
         });
     }
 }
@@ -371,6 +388,7 @@ async fn handle_connection(
     state: Arc<AgentState>,
     acceptor: TlsAcceptor,
     tcp: TcpStream,
+    peer_ip: IpAddr,
 ) -> Result<()> {
     let tls = acceptor.accept(tcp).await?;
     let (ekm, peer_pk) = {
@@ -387,7 +405,7 @@ async fn handle_connection(
         let mut store = state.devices.lock().unwrap_or_else(|e| e.into_inner());
         match store.find_by_pk(&peer_pk).map(|d| d.id.clone()) {
             Some(id) => {
-                store.touch(&id);
+                store.touch(&id, Some(peer_ip));
                 let (cid, rx) = store.register_connection(&id);
                 (Some((id, cid)), Some(rx))
             }
@@ -450,8 +468,9 @@ async fn handle_connection(
                 });
             }
             wire::STREAM_CONTROL => {
+                let dev_id = device_id.as_ref().map(|(id, _)| id.clone());
                 tokio::spawn(async move {
-                    let _ = handle_control_stream(state_c, stream).await;
+                    let _ = handle_control_stream(state_c, stream, dev_id).await;
                 });
             }
             wire::STREAM_TERMINAL => {
@@ -538,13 +557,24 @@ async fn handle_pair_stream(
     Ok(())
 }
 
-async fn handle_control_stream(state: Arc<AgentState>, mut stream: yamux::Stream) -> Result<()> {
+async fn handle_control_stream(
+    state: Arc<AgentState>,
+    mut stream: yamux::Stream,
+    device_id: Option<String>,
+) -> Result<()> {
     let hello: ClientHello = wire::read_wire_json(&mut stream).await?;
     if hello.protocol_version != wire::PROTOCOL_VERSION {
         let err = wire::protocol_mismatch_error(wire::PROTOCOL_VERSION, hello.protocol_version);
         wire::write_wire_json(&mut stream, &ControlMsg::Error(err)).await?;
         let _ = stream.close().await;
         return Ok(());
+    }
+    if let Some(id) = &device_id {
+        state
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rename(id, &hello.device_name);
     }
     wire::write_wire_json(
         &mut stream,
