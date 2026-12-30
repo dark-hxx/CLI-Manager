@@ -70,6 +70,8 @@ pub struct Tab {
     signature: Vec<u8>,
     pub shell_label: String,
     pub title: Option<String>,
+    pub(crate) auto_title: Option<String>,
+    pub(crate) auto_title_session: Option<String>,
     pub project: u64,
     pub provider: Option<String>,
     pub tool: Tool,
@@ -84,6 +86,10 @@ pub struct Tab {
 impl Tab {
     pub(crate) fn is_plugin(&self) -> bool {
         self.session().is_some_and(Session::is_plugin)
+    }
+
+    pub(crate) fn source(&self) -> Option<&crate::subagents::Source> {
+        self.source.as_ref()
     }
 
     pub fn live(&self) -> bool {
@@ -986,6 +992,8 @@ impl Workspace {
             signature: Vec::new(),
             shell_label: String::new(),
             title: None,
+            auto_title: None,
+            auto_title_session: None,
             project,
             provider: None,
             resumed,
@@ -1066,6 +1074,8 @@ impl Workspace {
         self.agents.close(previous);
         self.templates.drop_tab(previous);
         tab.id = id;
+        tab.auto_title = None;
+        tab.auto_title_session = None;
         tab.paste = Default::default();
         tab.preview = Default::default();
         tab.chat = Default::default();
@@ -1303,7 +1313,10 @@ impl Workspace {
             }) else {
                 return;
             };
-            let _ = this.update(cx, |ui, cx| ui.follow_session(id, rx, cx));
+            let _ = this.update(cx, |ui, cx| {
+                ui.follow_session(id, rx, cx);
+                ui.watch_auto_title(id, cx);
+            });
         })
         .detach();
     }

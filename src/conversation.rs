@@ -6,7 +6,7 @@ mod dial;
 mod feed;
 mod gallery;
 mod identity;
-mod locate;
+pub(crate) mod locate;
 mod mention;
 mod message;
 mod pet;
@@ -450,6 +450,10 @@ impl Workspace {
 
     fn chat(&self, id: u64) -> Option<&View> {
         self.tab(id)?.chat.view.as_deref()
+    }
+
+    pub(crate) fn chat_found_source(&self, id: u64) -> Option<Source> {
+        self.chat(id)?.found.clone()
     }
 
     fn chat_mut(&mut self, id: u64) -> Option<&mut View> {

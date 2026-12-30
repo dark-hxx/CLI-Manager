@@ -24,6 +24,10 @@ pub(super) fn preview_presets() -> impl Iterator<Item = (&'static str, TerminalP
     PRESETS.iter().map(|preset| (preset.name, preset.palette()))
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct TerminalStyle {
@@ -33,6 +37,8 @@ pub(crate) struct TerminalStyle {
     background: Option<u32>,
     cursor: Option<u32>,
     pub(crate) confirm_tab_close: bool,
+    #[serde(default = "default_true")]
+    pub(crate) auto_tab_title: bool,
     pub(crate) tab_hover: bool,
     #[serde(skip_serializing_if = "crate::terminal_view::Backdrop::empty")]
     pub(crate) backdrop: crate::terminal_view::Backdrop,
@@ -52,6 +58,7 @@ impl Default for TerminalStyle {
             background: None,
             cursor: None,
             confirm_tab_close: false,
+            auto_tab_title: true,
             tab_hover: true,
             backdrop: Default::default(),
             scrollback: 6000,
@@ -141,6 +148,17 @@ fn bundled_conpty_defaults_on_and_respects_saved_choice() {
             .unwrap()
             .bundled_conpty
     );
+}
+
+#[test]
+fn auto_tab_title_defaults_on_and_round_trips() {
+    let mut style: TerminalStyle = serde_json::from_str("{}").unwrap();
+    assert!(style.auto_tab_title);
+    for enabled in [false, true] {
+        style.auto_tab_title = enabled;
+        style = serde_json::from_slice(&serde_json::to_vec(&style).unwrap()).unwrap();
+        assert_eq!(style.auto_tab_title, enabled);
+    }
 }
 
 #[test]
@@ -355,6 +373,7 @@ impl Workspace {
 
     fn behavior(&self, p: Theme, cx: &Context<Self>) -> Div {
         let hover = self.prefs.appearance.terminal.tab_hover;
+        let auto_title = self.prefs.appearance.terminal.auto_tab_title;
         let confirm = self.prefs.appearance.terminal.confirm_tab_close;
         #[cfg(windows)]
         let compatibility = Some(self.conpty_control(p, cx));
@@ -422,6 +441,28 @@ impl Workspace {
                     confirm,
                     p,
                     move |ui, _| ui.prefs.appearance.terminal.confirm_tab_close = !confirm,
+                    cx,
+                )),
+            )
+            .child(
+                self.term_row(
+                    self.t(
+                        "自动以对话标题命名标签",
+                        "Auto-rename tabs from session title",
+                    ),
+                    self.t(
+                        "自动读取 Claude Code、Codex 与 Antigravity CLI 的对话标题并更新标签；手动重命名后优先保留自定义名称。",
+                        "Automatically use conversation titles from Claude Code, Codex and Antigravity CLI. Manual renames take priority.",
+                    ),
+                    p,
+                )
+                .child(self.preference_switch(
+                    "auto-tab-title-setting",
+                    auto_title,
+                    p,
+                    move |ui, _| {
+                        ui.prefs.appearance.terminal.auto_tab_title = !auto_title;
+                    },
                     cx,
                 )),
             )

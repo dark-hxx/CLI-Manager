@@ -222,6 +222,13 @@ impl Workspace {
         }
     }
 
+    pub(super) fn set_sidebar_mode(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
+        if self.preferences.sidebar_mode != mode {
+            self.preferences.sidebar_mode = mode;
+            cx.notify();
+        }
+    }
+
     pub(super) fn set_tree_filter(&mut self, filter: ProjectFilter, cx: &mut Context<Self>) {
         if self.preferences.project_filter != filter {
             self.preferences.project_filter = filter;
@@ -244,6 +251,7 @@ impl Workspace {
         let Some(project_id) = self.active_terminal_project() else {
             return;
         };
+        self.preferences.sidebar_mode = SidebarMode::Projects;
         if self.prefs.last != Some(project_id) {
             self.choose(project_id, cx);
         }
