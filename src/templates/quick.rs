@@ -11,14 +11,17 @@ pub(crate) struct QuickTarget {
 
 fn submission(command: &str, mode: TermMode) -> Option<Vec<u8>> {
     let trimmed = command.trim_end_matches('\n');
-    if mode.contains(TermMode::ALT_SCREEN)
-        || !multiline_command(trimmed)
-        || trimmed.trim().is_empty()
-    {
+    if !multiline_command(trimmed) || trimmed.trim().is_empty() {
         return None;
     }
     let mut bytes = keys::paste(trimmed, mode);
-    bytes.push(b'\r');
+    bytes.extend(keys::encode(
+        &Keystroke {
+            key: "enter".into(),
+            ..Default::default()
+        },
+        mode,
+    )?);
     Some(bytes)
 }
 
@@ -42,10 +45,8 @@ impl Workspace {
     fn current_quick_target(&self) -> QuickTarget {
         let session = self.active().filter(|&id| self.visible(id)).and_then(|id| {
             let tab = self.tab(id)?;
-            if tab.parked || !self.compatible_shell(tab) {
-                return None;
-            }
-            Some((id, tab.session()?.id))
+            let session = tab.session()?;
+            (!tab.parked && session.writable()).then_some((id, session.id))
         });
         QuickTarget {
             project: self.project_id(),
@@ -201,8 +202,8 @@ impl Workspace {
         }
         let Some((tab, identity)) = target.session else {
             self.templates.error = Some(self.t(
-                "当前焦点不是本地 Shell 普通屏，仅可复制。",
-                "Only copy is available outside a local normal-screen shell.",
+                "没有可写的终端，无法执行或填入。",
+                "No writable terminal is available to run or insert commands.",
             ));
             return None;
         };
@@ -249,26 +250,59 @@ impl Workspace {
         };
         if target != self.current_quick_target() || !self.preedit.is_empty() {
             self.dismiss_quick(cx);
-            self.show(self.t("目标已变化，未填入", "Target changed. Not inserted."), cx);
+            self.show(
+                self.t("目标已变化，未填入", "Target changed. Not inserted."),
+                cx,
+            );
             return;
         }
         let Some((tab, identity, command)) = self.expand_quick_command(key) else {
             cx.notify();
             return;
         };
-        if self
+        let Some(session) = self
             .session(tab)
-            .is_none_or(|s| s.id != identity || s.done())
-        {
+            .filter(|s| s.id == identity && s.writable())
+        else {
             self.dismiss_quick(cx);
             self.show(
-                self.t("终端不可用，未填入", "Terminal unavailable. Nothing inserted."),
+                self.t(
+                    "终端不可用，未填入",
+                    "Terminal unavailable. Nothing inserted.",
+                ),
                 cx,
             );
             return;
+        };
+        let mode = session.mode();
+        // 没有括号粘贴时，终端会把多行文本的换行当作回车。
+        if command.contains('\n') && !mode.contains(TermMode::BRACKETED_PASTE) {
+            self.templates.error = Some(self.t(
+                "当前终端不支持多行仅填入，请复制或直接执行。",
+                "This terminal cannot insert multiple lines without submitting them. Copy or run the template instead.",
+            ));
+            cx.notify();
+            return;
         }
+        let sent = session.input(keys::paste(&command, mode));
         self.dismiss_quick(cx);
-        self.insert_shell_command(tab, &command, cx);
+        if sent {
+            self.show(
+                self.t(
+                    "已填入命令，未发送回车。",
+                    "Inserted without sending Enter.",
+                ),
+                cx,
+            );
+        } else {
+            self.show(
+                self.t(
+                    "终端不可用，未填入",
+                    "Terminal unavailable. Nothing inserted.",
+                ),
+                cx,
+            );
+        }
     }
 
     pub(crate) fn quick_templates(
@@ -501,18 +535,21 @@ impl Workspace {
                                             theme,
                                         )
                                         .when(!can_run, |b| b.opacity(0.3).cursor_default())
-                                        .when(can_run, |b| {
-                                            b.tooltip(theme.tip(self.t(
-                                                "执行并发送回车  Enter",
-                                                "Run with Enter  Enter",
-                                            )))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                                ui.run_quick(key, cx)
-                                            }))
-                                        }),
+                                        .when(
+                                            can_run,
+                                            |b| {
+                                                b.tooltip(theme.tip(self.t(
+                                                    "执行并发送回车  Enter",
+                                                    "Run with Enter  Enter",
+                                                )))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                                    ui.run_quick(key, cx)
+                                                }))
+                                            },
+                                        ),
                                     )
                                     .child(
                                         subtle_icon_button(
@@ -524,18 +561,21 @@ impl Workspace {
                                             theme,
                                         )
                                         .when(!can_run, |b| b.opacity(0.3).cursor_default())
-                                        .when(can_run, |b| {
-                                            b.tooltip(theme.tip(self.t(
-                                                "仅填入 Shell  Shift+Enter",
-                                                "Insert only  Shift+Enter",
-                                            )))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                                ui.insert_quick(key, cx)
-                                            }))
-                                        }),
+                                        .when(
+                                            can_run,
+                                            |b| {
+                                                b.tooltip(theme.tip(self.t(
+                                                    "仅填入终端  Shift+Enter",
+                                                    "Insert only  Shift+Enter",
+                                                )))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                                    ui.insert_quick(key, cx)
+                                                }))
+                                            },
+                                        ),
                                     )
                                     .child(
                                         subtle_icon_button(
@@ -547,18 +587,20 @@ impl Workspace {
                                             theme,
                                         )
                                         .when(!can_copy, |b| b.opacity(0.3).cursor_default())
-                                        .when(can_copy, |b| {
-                                            b.tooltip(theme.tip(self.t(
-                                                "复制命令  Ctrl+C",
-                                                "Copy  Ctrl+C",
-                                            )))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                                ui.copy_template_by_key(key, cx)
-                                            }))
-                                        }),
+                                        .when(
+                                            can_copy,
+                                            |b| {
+                                                b.tooltip(theme.tip(
+                                                    self.t("复制命令  Ctrl+C", "Copy  Ctrl+C"),
+                                                ))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                                    ui.copy_template_by_key(key, cx)
+                                                }))
+                                            },
+                                        ),
                                     )
                                     .child(
                                         subtle_icon_button(
@@ -573,9 +615,11 @@ impl Workspace {
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
                                         })
-                                        .on_click(cx.listener(move |ui, _, _, cx| {
-                                            ui.open_template_editor(Some(key), cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |ui, _, _, cx| {
+                                                ui.open_template_editor(Some(key), cx)
+                                            }),
+                                        ),
                                     )
                                     .child(
                                         subtle_icon_button(
@@ -590,11 +634,13 @@ impl Workspace {
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
                                         })
-                                        .on_click(cx.listener(move |ui, _, _, cx| {
-                                            ui.preedit.clear();
-                                            ui.templates.pending = Some(Pending::Delete(key));
-                                            cx.notify();
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |ui, _, _, cx| {
+                                                ui.preedit.clear();
+                                                ui.templates.pending = Some(Pending::Delete(key));
+                                                cx.notify();
+                                            }),
+                                        ),
                                     ),
                             )
                         })
@@ -625,10 +671,12 @@ impl Workspace {
                                         13.,
                                         theme,
                                     )
-                                    .on_click(cx.listener(|ui, _, _, cx| {
-                                        ui.templates.pending = None;
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |ui, _, _, cx| {
+                                            ui.templates.pending = None;
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                         })
                 }));
@@ -657,10 +705,7 @@ impl Workspace {
                 .when(!ready, |panel| {
                     panel.child(
                         text(
-                            self.t(
-                                "当前焦点非本地 Shell 普通屏：仅可复制与管理，不能执行或填入",
-                                "Outside a local normal-screen shell: copy and manage only",
-                            ),
+                            self.t("当前没有可写的终端", "No writable terminal is available"),
                             11.5,
                             theme.muted,
                         )
@@ -737,7 +782,18 @@ fn quick_execution_terminates_valid_single_and_multiline_commands() {
         submission("echo a\necho b", TermMode::empty()).unwrap(),
         b"echo a\recho b\r"
     );
-    assert!(submission("echo ok", TermMode::ALT_SCREEN).is_none());
+    assert_eq!(
+        submission("echo ok", TermMode::ALT_SCREEN).unwrap(),
+        b"echo ok\r"
+    );
+    assert_eq!(
+        submission(
+            "/help",
+            TermMode::ALT_SCREEN | TermMode::BRACKETED_PASTE | TermMode::REPORT_ALL_KEYS_AS_ESC,
+        )
+        .unwrap(),
+        b"\x1b[200~/help\x1b[201~\x1b[13u"
+    );
     for command in [" ", "echo first\rsecond", "\x1b", "a\u{2028}b"] {
         assert!(submission(command, TermMode::empty()).is_none());
     }
