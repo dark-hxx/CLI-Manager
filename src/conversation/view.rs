@@ -219,6 +219,9 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
+                    .child(super::selection::clear_registry_canvas(
+                        view.selection_registry.clone(),
+                    ))
                     .child(body)
                     .children(self.chat_width_handle(id, view, p, cx))
                     .children(self.chat_rail(id, view, p, cx))

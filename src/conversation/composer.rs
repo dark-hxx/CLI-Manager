@@ -671,6 +671,7 @@ impl Workspace {
         if let Some(view) = self.chat_mut(id)
             && view.card_input_active()
         {
+            view.selection = None;
             let text: String = text.chars().filter(|c| !c.is_control()).collect();
             view.answer.insert(&text, MAX_ANSWER_CHARS);
             return true;
@@ -681,6 +682,7 @@ impl Workspace {
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
         if let Some(view) = self.chat_mut(id) {
+            view.selection = None;
             view.composer.insert(&text);
         }
         self.chat_mention(id, true, cx);
@@ -691,6 +693,7 @@ impl Workspace {
         if let Some(view) = self.chat_mut(id)
             && view.card_input_active()
         {
+            view.selection = None;
             let text: String = text
                 .replace("\r\n", " ")
                 .replace(['\r', '\n'], " ")
@@ -709,6 +712,7 @@ impl Workspace {
             .collect();
         let chinese = self.lang() == crate::model::Language::Chinese;
         let accepted = self.chat_mut(id).is_some_and(|view| {
+            view.selection = None;
             let label = |body: &str| paste_label(body, chinese);
             view.composer.paste(&text, label)
         });
@@ -779,6 +783,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let action = self.prefs.appearance.shortcut_action(key, true)?;
+        if action == "c" {
+            let has_composer_sel = self
+                .chat(id)
+                .is_some_and(|view| !view.composer.buffer.selection().is_empty());
+            if !has_composer_sel && self.chat_copy_selection(id, cx) {
+                return Some(true);
+            }
+            return None;
+        }
         let view = self.chat_mut(id)?;
         match action {
             "up" | "down" => {
@@ -791,8 +804,6 @@ impl Workspace {
                 view.list.set_follow_mode(FollowMode::Tail);
                 view.list.scroll_to_end();
             }
-            // 复制的是输入框里的选区。
-            "c" => return None,
             _ => return Some(false),
         }
         cx.notify();
@@ -819,6 +830,17 @@ impl Workspace {
         }
         if let Some(handled) = self.chat_shortcut(id, key, cx) {
             return handled;
+        }
+        if name == "c"
+            && m.control
+            && !m.shift
+            && !m.alt
+            && self
+                .chat(id)
+                .is_some_and(|view| view.composer.buffer.selection().is_empty())
+            && self.chat_copy_selection(id, cx)
+        {
+            return true;
         }
         let newline = self.prefs.appearance.newline_with_ctrl();
         let Some(view) = self.chat_mut(id) else {
@@ -1002,8 +1024,13 @@ impl Workspace {
                 self.chat_asking_back(id, cx);
             }
             "escape" => {
+                let had_chat_sel = view.selection.take().is_some();
                 let caret = view.composer.buffer.caret;
                 view.composer.buffer.jump(caret, false);
+                if had_chat_sel {
+                    cx.notify();
+                    return true;
+                }
             }
             "tab" if m.shift && !m.control => self.chat_press(id, "shift-tab", cx),
             "tab" if !m.control => {}
@@ -1193,6 +1220,7 @@ impl Workspace {
                     ui.focus_tab(id, cx);
                     ui.preedit.clear();
                     if let Some(view) = ui.chat_mut(id) {
+                        view.selection = None;
                         let composer = &mut view.composer;
                         composer.point(e.position, e.modifiers.shift);
                         match e.click_count {

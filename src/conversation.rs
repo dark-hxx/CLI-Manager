@@ -1,19 +1,25 @@
 //! 对话视图：把正在运行的 Claude Code / Codex / Antigravity CLI 终端换一种方式显示和输入。
 //! 在「设置 → 对话模式」开关。内容来自本机原生记录，输入写回同一个 PTY，
 //! 不另起进程，也不把会话内容交给插件。
+mod box_grid;
 mod composer;
 mod dial;
 mod feed;
+mod file_index;
 mod gallery;
 mod identity;
 pub(crate) mod locate;
+pub(crate) mod markdown;
 mod mention;
+pub(crate) mod mermaid;
+pub(crate) use mermaid::MermaidZoom;
 mod message;
 mod pet;
 mod process;
 mod queue;
 mod rail;
 mod recall;
+mod selection;
 mod steps;
 mod timeline;
 mod view;
@@ -38,9 +44,10 @@ pub(crate) use view::WidthDrag;
 use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
 use queue::Queued;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     ops::Range,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -87,6 +94,8 @@ enum Fold {
     Thought,
     Prompt,
     Outcome,
+    Details,
+    MermaidSource,
 }
 
 struct Pending {
@@ -178,6 +187,17 @@ struct View {
     width_handle_y: Option<f32>,
     /// 左缘宽度手柄触发条的窗口坐标与高度 `(top, height)`。
     width_handle_bounds: Rc<Cell<(f32, f32)>>,
+    /// 对话正文与气泡的跨块只读选区。
+    selection: Option<selection::ChatSelection>,
+    /// 本帧可见的可划选片段排版缓存。
+    selection_registry: selection::VisibleRegistry,
+    /// 工作区文件后台索引与单条回复的解析缓存（随代数刷新）。
+    file_index_root: Option<PathBuf>,
+    file_index: Option<Arc<file_index::FileIndex>>,
+    file_index_gen: u64,
+    file_index_at: Option<Instant>,
+    file_index_scanning: bool,
+    resolved_replies: RefCell<HashMap<(u64, usize, usize, u64), Arc<Vec<markdown::Block>>>>,
 }
 
 /// 一次后台读取需要的输入。
@@ -247,6 +267,14 @@ impl View {
             width_handle_hovered: false,
             width_handle_y: None,
             width_handle_bounds: Rc::default(),
+            selection: None,
+            selection_registry: selection::VisibleRegistry::default(),
+            file_index_root: None,
+            file_index: None,
+            file_index_gen: 0,
+            file_index_at: None,
+            file_index_scanning: false,
+            resolved_replies: RefCell::new(HashMap::new()),
         }
     }
 
@@ -289,6 +317,29 @@ impl View {
         self.folds.get(&(fold, key)).copied().unwrap_or(default)
     }
 
+    pub(super) fn resolved_blocks(
+        &self,
+        item_id: u64,
+        blocks: &[markdown::Block],
+    ) -> Arc<Vec<markdown::Block>> {
+        let key = (
+            item_id,
+            blocks.as_ptr() as usize,
+            blocks.len(),
+            self.file_index_gen,
+        );
+        if let Some(hit) = self.resolved_replies.borrow().get(&key) {
+            return Arc::clone(hit);
+        }
+        let built = markdown::resolve_blocks_for_index(blocks, self.file_index.as_deref());
+        let mut cache = self.resolved_replies.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&built));
+        built
+    }
+
     /// 换了会话（/clear、/resume）就从头显示，输入框与排队照旧。
     fn retarget(&mut self, source: Option<Source>) -> bool {
         if self.source == source {
@@ -305,6 +356,9 @@ impl View {
         self.folds.clear();
         self.rail = None;
         self.answer = crate::find::Line::default();
+        self.selection = None;
+        self.selection_registry.clear();
+        self.resolved_replies.borrow_mut().clear();
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
         true
@@ -515,6 +569,11 @@ impl Workspace {
         self.preedit.clear();
         self.selecting = None;
         self.find = None;
+        for tab in &mut self.tabs {
+            if let Some(view) = tab.chat.view.as_deref_mut() {
+                view.selection = None;
+            }
+        }
         cx.notify();
     }
 
@@ -552,7 +611,62 @@ impl Workspace {
         for id in start {
             self.watch_chat(id, cx);
             self.chat_recall(id, cx);
+            self.chat_index_files(id, cx);
         }
+    }
+
+    fn chat_index_root(&self, id: u64) -> Option<PathBuf> {
+        if let Some(session) = self.session(id) {
+            if let Some(place) = &session.wsl {
+                if let Some(host) = place.host_path(&session.cwd.to_string_lossy()) {
+                    return Some(host);
+                }
+            } else {
+                return Some(session.cwd.clone());
+            }
+        }
+        self.tab(id)
+            .and_then(|t| self.prefs.project(t.project))
+            .map(|p| p.path.clone())
+            .or_else(|| self.project_dir().map(Path::to_owned))
+    }
+
+    fn chat_index_files(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.chat(id).is_none() {
+            return;
+        }
+        let Some(root) = self.chat_index_root(id) else {
+            return;
+        };
+        let Some(view) = self.chat_mut(id) else {
+            return;
+        };
+        if view.file_index_scanning {
+            return;
+        }
+        view.file_index_scanning = true;
+        let scan_root = root.clone();
+        let life = Arc::downgrade(&view.life);
+        let task = cx.background_spawn(async move { file_index::scan(root, life) });
+        cx.spawn(async move |this, cx| {
+            let index = task.await;
+            let _ = this.update(cx, |ui, cx| {
+                if let Some(view) = ui.chat_mut(id) {
+                    view.file_index_scanning = false;
+                    view.file_index_root = Some(scan_root);
+                    view.file_index = Some(Arc::new(index));
+                    view.file_index_gen = view.file_index_gen.saturating_add(1);
+                    view.file_index_at = Some(Instant::now());
+                    view.resolved_replies.borrow_mut().clear();
+                    let rows = view.list.item_count();
+                    view.list.remeasure_items(0..rows);
+                    if ui.visible(id) {
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn watch_chat(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -747,6 +861,14 @@ impl Workspace {
         } else if changed && shown {
             cx.notify();
         }
+        let wanted_root = self.chat_index_root(id);
+        let need_index = wanted_root.is_some()
+            && self.chat(id).is_some_and(|v| {
+                !v.file_index_scanning && (v.file_index_root != wanted_root || v.file_index.is_none())
+            });
+        if need_index {
+            self.chat_index_files(id, cx);
+        }
         Some(Job {
             source,
             root,
@@ -848,12 +970,16 @@ impl Workspace {
         if let Some(runs) = alive {
             changed = view.observe(runs, age);
         }
+        let mut refresh_index = false;
         // 读取期间可能已切到别的会话，旧结果作废。
         if view.source == source {
             match result {
                 Some(Ok(Some(snapshot))) => {
                     view.accept(snapshot);
                     changed = true;
+                    refresh_index = view
+                        .file_index_at
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
                 }
                 Some(Err(error)) if error.kind() != std::io::ErrorKind::Interrupted => {
                     // 新会话的记录要等首次提问才写下，不算出错。
@@ -863,6 +989,9 @@ impl Workspace {
                 }
                 _ => {}
             }
+        }
+        if refresh_index {
+            self.chat_index_files(id, cx);
         }
         if changed && self.visible(id) {
             cx.notify();

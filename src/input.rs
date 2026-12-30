@@ -260,6 +260,10 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        if self.confirm.is_none() && self.mermaid_zoom_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.confirm.is_some() {
             if name == "escape" && matches!(self.confirm, Some(crate::workspace::Confirm::Reopen)) {
                 cx.stop_propagation();

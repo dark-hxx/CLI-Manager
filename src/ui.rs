@@ -733,23 +733,26 @@ impl Render for Workspace {
                 ui.resize_dock(e, cx);
                 ui.resize_sessions(e, cx);
                 ui.resize_chat_width(e, cx);
+                ui.chat_selection_move(e, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|ui, _, _, cx| {
+                cx.listener(|ui, e: &gpui::MouseUpEvent, _, cx| {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
                     ui.finish_chat_width_resize(cx);
+                    ui.finish_chat_selection(e, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|ui, _, _, cx| {
+                cx.listener(|ui, e: &gpui::MouseUpEvent, _, cx| {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
                     ui.finish_chat_width_resize(cx);
+                    ui.finish_chat_selection(e, cx);
                 }),
             )
             .on_key_down(cx.listener(Self::key_down))
@@ -963,6 +966,7 @@ impl Render for Workspace {
             });
         root.child(content)
             .children(self.picture_view(window.viewport_size(), cx))
+            .children(self.mermaid_zoom_view(p, window.viewport_size(), cx))
             .children(self.plugin_popup(p, window.viewport_size(), cx))
     }
 }

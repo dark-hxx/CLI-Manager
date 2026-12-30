@@ -2,14 +2,14 @@
 use super::{
     Fold, View,
     feed::Snapshot,
+    markdown::{self, Block},
     timeline::{self, Row, Shape},
 };
 use crate::{
     cli::{
         log::{Body, Item, Tone},
-        picture::without,
+        picture::{Picture, without},
     },
-    files::markdown_blocks::Block,
     settings::{ChatWidth, ProcessDensity, mix},
     style::*,
     workspace::Workspace,
@@ -47,6 +47,36 @@ fn head(text: &str) -> Option<String> {
         out.truncate(at);
     }
     (out.len() < text.trim_end().len()).then(|| out + "…")
+}
+
+pub(super) fn prompt_parts(
+    view: &View,
+    item: &Item,
+    picture_word: &str,
+) -> (String, Vec<Picture>, bool, bool, bool) {
+    let Body::Prompt {
+        text: raw,
+        pictures,
+        inserted,
+    } = &item.body
+    else {
+        return (String::new(), Vec::new(), false, false, true);
+    };
+    // 图片的内容晚一行才写进记录，在那之前先用输入框里的那份。
+    let mut pictures = pictures.clone();
+    for ours in view.composer.pictures(raw) {
+        if !pictures.iter().any(|known| known.mention == ours.mention) {
+            pictures.push(ours);
+        }
+    }
+    let body = without(raw, &pictures);
+    let body = view.composer.readable(&body, picture_word);
+    let short = head(&body);
+    let long = short.is_some();
+    let open = view.folded(Fold::Prompt, item.id, false);
+    let shown = short.filter(|_| !open).unwrap_or(body);
+    let empty = shown.is_empty() && !*inserted;
+    (shown, pictures, long, open, empty)
 }
 
 /// 你的消息：右下角收成小尾巴，底色是文字色的淡层，不抢主题色。
@@ -102,7 +132,7 @@ impl Workspace {
         let key = item.id;
         match &item.body {
             Body::Prompt { .. } => self.chat_prompt(id, view, index, item, p, cx),
-            Body::Reply { blocks, .. } => self.chat_markdown(id, key, blocks, p, cx),
+            Body::Reply { blocks, .. } => self.chat_markdown(id, view, index, key, blocks, p, cx),
             Body::Thought { text: body, ms } => {
                 let density = self.chat_options().density;
                 if !density.shows_thinking() {
@@ -144,9 +174,23 @@ impl Workspace {
                     )
                     .when(open, |el| {
                         el.child(
-                            text(body.clone(), 12.5, p.muted)
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_size(px(12.5))
                                 .line_height(px(20.))
-                                .whitespace_normal(),
+                                .text_color(rgb(p.muted))
+                                .whitespace_normal()
+                                .child(markdown::plain_selectable(
+                                    id,
+                                    view,
+                                    index,
+                                    key,
+                                    0,
+                                    body.clone(),
+                                    p,
+                                    cx,
+                                )),
                         )
                     })
             }
@@ -171,17 +215,31 @@ impl Workspace {
                                     .border_color(rgb(p.line))
                                     .child(icon("SquareTerminal", 12., p.muted))
                                     .child(
-                                        text(body.clone(), 12., p.sub)
+                                        div()
                                             .min_w_0()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(p.sub))
                                             .truncate()
-                                            .font_family(mono.clone()),
+                                            .font_family(mono.clone())
+                                            .child(markdown::plain_selectable(
+                                                id,
+                                                view,
+                                                index,
+                                                key,
+                                                0,
+                                                body.clone(),
+                                                p,
+                                                cx,
+                                            )),
                                     ),
                             ),
                         )
                     })
                     .when(!output.is_empty(), |el| {
                         el.child(
-                            text(output.clone(), 12., p.sub)
+                            div()
+                                .w_full()
+                                .min_w_0()
                                 .px(px(11.))
                                 .py(px(9.))
                                 .rounded(px(9.))
@@ -189,12 +247,24 @@ impl Workspace {
                                 .border_color(rgb(p.line))
                                 .bg(rgb(mix(p.bg, p.text, 3)))
                                 .font_family(mono)
+                                .text_size(px(12.))
                                 .line_height(px(18.))
-                                .whitespace_normal(),
+                                .text_color(rgb(p.sub))
+                                .whitespace_normal()
+                                .child(markdown::plain_selectable(
+                                    id,
+                                    view,
+                                    index,
+                                    key,
+                                    1,
+                                    output.clone(),
+                                    p,
+                                    cx,
+                                )),
                         )
                     })
             }
-            Body::Mark(tone, body) => self.chat_mark(*tone, body, p),
+            Body::Mark(tone, body) => self.chat_mark(id, view, index, key, *tone, body, p, cx),
         }
     }
 
@@ -209,30 +279,18 @@ impl Workspace {
     ) -> Div {
         let Body::Prompt {
             text: raw,
-            pictures,
             inserted,
+            ..
         } = &item.body
         else {
             return div();
         };
         let key = item.id;
-        // 图片的内容晚一行才写进记录，在那之前先用输入框里的那份。
-        let mut pictures = pictures.clone();
-        for ours in view.composer.pictures(raw) {
-            if !pictures.iter().any(|known| known.mention == ours.mention) {
-                pictures.push(ours);
-            }
-        }
-        let body = without(raw, &pictures);
-        let body = view.composer.readable(&body, self.picture_word());
-        let short = head(&body);
-        let long = short.is_some();
-        let open = view.folded(Fold::Prompt, key, false);
-        let shown = short.filter(|_| !open).unwrap_or(body);
+        let (shown, pictures, long, open, empty) =
+            prompt_parts(view, item, self.picture_word());
         let group = format!("chat-prompt-{key}");
         let (copy, again) = (raw.clone(), raw.clone());
         let gallery = self.chat_gallery("chat-image", key, &pictures, p, cx);
-        let empty = shown.is_empty() && !*inserted;
         col()
             .group(group.clone())
             .w_full()
@@ -250,7 +308,11 @@ impl Workspace {
                                 p.muted,
                             ))
                         })
-                        .when(!shown.is_empty(), |el| el.child(shown))
+                        .when(!shown.is_empty(), |el| {
+                            el.child(markdown::plain_selectable(
+                                id, view, index, key, 0, shown, p, cx,
+                            ))
+                        })
                         .when(long, |el| {
                             el.child(
                                 text(
@@ -308,78 +370,20 @@ impl Workspace {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn chat_markdown(
         &self,
         id: u64,
+        view: &View,
+        row_ix: usize,
         key: u64,
         blocks: &[Block],
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        // 正文用正常文字色，代码与表头的底色取自当前主题。
-        let look = Theme {
-            sub: p.text,
-            rail: mix(p.bg, p.text, 4),
-            hover: mix(p.bg, p.text, 9),
-            ..p
-        };
-        let body = blocks.iter().enumerate().map(|(index, block)| {
-            let part = block
-                .render_compact(index, BODY, look, cx)
-                .line_height(px(25.));
-            let Some(code) = block.code().map(str::to_owned) else {
-                return part.into_any_element();
-            };
-            // 代码块自带顶栏：语言名与复制。
-            col()
-                .w_full()
-                .min_w_0()
-                .my(px(6.))
-                .rounded(px(11.))
-                .border_1()
-                .border_color(rgb(p.line))
-                .bg(rgb(look.rail))
-                .overflow_hidden()
-                .child(
-                    row()
-                        .h(px(30.))
-                        .pl(px(12.))
-                        .pr(px(6.))
-                        .border_b_1()
-                        .border_color(rgb(p.line))
-                        .child(
-                            text(
-                                if block.language().is_empty() {
-                                    "text"
-                                } else {
-                                    block.language()
-                                },
-                                11.,
-                                p.muted,
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                        )
-                        .child(
-                            action(("chat-code-copy", index), COPY, self.t("复制", "Copy"), p)
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                                    ui.show(ui.t("代码已复制", "Code copied"), cx);
-                                })),
-                        ),
-                )
-                .child(part.line_height(px(21.)).text_size(px(13.)).px(px(4.)))
-                .into_any_element()
-        });
-        // 链接与表格的编号只在一条回复里唯一。
-        div().w_full().min_w_0().child(
-            col()
-                .id(("chat-md", (id << 32 | key) as usize))
-                .w_full()
-                .min_w_0()
-                .children(body),
-        )
+        div().w_full().min_w_0().child(markdown::render_blocks(
+            self, id, view, row_ix, key, blocks, p, cx,
+        ))
     }
 
     /// 一轮：模型与用时、收起的过程、答复、成果，以及回复下方的操作。
@@ -523,7 +527,7 @@ impl Workspace {
                     )
                 }
             })
-            .child(self.chat_markdown(id, answer.id, blocks, p, cx))
+            .child(self.chat_markdown(id, view, index, answer.id, blocks, p, cx))
             .children(self.chat_outcome(id, view, index, key, items, process, p, cx))
             .child(
                 row()
@@ -729,7 +733,18 @@ impl Workspace {
         )
     }
 
-    fn chat_mark(&self, tone: Tone, body: &str, p: Theme) -> Div {
+    #[allow(clippy::too_many_arguments)]
+    fn chat_mark(
+        &self,
+        id: u64,
+        view: &View,
+        index: usize,
+        key: u64,
+        tone: Tone,
+        body: &str,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let line = || div().flex_1().h(px(1.)).bg(rgb(p.line));
         let divider = |label: String| {
             row()
@@ -772,11 +787,23 @@ impl Workspace {
             }))
             .child(icon(glyph, 13., ink).mt(px(3.)))
             .child(
-                text(body.to_owned(), 12.5, if error { p.red } else { p.sub })
+                div()
                     .flex_1()
                     .min_w_0()
+                    .text_size(px(12.5))
                     .line_height(px(19.))
-                    .whitespace_normal(),
+                    .text_color(rgb(if error { p.red } else { p.sub }))
+                    .whitespace_normal()
+                    .child(markdown::plain_selectable(
+                        id,
+                        view,
+                        index,
+                        key,
+                        0,
+                        body.to_owned(),
+                        p,
+                        cx,
+                    )),
             )
     }
 
@@ -808,6 +835,9 @@ impl Workspace {
         el.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |ui, _, window, cx| {
+                if ui.chat_clear_selection(id) {
+                    cx.notify();
+                }
                 window.focus(&ui.focus, cx);
                 ui.focus_tab(id, cx);
             }),
