@@ -777,6 +777,7 @@ impl Render for Workspace {
         } else {
             self.file_creation_dialog(p, cx)
                 .or_else(|| self.provider_details(p, cx))
+                .or_else(|| self.template_modal(p.settings_surface(), cx))
         };
         let viewport = f32::from(window.viewport_size().width);
         self.prepare_settings(viewport, cx);

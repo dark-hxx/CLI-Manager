@@ -1,5 +1,8 @@
 use super::*;
-use gpui::{Anchor, AnchoredPositionMode, Bounds, anchored, deferred, point, size};
+use gpui::{
+    Anchor, AnchoredPositionMode, Bounds, MouseButton, anchored, deferred, point, size,
+    uniform_list,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Value {
@@ -107,6 +110,9 @@ impl Workspace {
     }
 
     fn picker_locked(&self, picker: Picker) -> bool {
+        if self.templates.pending.is_some() {
+            return true;
+        }
         match picker {
             Picker::Scope => self.templates.id.is_some(),
             Picker::Project => {
@@ -114,10 +120,7 @@ impl Workspace {
                     || self.prefs.projects.is_empty()
                     || !matches!(self.templates.scope, Scope::Project(_))
             }
-            Picker::Shell => {
-                self.templates.scope.tab().is_some()
-                    || self.templates.value(Field::Command).trim().is_empty()
-            }
+            Picker::Shell => !self.here().any(|t| self.compatible_shell(t)),
         }
     }
 
@@ -135,7 +138,7 @@ impl Workspace {
             Value::Scope(scope) => self.templates.change_scope(scope),
             Value::Shell(id) => {
                 self.templates.shell = Some(id);
-                self.templates.focus(None);
+                self.templates.picker = None;
             }
             Value::Inactive => {}
         }
@@ -170,7 +173,7 @@ impl Workspace {
     pub(super) fn template_picker_key(&mut self, picker: Picker, key: &str) {
         let choices = self.template_choices(picker);
         if choices.is_empty() || key == "tab" {
-            self.templates.focus(None);
+            self.templates.picker = None;
             return;
         }
         let selected = choices
@@ -223,7 +226,7 @@ impl Workspace {
             .h(px(32.))
             .gap(px(6.))
             .px(px(9.))
-            .rounded_md()
+            .rounded(px(7.))
             .bg(rgb(p.bg))
             .border_1()
             .border_color(rgb(if open { p.accent } else { p.line }))
@@ -238,7 +241,7 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(move |ui, _: &gpui::MouseDownEvent, _, cx| {
                             if open {
-                                ui.templates.focus(None)
+                                ui.templates.picker = None;
                             } else {
                                 ui.open_template_picker(picker)
                             }
@@ -299,19 +302,12 @@ impl Workspace {
         .flex_none()
         .track_scroll(&self.templates.picker_scroll);
         let width = if picker == Picker::Scope { 200. } else { 268. };
-        let menu = col()
-            .id("template-dropdown")
-            .occlude()
+        let menu = p
+            .floating_menu("template-dropdown")
             .w(px(width))
-            .p(px(4.))
-            .bg(rgb(p.panel))
-            .rounded_lg()
-            .shadow_lg()
-            .border_1()
-            .border_color(rgb(p.line))
             .on_mouse_down_out(cx.listener(move |ui, _, _, cx| {
                 if ui.templates.picker == Some(picker) {
-                    ui.templates.focus(None);
+                    ui.templates.picker = None;
                     cx.notify();
                 }
             }))

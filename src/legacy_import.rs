@@ -527,6 +527,8 @@ impl Plan {
                 name: template.name.clone(),
                 command: template.command.clone(),
                 description: template.description.clone(),
+                category: String::new(),
+                pinned: false,
             });
             summary.templates_added += 1;
         }
@@ -996,6 +998,8 @@ fn parse_plan(
             name: name.to_owned(),
             command: command.to_owned(),
             description: description.to_owned(),
+            category: String::new(),
+            pinned: false,
         };
         if !candidate.valid() {
             skipped.skipped_invalid += 1;

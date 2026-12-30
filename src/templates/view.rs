@@ -1,87 +1,23 @@
+use super::form::{category_pill, scope_pill, subtle_icon_button};
 use super::*;
-use gpui::{MouseButton, MouseDownEvent};
+use crate::settings::mix;
+use gpui::{MouseButton, MouseDownEvent, Stateful};
+
+fn preview_lines(command: &str) -> (Vec<String>, usize) {
+    let lines: Vec<&str> = command.lines().collect();
+    if lines.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let mut shown: Vec<String> = lines.iter().take(2).map(|s| (*s).to_owned()).collect();
+    if lines.len() > 2
+        && let Some(last) = shown.last_mut()
+    {
+        last.push_str("  …");
+    }
+    (shown, lines.len())
+}
 
 impl Workspace {
-    pub(super) fn template_input(
-        &self,
-        field: Field,
-        hint: &'static str,
-        p: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        let line = &self.templates.lines[field as usize];
-        let active = self.templates.focus == Some(field);
-        let search = field == Field::Search;
-        let blank = line.query.is_empty();
-        let area = row()
-            .id(("template-field", field as usize))
-            .flex_1()
-            .min_w_0()
-            .h(px(32.))
-            .cursor_text()
-            .when(search && !active, |el| {
-                el.tooltip(p.tip(self.t(
-                    "Ctrl+F 搜索，↑ ↓ 选择，Enter 编辑",
-                    "Ctrl+F to search, ↑ ↓ to select, Enter to edit",
-                )))
-            })
-            .when(field == Field::Command && !blank, |el| {
-                el.font_family(self.prefs.appearance.mono_font().to_owned())
-            })
-            .when(active, |el| {
-                el.child(self.line_field(line, hint, p, cx).h(px(32.)).bg(rgb(p.bg)))
-            })
-            .when(!active, |el| {
-                el.gap(px(6.))
-                    .px(px(9.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .bg(rgb(p.bg))
-                    .hover(move |s| s.border_color(rgb(p.muted)))
-                    .when(search, |el| el.child(icon(SEARCH, 14., p.muted)))
-                    .child(
-                        text(
-                            if blank { hint } else { line.query.as_str() },
-                            13.,
-                            if blank { p.muted } else { p.text },
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
-                    )
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
-                    window.focus(&ui.focus, cx);
-                    if ui.templates.focus != Some(field) {
-                        ui.preedit.clear();
-                        ui.templates.lines[field as usize].press(e.position);
-                    }
-                    ui.templates.focus(Some(field));
-                    cx.notify();
-                }),
-            );
-        row()
-            .flex_none()
-            .min_w_0()
-            .child(area)
-            .when(search && !blank, |el| {
-                el.child(
-                    p.icon_button("clear-template-query", CROSS)
-                        .tooltip(p.tip(self.t("清空搜索", "Clear search")))
-                        .on_click(cx.listener(|ui, _, _, cx| {
-                            ui.templates.lines[Field::Search as usize] = Line::default();
-                            ui.templates.reset_results();
-                            ui.templates.focus(Some(Field::Search));
-                            ui.preedit.clear();
-                            cx.notify();
-                        })),
-                )
-            })
-    }
-
     pub(super) fn template_filters(&self, p: Theme, cx: &Context<Self>) -> Div {
         let filters = [
             (Filter::All, self.t("全部", "All")),
@@ -96,596 +32,562 @@ impl Workspace {
                     .on_click(cx.listener(move |ui, _, window, cx| {
                         window.focus(&ui.focus, cx);
                         ui.preedit.clear();
-                        ui.templates.focus(Some(Field::Search));
                         ui.templates.filter = filter;
                         ui.templates.reset_results();
+                        if ui.quick_target().is_some() {
+                            ui.templates.focus(Some(Field::Search));
+                        }
                         cx.notify();
                     }))
             }))
     }
 
-    fn template_list(&self, narrow: bool, p: Theme, cx: &Context<Self>) -> Div {
-        let items = self.matching_templates();
-        let filtered = self.templates.filter != Filter::All
-            || !self.templates.value(Field::Search).trim().is_empty();
-        let header = p
-            .panel_header()
-            .h(px(46.))
-            .gap(px(5.))
-            .px(px(10.))
-            .bg(rgb(p.rail))
-            .child(
-                text(self.t("模板列表", "Templates"), 13., p.text)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .min_w_0()
-                    .truncate(),
-            )
-            .child(p.badge(items.len().to_string()).rounded_full())
-            .child(div().flex_1())
-            .child(
-                p.primary("new-template")
-                    .h(px(32.))
-                    .px(px(11.))
-                    .gap(px(6.))
-                    .text_size(px(13.))
-                    .child(icon(ADD, 14., p.on_primary))
-                    .child(self.t("新建模板", "New"))
-                    .tooltip(p.tip(self.t("新建模板  Ctrl+N", "New template  Ctrl+N")))
-                    .on_click(cx.listener(|ui, _, _, cx| ui.select_template(None, cx))),
-            );
-        let list = col()
-            .id("template-list")
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.templates.list_scroll)
-            .p(px(8.))
-            .gap(px(6.))
-            .when(items.is_empty(), |el| {
-                el.child(
-                    row()
-                        .flex_none()
-                        .min_h(px(55.))
-                        .px(px(6.))
-                        .rounded_lg()
-                        .justify_center()
-                        .border_1()
-                        .border_dashed()
-                        .border_color(rgb(p.line))
-                        .bg(rgb(p.rail))
-                        .child(text(
-                            if filtered {
-                                self.t("未找到匹配的模板", "No matching templates")
-                            } else {
-                                self.t("暂无模板，请点击新建。", "Choose New to create a template.")
-                            },
-                            12.,
-                            p.sub,
-                        )),
-                )
-            })
-            .children(items.into_iter().map(|(key, item)| {
-                let selected = self.templates.id == Some(key);
-                let highlighted = self.templates.search_cursor == Some(key);
-                let scope = self.template_label(key, item);
-                let row_id = match key {
-                    Key::Saved(id) => ("template", id),
-                    Key::Session { id, .. } => ("session-template", id),
-                };
-                let subtitle: &str = if !item.command.is_empty() {
-                    &item.command
-                } else if !item.description.is_empty() {
-                    &item.description
-                } else {
-                    self.t("尚未填写命令", "No command yet")
-                };
-                p.panel_card(selected)
-                    .flex_row()
-                    .items_center()
-                    .id(row_id)
-                    .w_full()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .py(px(7.))
-                    .cursor_pointer()
-                    .when(highlighted && !selected, |el| {
-                        el.border_color(rgb(p.accent)).bg(rgb(p.hover))
-                    })
-                    .when(!selected, |el| el.hover(move |s| s.bg(rgb(p.hover))))
-                    .child(
-                        row()
-                            .size(px(30.))
-                            .justify_center()
-                            .flex_none()
-                            .bg(rgb(p.panel))
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .child(p.symbol(symbols::TEMPLATE, 16.)),
-                    )
-                    .child(
-                        col()
-                            .min_w_0()
-                            .flex_1()
-                            .gap(px(2.))
-                            .child(
-                                text(&item.name, 13., p.text)
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(
-                                text(subtitle, 12., p.muted)
-                                    .when(!item.command.is_empty(), |el| {
-                                        el.font_family(self.prefs.appearance.mono_font().to_owned())
-                                    })
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        p.badge(&scope)
-                            .rounded_full()
-                            .max_w(px(85.))
-                            .truncate()
-                            .when(selected, |el| el.text_color(rgb(p.accent)).bg(rgb(p.panel))),
-                    )
-                    .child(icon(CHEVRON, 14., p.muted))
-                    .tooltip(p.tip(format!("{} · {scope}", item.name)))
-                    .on_click(cx.listener(move |ui, _, _, cx| ui.select_template(Some(key), cx)))
-            }));
-        col()
-            .when(narrow, |el| el.w_full().max_h(px(150.)))
-            .when(!narrow, |el| {
-                el.w(relative(0.34))
-                    .min_w(px(260.))
-                    .max_w(px(360.))
-                    .max_h_full()
-            })
-            .flex_none()
-            .rounded_lg()
-            .overflow_hidden()
-            .bg(rgb(p.panel))
-            .border_1()
-            .border_color(rgb(p.line))
-            .shadow_sm()
-            .child(header)
-            .child(list)
-    }
-
-    fn template_actions(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let form = &self.templates;
-        let area = col()
-            .flex_none()
-            .gap(px(9.))
-            .pt(px(12.))
-            .border_t_1()
-            .border_color(rgb(p.line));
-        if form.pending.is_some() {
-            return div();
+    pub(super) fn template_category_bar(
+        &self,
+        visible_only: bool,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let categories = self.template_categories(visible_only, true);
+        if categories.is_empty() && self.templates.category_filter.is_none() {
+            return None;
         }
-        if form.scope == Scope::Project(None) {
-            let message = if self.prefs.projects.is_empty() {
-                self.t("请先创建项目", "Create a project first")
-            } else {
-                self.t("请选择目标项目", "Select a target project")
-            };
-            return area.child(text(message, 12., p.sub));
-        }
-        if form.value(Field::Command).trim().is_empty() {
-            let message = if form.scope == Scope::Global {
-                self.t(
-                    "尚未填写命令，不能复制或填入。",
-                    "Add and save a command to copy or insert it.",
-                )
-            } else {
-                self.t(
-                    "项目和会话模板需要填写命令。",
-                    "Project and session templates require a command.",
-                )
-            };
-            return area.child(text(message, 12., p.sub));
-        }
-        let dirty = form.dirty(&self.prefs);
-        let mut area = area;
-        let preview = form.draft().preview(&self.prefs);
-        match &preview {
-            Ok(command) => {
-                area = area
-                    .child(text(self.t("变量预览", "Preview"), 12., p.sub))
-                    .child(
-                        text(command, 13., p.text)
-                            .font_family(self.prefs.appearance.mono_font().to_owned())
-                            .bg(rgb(p.bg))
-                            .rounded_md()
-                            .p(px(8.))
-                            .overflow_hidden(),
-                    );
-            }
-            Err(message) => {
-                area = area.child(text(*message, 12., p.red));
-            }
-        }
-        let Some(item) = form.saved(&self.prefs) else {
-            return area.child(text(
-                self.t(
-                    "请先保存。离开此页将放弃未保存的修改。",
-                    "Save before leaving this page or your changes will be lost.",
-                ),
-                12.,
-                p.sub,
-            ));
-        };
-        let Some(id) = form.id else {
-            return area;
-        };
-        let can_copy = !dirty && preview.is_ok() && form.scope.available(self.template_session());
-        let target = self
-            .template_shell()
-            .map(|tab| tab.id)
-            .filter(|_| can_copy && form.picker.is_none());
-        if dirty {
-            area = area.child(text(
-                self.t(
-                    "请先保存修改后再使用。",
-                    "Save changes before using this template.",
-                ),
-                12.,
-                p.muted,
-            ));
-        } else if !item.visible_to(self.project_id()) {
-            area = area.child(text(
-                self.t(
-                    "模板属于其他项目，可复制。请先切换到对应项目再填入。",
-                    "Copy is available. Switch to this template’s project to insert it.",
-                ),
-                12.,
-                p.muted,
-            ));
-        } else if form.scope.tab().is_some() {
-            let label = if target.is_some() {
-                self.t(
-                    "仅填入绑定的 Shell，不发送回车。",
-                    "Insert into the bound shell without sending Enter.",
-                )
-            } else {
-                self.t(
-                    "当前会话不是普通 Shell，只可复制。",
-                    "Only copy is available for non-shell sessions.",
-                )
-            };
-            area = area.child(text(label, 12., p.muted));
-        } else if !self.here().any(|tab| self.compatible_shell(tab)) {
-            let message = self.t(
-                "请先在当前项目启动普通 Shell。CLI 和备用屏幕不支持填入。",
-                "Start a local shell in this project. CLI and alternate screens are excluded.",
-            );
-            area = area.child(text(message, 12., p.muted));
-        } else {
-            let notice = self.t(
-                "原样替换本机路径和项目名，请检查引号。仅在 Shell 提示符下填入，不发送回车。",
-                "Check quoting of paths and names. Insert only at a shell prompt; Enter is not sent.",
-            );
-            area = area
-                .child(text(
-                    self.t("填入目标 · 仅本次", "Target · this time only"),
-                    12.,
-                    p.sub,
-                ))
-                .child(self.template_picker(Picker::Shell, p, cx))
-                .child(text(notice, 12., p.sub));
-        }
-        area.child(
+        let current = self.templates.category_filter.as_deref();
+        let chip = |id: (&'static str, usize),
+                    label: String,
+                    active: bool,
+                    value: Option<String>| {
             row()
-                .gap(px(8.))
+                .id(id)
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(rgb(if active { p.accent } else { p.line }))
+                .bg(rgb(if active { p.active } else { p.panel }))
+                .text_size(px(11.5))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active { p.accent } else { p.sub }))
+                .hover(move |s| {
+                    if active {
+                        s
+                    } else {
+                        s.border_color(rgb(p.muted)).text_color(rgb(p.text))
+                    }
+                })
+                .child(label)
+                .on_click(cx.listener(move |ui, _, window, cx| {
+                    window.focus(&ui.focus, cx);
+                    ui.templates.category_filter = value.clone();
+                    ui.templates.reset_results();
+                    if ui.quick_target().is_some() {
+                        ui.templates.focus(Some(Field::Search));
+                    }
+                    cx.notify();
+                }))
+        };
+        Some(
+            row()
+                .flex_none()
+                .gap(px(6.))
                 .flex_wrap()
-                .child(
-                    p.button("copy-template", self.t("复制", "Copy"))
-                        .when(!can_copy, |el| el.opacity(0.45).cursor_default())
-                        .when(can_copy, |el| {
-                            el.on_click(
-                                cx.listener(move |ui, _, _, cx| ui.use_template(id, None, cx)),
-                            )
-                        }),
-                )
-                .child(
-                    p.button("insert-template", self.t("填入 Shell", "Insert into shell"))
-                        .when(target.is_none(), |el| {
-                            el.opacity(0.45).cursor_default().tooltip(p.tip(self.t(
-                                "请先保存模板并选中运行中的 Shell",
-                                "Save and select a running shell first",
-                            )))
-                        })
-                        .when_some(target, |el, target| {
-                            el.on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.use_template(id, Some(target), cx)
-                            }))
-                        }),
-                ),
+                .child(chip(
+                    ("tpl-cat-filter", 0),
+                    self.t("全部分类", "All categories").to_owned(),
+                    current.is_none(),
+                    None,
+                ))
+                .children(categories.into_iter().enumerate().map(|(index, cat)| {
+                    let active = current.is_some_and(|c| c.to_lowercase() == cat.to_lowercase());
+                    chip(
+                        ("tpl-cat-filter", index + 1),
+                        cat.clone(),
+                        active,
+                        Some(cat),
+                    )
+                })),
         )
     }
 
-    fn template_header(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let form = &self.templates;
-        let header = col()
-            .flex_none()
-            .gap(px(4.))
-            .px(px(12.))
-            .py(px(8.))
-            .border_b_1()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.rail));
-        if let Some(pending) = form.pending {
-            let (message, verb) = match pending {
-                Pending::Discard(_) => (
-                    self.t("放弃未保存的修改？", "Discard unsaved changes?"),
-                    self.t("放弃", "Discard"),
-                ),
-                Pending::Delete(_) => (
-                    self.t("确认删除此模板？", "Delete this template?"),
-                    self.t("确认删除", "Delete"),
-                ),
-            };
-            return header.child(
-                row()
-                    .gap(px(8.))
-                    .child(text(message, 13., p.text).min_w_0().flex_1())
-                    .child(
-                        p.button("cancel-template", self.t("取消", "Cancel"))
-                            .on_click(cx.listener(|ui, _, _, cx| {
-                                ui.templates.pending = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        p.button("confirm-template", verb)
-                            .text_color(rgb(p.red))
-                            .on_click(cx.listener(|ui, _, _, cx| ui.confirm_template(cx))),
-                    ),
-            );
-        }
-        let editing = form.id.is_some();
-        let title = if editing {
-            self.t("编辑模板", "Edit template")
-        } else {
-            self.t("新建模板", "New template")
+    fn template_row_card(
+        &self,
+        index: usize,
+        key: Key,
+        item: &Template,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let highlighted = self.templates.search_cursor == Some(key);
+        let deleting =
+            matches!(self.templates.pending, Some(Pending::Delete(target)) if target == key);
+        let scope = self.template_label(key, item);
+        let row_id = match key {
+            Key::Saved(id) => ("template", id),
+            Key::Session { id, .. } => ("session-template", id),
         };
-        let enabled = form.dirty(&self.prefs)
-            && form.scope.available(self.template_session())
-            && form.draft().content_valid()
-            && self.preedit.is_empty();
-        let hint = if form.scope == Scope::Global && form.value(Field::Command).trim().is_empty() {
-            self.t(
-                "全局模板可以只填名称，稍后再补充命令。",
-                "Save a name now and add the command later.",
-            )
+        let border = if highlighted || deleting {
+            p.accent
         } else {
-            self.t(
-                "保存后可复制或填入 Shell，不自动执行。",
-                "Save to copy or insert without running.",
-            )
+            mix(p.panel, p.text, if p.light_surface() { 9 } else { 10 })
         };
-        let save = self.t("确认保存", "Save");
-        header
+        let (shown_cmd, line_count) = preview_lines(&item.command);
+        let preview = item.preview(&self.prefs);
+        let can_copy = !item.command.trim().is_empty() && preview.is_ok();
+        let shell_tab = self
+            .template_shell()
+            .filter(|tab| {
+                item.visible_to(Some(tab.project))
+                    && match key {
+                        Key::Session { tab: owner, .. } => owner == tab.id,
+                        Key::Saved(_) => true,
+                    }
+            })
+            .map(|tab| tab.id);
+        let can_insert = can_copy
+            && shell_tab.is_some()
+            && item.expand(self.project(), self.lang()).is_ok();
+
+        let cmd_tooltip = match &preview {
+            Ok(expanded) if item.has_variables() => format!(
+                "{}\n\n{}: {}",
+                item.command,
+                self.t("展开结果", "Expanded"),
+                expanded
+            ),
+            _ => item.command.clone(),
+        };
+
+        let main = col()
+            .id(("tpl-open", index))
+            .flex_1()
+            .min_w_0()
+            .gap(px(6.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |ui, _, _, cx| ui.open_template_editor(Some(key), cx)))
             .child(
                 row()
                     .gap(px(7.))
+                    .flex_wrap()
+                    .when(item.pinned, |el| el.child(icon(PIN, 13., p.accent)))
                     .child(
-                        text(title, 14., p.text)
+                        text(&item.name, 13.5, p.text)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .flex_1()
                             .min_w_0()
                             .truncate(),
                     )
-                    .when(editing, |el| {
-                        el.child(
-                            p.button("cancel-template-edit", self.t("取消编辑", "Cancel"))
-                                .on_click(cx.listener(|ui, _, _, cx| ui.select_template(None, cx))),
-                        )
+                    .child(scope_pill(key, item, &scope, p))
+                    .when(!item.category.is_empty(), |el| {
+                        el.child(category_pill(&item.category, p))
                     })
-                    .when(enabled, |el| {
+                    .when(line_count > 1, |el| {
                         el.child(
-                            p.primary("save-template")
-                                .h(px(32.))
-                                .text_size(px(13.))
-                                .px(px(13.))
-                                .child(save)
-                                .tooltip(p.tip(self.t("保存  Ctrl+S", "Save  Ctrl+S")))
-                                .on_click(cx.listener(|ui, _, _, cx| ui.save_template(cx))),
-                        )
-                    })
-                    .when(!enabled, |el| {
-                        el.child(
-                            row()
-                                .h(px(32.))
-                                .px(px(13.))
-                                .bg(rgb(p.hover))
-                                .rounded_md()
-                                .child(text(save, 13., p.muted)),
-                        )
-                    })
-                    .when_some(
-                        form.id.filter(|_| form.saved(&self.prefs).is_some()),
-                        |el, id| {
-                            el.child(
-                                p.button("delete-template", self.t("删除", "Delete"))
-                                    .text_color(rgb(p.red))
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        ui.preedit.clear();
-                                        ui.templates.focus(None);
-                                        ui.templates.pending = Some(Pending::Delete(id));
-                                        cx.notify();
-                                    })),
-                            )
-                        },
-                    ),
-            )
-            .child(text(hint, 12., p.muted).truncate())
-    }
-
-    fn template_form(&self, p: Theme, cx: &Context<Self>) -> Div {
-        let form = &self.templates;
-        let dirty = form.dirty(&self.prefs);
-        let header = self.template_header(p, cx);
-        let command_label = if form.scope == Scope::Global {
-            self.t("命令（可选）", "Command (optional)")
-        } else {
-            self.t("命令（必填）", "Command (required)")
-        };
-        let label = |s: &'static str| {
-            col()
-                .flex_none()
-                .gap(px(6.))
-                .child(text(s, 12., p.text).font_weight(FontWeight::SEMIBOLD))
-        };
-        let body = col()
-            .id("template-fields")
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&form.form_scroll)
-            .gap(px(11.))
-            .p(px(12.))
-            .child(label(self.t("名称", "Name")).child(self.template_input(
-                Field::Name,
-                self.t("例如：启动后端服务", "Example: Start backend"),
-                p,
-                cx,
-            )))
-            .child(label(command_label).child(self.template_input(
-                Field::Command,
-                self.t(
-                    "支持 ${projectPath}, ${projectName}",
-                    "Supports ${projectPath}, ${projectName}",
-                ),
-                p,
-                cx,
-            )))
-            .child(
-                label(self.t("描述", "Description")).child(self.template_input(
-                    Field::Description,
-                    self.t("可选", "Optional"),
-                    p,
-                    cx,
-                )),
-            )
-            .child(
-                row()
-                    .items_start()
-                    .flex_none()
-                    .gap(px(14.))
-                    .child(
-                        label(self.t("作用域", "Scope"))
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.template_picker(Picker::Scope, p, cx)),
-                    )
-                    .when(matches!(form.scope, Scope::Project(_)), |el| {
-                        el.child(
-                            label(self.t("目标项目", "Target project"))
-                                .flex_1()
-                                .min_w_0()
-                                .child(self.template_picker(Picker::Project, p, cx)),
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(mix(p.panel, p.text, 5)))
+                                .text_size(px(10.5))
+                                .text_color(rgb(p.muted))
+                                .child(if self.lang() == Language::Chinese {
+                                    format!("{line_count} 行")
+                                } else {
+                                    format!("{line_count} lines")
+                                }),
                         )
                     }),
             )
-            .when(form.id.is_some(), |el| {
-                el.child(
+            .child(if item.command.is_empty() {
+                text(
+                    self.t(
+                        "尚未填写命令，点击编辑补充",
+                        "No command yet. Click to add.",
+                    ),
+                    12.,
+                    p.muted,
+                )
+                .into_any_element()
+            } else {
+                div()
+                    .id(("tpl-cmd-preview", index))
+                    .w_full()
+                    .min_w_0()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .bg(rgb(mix(p.panel, p.text, if p.light_surface() { 3 } else { 5 })))
+                    .border_1()
+                    .border_color(rgb(mix(p.panel, p.text, 7)))
+                    .tooltip(p.tip(cmd_tooltip))
+                    .child(
+                        col().min_w_0().gap(px(2.)).children(shown_cmd.into_iter().map(|line| {
+                            text(line, 12., p.sub)
+                                .min_w_0()
+                                .font_family(self.prefs.appearance.mono_font().to_owned())
+                                .line_height(px(17.))
+                                .truncate()
+                        })),
+                    )
+                    .into_any_element()
+            })
+            .when(!item.description.is_empty(), |el| {
+                el.child(text(&item.description, 12., p.muted).truncate())
+            });
+
+        let actions = if deleting {
+            row()
+                .flex_none()
+                .gap(px(6.))
+                .child(
+                    p.button(("tpl-del-cancel", index), self.t("取消", "Cancel"))
+                        .h(px(28.))
+                        .rounded(px(7.))
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            ui.templates.pending = None;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    p.button(("tpl-del-confirm", index), self.t("确认删除", "Delete"))
+                        .h(px(28.))
+                        .rounded(px(7.))
+                        .bg(rgb(mix(p.panel, p.red, 12)))
+                        .border_color(rgb(mix(p.panel, p.red, 28)))
+                        .text_color(rgb(p.red))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.templates.pending = None;
+                            ui.delete_template_by_key(key, cx);
+                        })),
+                )
+        } else {
+            let insert_tip = if !can_copy {
+                self.t("当前模板无法展开为命令", "Template cannot expand into a command")
+            } else if shell_tab.is_none() {
+                self.t(
+                    "请在当前项目启动兼容的普通 Shell",
+                    "Open a compatible local shell in this project first",
+                )
+            } else if item.expand(self.project(), self.lang()).is_err() {
+                self.t(
+                    "模板属于其他项目，可复制，不可直接填入当前项目",
+                    "Belongs to another project; copy is available",
+                )
+            } else {
+                self.t("填入目标 Shell（不回车）", "Insert into shell (without Enter)")
+            };
+            row()
+                .flex_none()
+                .gap(px(2.))
+                .when(!highlighted, |el| {
+                    el.invisible().group_hover("tpl-row", |s| s.visible())
+                })
+                .child(
+                    subtle_icon_button(
+                        ("tpl-pin", index),
+                        PIN,
+                        if item.pinned { p.accent } else { p.sub },
+                        28.,
+                        14.,
+                        p,
+                    )
+                    .tooltip(p.tip(if item.pinned {
+                        self.t("取消置顶", "Unpin")
+                    } else {
+                        self.t("置顶常用", "Pin")
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_template_pin(key, cx))),
+                )
+                .child(
+                    subtle_icon_button(("tpl-copy", index), COPY, p.sub, 28., 14., p)
+                        .tooltip(p.tip(self.t("复制命令", "Copy command")))
+                        .when(!can_copy, |el| el.opacity(0.35).cursor_default())
+                        .when(can_copy, |el| {
+                            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.copy_template_by_key(key, cx)
+                                }))
+                        }),
+                )
+                .child(
+                    subtle_icon_button(("tpl-insert", index), TERMINAL, p.sub, 28., 14., p)
+                        .tooltip(p.tip(insert_tip))
+                        .when(!can_insert, |el| el.opacity(0.35).cursor_default())
+                        .when(can_insert, |el| {
+                            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.insert_template_by_key(key, shell_tab, cx)
+                                }))
+                        }),
+                )
+                .child(
+                    subtle_icon_button(("tpl-edit", index), PEN, p.sub, 28., 14., p)
+                        .tooltip(p.tip(self.t("编辑模板", "Edit template")))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.open_template_editor(Some(key), cx)
+                        })),
+                )
+                .child(
+                    subtle_icon_button(("tpl-delete", index), TRASH, p.sub, 28., 14., p)
+                        .tooltip(p.tip(self.t("删除模板", "Delete template")))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.preedit.clear();
+                            ui.templates.pending = Some(Pending::Delete(key));
+                            cx.notify();
+                        })),
+                )
+        };
+
+        row()
+            .id(row_id)
+            .group("tpl-row")
+            .w_full()
+            .items_start()
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(11.))
+            .rounded(px(10.))
+            .bg(rgb(p.panel))
+            .border_1()
+            .border_color(rgb(border))
+            .shadow(p.settings_card_shadow())
+            .hover(move |s| s.bg(rgb(p.hover)))
+            .child(main)
+            .child(actions)
+    }
+
+    pub fn templates_page(&self, p: Theme, width: gpui::Pixels, cx: &Context<Self>) -> Div {
+        let narrow = f32::from(width) <= 720.;
+        let items = self.matching_templates();
+        let filtered = self.templates.filter != Filter::All
+            || self.templates.category_filter.is_some()
+            || self.templates.pinned_only
+            || !self.templates.value(Field::Search).trim().is_empty();
+        let show_pin_filter = self.has_pinned_templates(false) || self.templates.pinned_only;
+        let multiple_shells = self
+            .here()
+            .filter(|tab| self.compatible_shell(tab))
+            .count()
+            >= 2;
+        let search = self
+            .template_field_input(
+                Field::Search,
+                self.t(
+                    "搜索名称、命令、分类或项目",
+                    "Search name, command, category or project",
+                ),
+                p,
+                cx,
+            )
+            .when(narrow, |el| el.w_full())
+            .when(!narrow, |el| el.w(px(268.)));
+
+        let toolbar = col()
+            .flex_none()
+            .px(self.settings_gutter())
+            .pt(px(16.))
+            .pb(px(12.))
+            .child(
+                col()
+                    .w_full()
+                    .max_w(px(1080.))
+                    .gap(px(10.))
+                    .child(
+                        row()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(10.))
+                            .child(search)
+                            .child(self.template_filters(p, cx))
+                            .when(show_pin_filter, |el| {
+                                let on = self.templates.pinned_only;
+                                el.child(
+                                    row()
+                                        .id("template-pin-filter")
+                                        .h(px(30.))
+                                        .px(px(9.))
+                                        .gap(px(5.))
+                                        .rounded(px(7.))
+                                        .cursor_pointer()
+                                        .border_1()
+                                        .border_color(rgb(if on { p.accent } else { p.line }))
+                                        .bg(rgb(if on { p.active } else { p.panel }))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if on { p.accent } else { p.sub }))
+                                        .hover(move |s| {
+                                            if on {
+                                                s
+                                            } else {
+                                                s.border_color(rgb(p.muted))
+                                            }
+                                        })
+                                        .child(icon(PIN, 13., if on { p.accent } else { p.muted }))
+                                        .child(self.t("仅置顶", "Pinned"))
+                                        .on_click(cx.listener(|ui, _, _, cx| {
+                                            ui.templates.pinned_only = !ui.templates.pinned_only;
+                                            ui.templates.reset_results();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(multiple_shells, |el| {
+                                el.child(
+                                    div()
+                                        .w(px(184.))
+                                        .flex_none()
+                                        .child(self.template_picker(Picker::Shell, p, cx)),
+                                )
+                            })
+                            .when(!narrow, |el| el.child(div().flex_1()))
+                            .child(
+                                p.primary("new-template")
+                                    .h(px(32.))
+                                    .px(px(13.))
+                                    .gap(px(6.))
+                                    .rounded(px(8.))
+                                    .text_size(px(12.5))
+                                    .child(icon(ADD, 14., p.on_primary))
+                                    .child(self.t("新建模板", "New template"))
+                                    .tooltip(p.tip(self.t("新建模板  Ctrl+N", "New template  Ctrl+N")))
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.open_template_editor(None, cx)
+                                    })),
+                            ),
+                    )
+                    .children(self.template_category_bar(false, p, cx)),
+            );
+
+        let empty_card = if filtered {
+            col()
+                .w_full()
+                .py(px(40.))
+                .px(px(20.))
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(10.))
+                .border_1()
+                .border_dashed()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.panel))
+                .child(icon(SEARCH, 22., p.muted))
+                .child(text(
+                    self.t("未找到匹配的命令模板", "No matching command templates"),
+                    13.,
+                    p.sub,
+                ))
+                .child(
+                    p.button("reset-template-filters", self.t("清空筛选条件", "Clear filters"))
+                        .on_click(cx.listener(|ui, _, _, cx| {
+                            if let Some(line) = ui.templates.line_mut(Field::Search) {
+                                *line = Line::default();
+                            }
+                            ui.templates.filter = Filter::All;
+                            ui.templates.category_filter = None;
+                            ui.templates.pinned_only = false;
+                            ui.templates.reset_results();
+                            cx.notify();
+                        })),
+                )
+        } else {
+            col()
+                .w_full()
+                .py(px(44.))
+                .px(px(20.))
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(10.))
+                .border_1()
+                .border_dashed()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.panel))
+                .child(p.symbol(symbols::TEMPLATE, 26.))
+                .child(
+                    text(self.t("还没有命令模板", "No command templates yet"), 14., p.text)
+                        .font_weight(FontWeight::MEDIUM),
+                )
+                .child(
                     text(
                         self.t(
-                            "编辑时作用域已锁定。如需变更，请新建模板。",
-                            "Scope is locked. Create a new template to change it.",
+                            "把常用的构建、测试或分析命令存成模板，支持多行命令和项目变量。",
+                            "Save frequent build, test or analysis commands with multi-line and variable support.",
                         ),
                         12.,
                         p.muted,
                     )
-                    .flex_none(),
-                )
-            })
-            .when_some(form.scope.tab(), |el, tab| {
-                let live = form.scope.available(self.template_session());
-                let label = if live {
-                    format!(
-                        "{} #{} · {}",
-                        self.t("绑定会话", "Bound to session"),
-                        tab,
-                        self.t("仅保留至会话结束", "Cleared on exit")
-                    )
-                } else {
-                    self.t(
-                        "会话已结束，不能保存到其他会话。",
-                        "Session ended. Cannot save to another tab.",
-                    )
-                    .to_owned()
-                };
-                el.child(
-                    text(label, 12., if live { p.sub } else { p.red })
-                        .flex_none()
-                        .p(px(10.))
-                        .rounded_md()
-                        .bg(rgb(p.rail)),
-                )
-            })
-            .when_some(form.error, |el, error| {
-                el.child(text(error, 12., p.red).flex_none())
-            })
-            .when(form.id.is_some() || dirty || form.pending.is_some(), |el| {
-                el.child(self.template_actions(p, cx))
-            });
-        col()
-            .flex_1()
-            .w_full()
-            .min_h_0()
-            .min_w_0()
-            .max_h_full()
-            .rounded_lg()
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.panel))
-            .shadow_sm()
-            .child(header)
-            .child(body)
-    }
-
-    pub fn templates_page(&self, p: Theme, width: gpui::Pixels, cx: &Context<Self>) -> Div {
-        let narrow = width <= px(720.);
-        let search = self
-            .template_input(
-                Field::Search,
-                self.t("搜索模板或项目", "Search templates or projects"),
-                p,
-                cx,
-            )
-            .flex_1()
-            .max_w(px(340.));
-        col()
-            .flex_1()
-            .min_h_0()
-            .child(
-                self.settings_heading(
-                    self.t("命令模板", "Command templates"),
-                    self.t(
-                        "管理全局、项目与当前会话的命令模板。",
-                        "Manage global, project and current session templates.",
-                    ),
-                    p,
-                    cx,
+                    .text_center(),
                 )
                 .child(
-                    row()
-                        .gap(px(12.))
-                        .child(search)
-                        .child(self.template_filters(p, cx)),
-                ),
+                    p.primary("empty-new-template")
+                        .mt(px(4.))
+                        .h(px(32.))
+                        .px(px(14.))
+                        .gap(px(6.))
+                        .child(icon(ADD, 14., p.on_primary))
+                        .child(self.t("新建模板", "New template"))
+                        .on_click(cx.listener(|ui, _, _, cx| ui.open_template_editor(None, cx))),
+                )
+        };
+
+        let list = col()
+            .id("template-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.templates.list_scroll)
+            .px(self.settings_gutter())
+            .pb(px(40.))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|ui, _: &MouseDownEvent, window, cx| {
+                    window.focus(&ui.focus, cx);
+                    if ui.templates.focus == Some(Field::Search) {
+                        ui.templates.focus(None);
+                        cx.notify();
+                    }
+                }),
             )
             .child(
-                div()
-                    .flex()
-                    .when(narrow, |el| el.flex_col())
+                col()
+                    .w_full()
+                    .max_w(px(1080.))
+                    .gap(px(8.))
+                    .when(items.is_empty(), |el| el.child(empty_card))
+                    .children(
+                        items
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (key, item))| self.template_row_card(index, key, item, p, cx)),
+                    ),
+            );
+
+        col()
+            .flex_1()
+            .min_h_0()
+            .child(self.settings_heading(
+                self.t("命令模板", "Command templates"),
+                self.t(
+                    "管理全局、项目与当前会话的命令模板，支持多行命令与项目变量。",
+                    "Manage global, project and current session templates with multi-line commands and variables.",
+                ),
+                p,
+                cx,
+            ))
+            .child(toolbar)
+            .child(
+                col()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .items_start()
-                    .gap(px(12.))
-                    .p(px(12.))
-                    .child(self.template_list(narrow, p, cx))
-                    .child(self.template_form(p, cx)),
+                    .child(list)
+                    .child(scroll_hint(&self.templates.list_scroll, p)),
             )
     }
 }

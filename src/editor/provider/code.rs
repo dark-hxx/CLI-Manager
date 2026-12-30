@@ -11,6 +11,7 @@ pub(crate) enum Slot {
     Startup,
     Environment,
     HistoryPrompt,
+    TemplateCommand,
     Common,
     Full,
     Document,
@@ -165,6 +166,9 @@ impl Workspace {
         if slot == Slot::HistoryPrompt {
             return self.history_prompt_mut(activate);
         }
+        if slot == Slot::TemplateCommand {
+            return self.template_command_mut(activate);
+        }
         if let Some(field) = slot.field() {
             let Draft::Managed(form) = &mut self.editor.as_mut()?.draft else {
                 return None;
@@ -198,7 +202,11 @@ impl Workspace {
         let b = &code.buffer;
         let p = if matches!(
             slot,
-            Slot::Notes | Slot::HistoryPrompt | Slot::Startup | Slot::Environment
+            Slot::Notes
+                | Slot::HistoryPrompt
+                | Slot::Startup
+                | Slot::Environment
+                | Slot::TemplateCommand
         ) {
             p
         } else {
@@ -224,6 +232,8 @@ impl Workspace {
                     ui.editor.as_ref().map(|e| &e.environment)
                 } else if slot == Slot::HistoryPrompt {
                     ui.history_prompt()
+                } else if slot == Slot::TemplateCommand {
+                    ui.template_command()
                 } else if let Some(field) = slot.field() {
                     ui.editor.as_ref().and_then(|e| match &e.draft {
                         Draft::Managed(f) => f.codes.get(&field),

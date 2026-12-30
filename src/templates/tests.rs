@@ -7,6 +7,8 @@ fn entry(command: &str) -> Template {
         name: "Build".into(),
         command: command.into(),
         description: "前端服务".into(),
+        category: String::new(),
+        pinned: false,
     }
 }
 
@@ -16,8 +18,10 @@ fn scope_search_and_expansion_are_project_specific_and_one_pass() {
     let id = settings.select(r"C:\代码 工作区".into());
     settings.project_mut(id).unwrap().name = "服务-${projectPath}".into();
     let mut t = entry(r#"echo "${projectName}" $HOME "${projectPath}" $?"#);
+    t.category = "部署".into();
     assert!(t.matches("build", &settings));
     assert!(t.matches("前端", &settings));
+    assert!(t.matches("部署", &settings));
     assert!(t.matches("home", &settings));
     assert!(t.expand(None, settings.lang).is_err());
     t.project = Some(id);
@@ -39,11 +43,16 @@ fn scope_search_and_expansion_are_project_specific_and_one_pass() {
 fn command_controls_are_rejected_before_and_after_substitution() {
     let mut settings = Settings::default();
     let id = settings.select(r"C:\demo".into());
+    assert!(entry("echo line1\necho line2\t# ok").valid());
+    assert_eq!(
+        entry("echo line1\necho line2")
+            .expand(None, settings.lang)
+            .unwrap(),
+        "echo line1\necho line2"
+    );
     for command in [
         " ",
-        "echo\n",
         "echo\r",
-        "\t",
         "a\u{1b}b",
         "x\u{85}",
         "x\u{2028}",
@@ -54,44 +63,51 @@ fn command_controls_are_rejected_before_and_after_substitution() {
     }
     let mut form = Templates::default();
     form.insert(Field::Command, "git status", settings.lang);
-    form.insert(Field::Command, "\r\necho", settings.lang);
+    form.insert(Field::Command, "a\u{1b}b", settings.lang);
     assert!(form.error.is_some());
     assert_eq!(form.value(Field::Command), "git status");
     settings.project_mut(id).unwrap().name = "example\r".to_owned();
     let t = entry("echo ${projectName}");
     assert!(t.expand(settings.project(id), settings.lang).is_err());
-    settings.project_mut(id).unwrap().name = "x".repeat(16 * 1024);
+    settings.project_mut(id).unwrap().name = "example\n".to_owned();
+    assert!(t.expand(settings.project(id), settings.lang).is_err());
+    settings.project_mut(id).unwrap().name = "x".repeat(32 * 1024);
     assert!(t.expand(settings.project(id), settings.lang).is_err());
 }
 
 #[test]
-fn blank_global_template_never_uses_description_as_command() -> anyhow::Result<()> {
+fn legacy_blank_global_template_loads_but_requires_command_to_save_or_run() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let file = tmp.path().join("workspace.json");
     let mut prefs = Settings::default();
     let project = prefs.select(tmp.path().join("demo"));
-    let mut form = Templates::default();
-    form.insert(Field::Name, "  Build  ", prefs.lang);
-    form.insert(Field::Description, "  echo 备注  ", prefs.lang);
-    form.insert(Field::Command, "    ", prefs.lang);
-    form.save_to(&mut prefs, None).unwrap();
-    let key = form.id.unwrap();
+    let legacy_id = prefs.allocate();
+    prefs.templates.push(Template {
+        id: legacy_id,
+        project: None,
+        name: "Build".into(),
+        command: String::new(),
+        description: "echo 备注".into(),
+        category: String::new(),
+        pinned: false,
+    });
     prefs.save(&file)?;
+
     let mut prefs = Settings::load(&file)?;
     let saved = &prefs.templates[0];
     assert!(saved.valid());
-    assert_eq!(saved.name, "Build");
-    assert_eq!(saved.description, "echo 备注");
-    assert_eq!(saved.command, "");
-    assert!(saved.matches("备注", &prefs));
+    assert!(!saved.saveable());
     assert!(saved.preview(&prefs).is_err());
     assert!(saved.expand(prefs.project(project), prefs.lang).is_err());
 
-    form.select(None, &prefs);
+    let mut form = Templates::default();
     form.insert(Field::Name, "build", prefs.lang);
-    form.insert(Field::Command, "echo command", prefs.lang);
     assert!(form.save_to(&mut prefs, None).is_err());
+
+    let key = Key::Saved(legacy_id);
     form.select(Some(key), &prefs);
+    assert!(form.show_description);
+    assert!(form.save_to(&mut prefs, None).is_err());
     form.insert(Field::Command, "echo command", prefs.lang);
     form.save_to(&mut prefs, None).unwrap();
     assert_eq!(form.id, Some(key));
@@ -100,22 +116,23 @@ fn blank_global_template_never_uses_description_as_command() -> anyhow::Result<(
         form.saved(&prefs).unwrap().preview(&prefs).unwrap(),
         "echo command"
     );
-    form.lines[Field::Command as usize].edit("delete");
-    form.save_to(&mut prefs, None).unwrap();
-    assert!(form.saved(&prefs).unwrap().preview(&prefs).is_err());
+    form.command_code.buffer.select_all();
+    form.command_code.insert("");
+    assert!(form.save_to(&mut prefs, None).is_err());
     assert!(form.delete(key, &mut prefs));
     assert!(prefs.templates.is_empty());
     Ok(())
 }
 
 #[test]
-fn only_named_global_templates_allow_empty_commands() {
+fn all_scopes_require_commands_on_save_while_only_legacy_global_loads_empty() {
     let mut prefs = Settings::default();
     let project = prefs.select("demo".into());
     let mut form = Templates::default();
     assert!(form.save_to(&mut prefs, None).is_err());
     form.insert(Field::Name, "Name", prefs.lang);
     for scope in [
+        Scope::Global,
         Scope::Project(None),
         Scope::Project(Some(project)),
         Scope::Session { tab: 99, project },
@@ -127,6 +144,7 @@ fn only_named_global_templates_allow_empty_commands() {
     assert!(form.local.items.is_empty());
     let mut blank = entry("");
     assert!(blank.valid());
+    assert!(!blank.saveable());
     blank.project = Some(project);
     assert!(!blank.valid());
     blank.project = None;
@@ -164,10 +182,15 @@ fn template_scope_filter_separates_session_from_project_and_keeps_visible_saves(
         );
     }
     form.filter = Filter::Global;
+    form.category_filter = Some("Git".into());
+    form.pinned_only = true;
     form.select(Some(Key::Saved(prefs.templates[0].id)), &prefs);
     assert!(form.filter == Filter::Global);
     form.save_to(&mut prefs, Some(9)).unwrap();
     assert!(form.filter == Filter::Global);
+    assert!(form.category_filter.is_none());
+    assert!(!form.pinned_only);
+
     form.filter = Filter::Project;
     form.save_to(&mut prefs, Some(9)).unwrap();
     assert!(form.filter == Filter::All);
@@ -265,6 +288,7 @@ fn scoped_edits_and_deletes_recheck_identity_across_reload() -> anyhow::Result<(
     form.scope = Scope::Global;
     assert!(form.save_to(&mut settings, None).is_err());
     form.scope = Scope::Project(Some(project));
+    form.command_code.buffer.select_all();
     form.insert(Field::Command, "cargo test", settings.lang);
     settings.templates.swap(0, 1);
     form.save_to(&mut settings, None).unwrap();
@@ -310,6 +334,7 @@ fn sessions_survive_page_changes_but_never_serialize_or_move_between_tabs() -> a
     form.select(Some(key), &settings);
     form.change_scope(Scope::Global);
     assert_eq!(form.scope.tab(), Some(12));
+    form.command_code.buffer.select_all();
     form.insert(Field::Command, "echo updated", settings.lang);
     form.save_to(&mut settings, Some(12)).unwrap();
     assert_eq!(form.saved(&settings).unwrap().command, "echo updated");
@@ -364,4 +389,133 @@ fn missing_project_scope_cannot_be_saved_as_global() {
     form.insert(Field::Command, "test", prefs.lang);
     assert!(form.save_to(&mut prefs, None).is_err());
     assert!(prefs.templates.is_empty());
+}
+
+#[test]
+fn multiline_commands_normalize_crlf_and_insert_variables_at_caret() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("workspace.json");
+    let mut prefs = Settings::default();
+    let project = prefs.select(dir.path().join("app"));
+    prefs.project_mut(project).unwrap().name = "Backend".into();
+
+    let mut form = Templates::default();
+    form.select(None, &prefs);
+    form.insert(Field::Name, "Deploy", prefs.lang);
+    form.insert(Field::Command, "cd \"\"\r\ncargo test ", prefs.lang);
+    form.command_code.buffer.jump(4, false);
+    form.insert(Field::Command, "${projectPath}", prefs.lang);
+    form.command_code
+        .buffer
+        .jump(form.command_code.raw().len(), false);
+    form.insert(Field::Command, " # ${projectName}", prefs.lang);
+    form.save_to(&mut prefs, None).unwrap();
+
+    prefs.save(&file)?;
+    let prefs = Settings::load(&file)?;
+    let saved = &prefs.templates[0];
+    assert_eq!(
+        saved.command,
+        "cd \"${projectPath}\"\ncargo test  # ${projectName}"
+    );
+    assert_eq!(saved.line_count(), 2);
+    assert!(saved.has_variables());
+    let expected = format!(
+        "cd \"{}\"\ncargo test  # Backend",
+        dir.path().join("app").display()
+    );
+    assert_eq!(
+        saved.expand(prefs.project(project), prefs.lang).unwrap(),
+        expected
+    );
+    Ok(())
+}
+
+#[test]
+fn categories_and_pinned_roundtrip_leniently_and_skip_defaults() -> anyhow::Result<()> {
+    let legacy_json = r#"{
+        "id": 7,
+        "project": null,
+        "name": "Status",
+        "command": "git status",
+        "description": ""
+    }"#;
+    let legacy: Template = serde_json::from_str(legacy_json)?;
+    assert_eq!(legacy.category, "");
+    assert!(!legacy.pinned);
+    assert!(legacy.valid());
+
+    let serialized = serde_json::to_string(&legacy)?;
+    assert!(!serialized.contains("category"));
+    assert!(!serialized.contains("pinned"));
+    assert!(!serialized.contains("description"));
+
+    let mut prefs = Settings::default();
+    let mut form = Templates::default();
+    form.select(None, &prefs);
+    form.insert(Field::Name, "Zebra", prefs.lang);
+    form.insert(Field::Category, "  Git  ", prefs.lang);
+    form.insert(Field::Command, "git log -n 5", prefs.lang);
+    form.pinned = true;
+    form.save_to(&mut prefs, None).unwrap();
+
+    let saved = &prefs.templates[0];
+    assert_eq!(saved.category, "Git");
+    assert!(saved.pinned);
+    assert!(saved.matches("git", &prefs));
+    assert!(!form.dirty(&prefs));
+    assert!(!form.show_description);
+    Ok(())
+}
+
+#[test]
+fn non_bracketed_multiline_insert_is_blocked_for_safety() {
+    assert_eq!(
+        insert_payload("echo ok", TermMode::empty()),
+        Ok(b"echo ok".to_vec())
+    );
+    assert_eq!(
+        insert_payload("echo a\necho b", TermMode::empty()),
+        Err(InsertError::NeedsBracketedPaste)
+    );
+    assert_eq!(
+        insert_payload("echo a\necho b", TermMode::BRACKETED_PASTE),
+        Ok(b"\x1b[200~echo a\necho b\x1b[201~".to_vec())
+    );
+    assert_eq!(
+        insert_payload("echo ok", TermMode::ALT_SCREEN),
+        Err(InsertError::AltScreen)
+    );
+}
+
+#[test]
+fn pinned_first_ordering_and_category_filtering_apply_consistently() {
+    let mut prefs = Settings::default();
+    let mut form = Templates::default();
+    for (name, category, pinned) in [
+        ("Alpha", "Git", false),
+        ("Zeta", "Docker", true),
+        ("Beta", "git", true),
+    ] {
+        form.select(None, &prefs);
+        form.insert(Field::Name, name, prefs.lang);
+        form.insert(Field::Category, category, prefs.lang);
+        form.insert(Field::Command, "echo ok", prefs.lang);
+        form.pinned = pinned;
+        form.save_to(&mut prefs, None).unwrap();
+    }
+    let mut items: Vec<_> = form.entries(&prefs, None).collect();
+    items.sort_by(|(_, x), (_, y)| {
+        y.pinned
+            .cmp(&x.pinned)
+            .then_with(|| x.name.to_lowercase().cmp(&y.name.to_lowercase()))
+    });
+    let names: Vec<_> = items.iter().map(|(_, t)| t.name.as_str()).collect();
+    assert_eq!(names, vec!["Beta", "Zeta", "Alpha"]);
+    let git_only: Vec<_> = items
+        .iter()
+        .filter(|(_, t)| t.category.to_lowercase() == "git")
+        .map(|(_, t)| t.name.as_str())
+        .collect();
+    assert_eq!(git_only, vec!["Beta", "Alpha"]);
 }

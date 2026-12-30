@@ -1,4 +1,5 @@
-//! 只保存用户显式创建的单行模板，不读取或记录终端历史。
+//! 只保存用户显式创建的命令模板，不读取或记录终端历史。
+mod form;
 mod picker;
 mod quick;
 pub(crate) use quick::QuickTarget;
@@ -7,6 +8,7 @@ mod tests;
 mod view;
 
 use crate::{
+    editor::provider::code::Code,
     find::Line,
     keys,
     model::{Language, Project, Settings, Tool},
@@ -16,10 +18,15 @@ use crate::{
 };
 use alacritty_terminal::term::TermMode;
 use gpui::{
-    ClipboardItem, Div, FontWeight, Keystroke, MouseButton, ScrollStrategy,
-    UniformListScrollHandle, div, prelude::*, px, relative, rgb, uniform_list,
+    ClipboardItem, Div, FontWeight, Keystroke, ScrollStrategy, UniformListScrollHandle, div,
+    prelude::*, px, rgb,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Template {
@@ -27,32 +34,72 @@ pub struct Template {
     pub project: Option<u64>,
     pub name: String,
     pub command: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub category: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
-fn single_line(value: &str) -> bool {
+pub(crate) fn single_line(value: &str) -> bool {
     !value
         .chars()
         .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
+pub(crate) fn multiline_command(value: &str) -> bool {
+    !value.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\t')) || matches!(c, '\u{2028}' | '\u{2029}')
+    })
+}
+
+pub(crate) fn normalize_command(raw: &str) -> String {
+    raw.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_owned()
+}
+
 impl Template {
     pub fn valid(&self) -> bool {
-        self.id > 0 && self.content_valid()
+        self.id > 0 && self.storage_valid()
     }
 
-    fn content_valid(&self) -> bool {
+    fn fields_valid(&self) -> bool {
         !self.name.trim().is_empty()
+            && single_line(&self.name)
+            && self.name.chars().count() <= Field::Name.limit()
+            && single_line(&self.category)
+            && self.category.chars().count() <= Field::Category.limit()
+            && single_line(&self.description)
+            && self.description.chars().count() <= Field::Description.limit()
+            && multiline_command(&self.command)
+            && self.command.chars().count() <= Field::Command.limit()
+    }
+
+    // 兼容旧版 workspace.json 中已保存的空命令全局模板，避免升级后配置校验失败。
+    fn storage_valid(&self) -> bool {
+        self.fields_valid()
             && (!self.command.trim().is_empty()
-                || self.project.is_none() && self.command.is_empty())
-            && [
-                (Field::Name, &self.name),
-                (Field::Command, &self.command),
-                (Field::Description, &self.description),
-            ]
-            .into_iter()
-            .all(|(field, value)| single_line(value) && value.chars().count() <= field.limit())
+                || (self.project.is_none() && self.command.is_empty()))
+    }
+
+    // 表单新建或保存时所有作用域都必须填写有效命令。
+    pub(crate) fn saveable(&self) -> bool {
+        self.fields_valid() && !self.command.trim().is_empty()
+    }
+
+    pub(crate) fn has_variables(&self) -> bool {
+        self.command.contains("${projectPath}") || self.command.contains("${projectName}")
+    }
+
+    pub(crate) fn line_count(&self) -> usize {
+        if self.command.is_empty() {
+            0
+        } else {
+            self.command.lines().count().max(1)
+        }
     }
 
     fn visible_to(&self, project: Option<u64>) -> bool {
@@ -62,7 +109,7 @@ impl Template {
     // Management searches all projects. Use and expansion are scope-checked separately.
     fn matches(&self, query: &str, prefs: &Settings) -> bool {
         query.is_empty()
-            || [&self.name, &self.command, &self.description]
+            || [&self.name, &self.command, &self.description, &self.category]
                 .iter()
                 .any(|text| text.to_lowercase().contains(query))
             || self
@@ -81,7 +128,7 @@ impl Template {
         if !self.visible_to(project.map(|p| p.id)) {
             return Err(missing);
         }
-        // 允许先创建全局模板，但描述永远不是可复制或填入的命令。
+        // 旧版可能遗留空的全局模板，描述永远不是可复制或填入的命令。
         if self.command.trim().is_empty() {
             return Err(lang.t("尚未填写命令", "No command yet"));
         }
@@ -89,10 +136,10 @@ impl Template {
             return Err(lang.t("请填写模板名称", "Enter a template name"));
         }
         let invalid = lang.t(
-            "命令过长或含换行、控制字符",
-            "Command too long or contains control characters or line breaks",
+            "命令过长或含无效控制字符",
+            "Command too long or contains unsupported control characters",
         );
-        if !self.content_valid() {
+        if !self.saveable() {
             return Err(invalid);
         }
         // 单次扫描原始命令。变量值中的 $、空格、引号等不二次解析，也不代替用户选择 Shell 转义。
@@ -100,20 +147,28 @@ impl Template {
         let mut out = parts.next().unwrap_or_default().to_owned();
         for part in parts {
             if let Some(tail) = part.strip_prefix("{projectPath}") {
-                out.push_str(project.ok_or(missing)?.path.to_str().ok_or(invalid)?);
+                let path = project.ok_or(missing)?.path.to_str().ok_or(invalid)?;
+                if !single_line(path) {
+                    return Err(invalid);
+                }
+                out.push_str(path);
                 out.push_str(tail);
             } else if let Some(tail) = part.strip_prefix("{projectName}") {
-                out.push_str(&project.ok_or(missing)?.name);
+                let name = &project.ok_or(missing)?.name;
+                if !single_line(name) {
+                    return Err(invalid);
+                }
+                out.push_str(name);
                 out.push_str(tail);
             } else {
                 out.push('$');
                 out.push_str(part);
             }
-            if out.len() > 16 * 1024 {
+            if out.len() > 32 * 1024 {
                 return Err(invalid);
             }
         }
-        if !single_line(&out) || out.trim().is_empty() {
+        if !multiline_command(&out) || out.trim().is_empty() {
             return Err(invalid);
         }
         Ok(out)
@@ -121,9 +176,10 @@ impl Template {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Field {
+pub(crate) enum Field {
     Search,
     Name,
+    Category,
     Command,
     Description,
 }
@@ -133,8 +189,19 @@ impl Field {
         match self {
             Self::Search => 128,
             Self::Name => 80,
-            Self::Command => 4096,
+            Self::Category => 32,
+            Self::Command => 8192,
             Self::Description => 256,
+        }
+    }
+
+    pub(crate) fn line_index(self) -> Option<usize> {
+        match self {
+            Self::Search => Some(0),
+            Self::Name => Some(1),
+            Self::Category => Some(2),
+            Self::Description => Some(3),
+            Self::Command => None,
         }
     }
 }
@@ -174,6 +241,15 @@ impl Filter {
             Key::Session { .. } => self == Self::Session,
             Key::Saved(_) if item.project.is_some() => self == Self::Project,
             Key::Saved(_) => self == Self::Global,
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::All => Self::Global,
+            Self::Global => Self::Project,
+            Self::Project => Self::Session,
+            Self::Session => Self::All,
         }
     }
 }
@@ -230,13 +306,20 @@ struct SessionLibrary {
     items: Vec<(u64, Template)>,
 }
 
-#[derive(Default)]
 pub struct Templates {
     lines: [Line; 4],
+    command_code: Code,
     filter: Filter,
+    category_filter: Option<String>,
+    pinned_only: bool,
     search_cursor: Option<Key>,
+    quick_cursor: Option<Key>,
     list_scroll: gpui::ScrollHandle,
+    quick_scroll: gpui::ScrollHandle,
     focus: Option<Field>,
+    editor_open: bool,
+    show_description: bool,
+    pinned: bool,
     id: Option<Key>,
     scope: Scope,
     local: SessionLibrary,
@@ -248,6 +331,37 @@ pub struct Templates {
     picker_scroll: UniformListScrollHandle,
     pending: Option<Pending>,
     error: Option<&'static str>,
+}
+
+impl Default for Templates {
+    fn default() -> Self {
+        Self {
+            lines: Default::default(),
+            command_code: Code::plain(""),
+            filter: Filter::default(),
+            category_filter: None,
+            pinned_only: false,
+            search_cursor: None,
+            quick_cursor: None,
+            list_scroll: Default::default(),
+            quick_scroll: Default::default(),
+            focus: None,
+            editor_open: false,
+            show_description: false,
+            pinned: false,
+            id: None,
+            scope: Scope::default(),
+            local: SessionLibrary::default(),
+            opened_from: None,
+            shell: None,
+            picker: None,
+            highlighted: None,
+            form_scroll: Default::default(),
+            picker_scroll: UniformListScrollHandle::default(),
+            pending: None,
+            error: None,
+        }
+    }
 }
 
 impl Templates {
@@ -262,7 +376,9 @@ impl Templates {
             self.scope = scope;
             self.shell = scope.tab();
         }
-        self.focus(None);
+        self.picker = None;
+        self.pending = None;
+        self.error = None;
     }
 
     pub(crate) fn drop_tab(&mut self, id: u64) {
@@ -283,12 +399,8 @@ impl Templates {
     }
 
     fn focus(&mut self, field: Option<Field>) {
-        if field != Some(Field::Search) {
+        if field != Some(Field::Search) && !self.editor_open {
             self.search_cursor = None;
-        }
-        if let Some(f) = field.filter(|f| *f != Field::Search) {
-            // 表单滚动区从名称开始；窄窗用 Tab 时把当前输入行带入视口。
-            self.form_scroll.scroll_to_item(f as usize - 1);
         }
         self.focus = field;
         self.picker = None;
@@ -296,17 +408,63 @@ impl Templates {
         self.error = None;
     }
 
+    fn line(&self, field: Field) -> Option<&Line> {
+        field.line_index().map(|idx| &self.lines[idx])
+    }
+
+    fn line_mut(&mut self, field: Field) -> Option<&mut Line> {
+        field.line_index().map(|idx| &mut self.lines[idx])
+    }
+
     fn value(&self, field: Field) -> &str {
-        &self.lines[field as usize].query
+        if field == Field::Command {
+            self.command_code.raw()
+        } else if let Some(line) = self.line(field) {
+            &line.query
+        } else {
+            ""
+        }
     }
 
     fn reset_results(&mut self) {
         self.search_cursor = None;
+        self.quick_cursor = None;
         self.list_scroll.scroll_to_item(0);
+        self.quick_scroll.scroll_to_item(0);
     }
 
     fn insert(&mut self, field: Field, text: &str, lang: Language) {
-        let line = &mut self.lines[field as usize];
+        if field == Field::Command {
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            if !multiline_command(&normalized) {
+                self.error = Some(lang.t(
+                    "命令包含不支持的控制字符。",
+                    "Command contains unsupported control characters.",
+                ));
+                return;
+            }
+            let b = &self.command_code.buffer;
+            let selection = b.selection();
+            let retained = b.text[..selection.start].chars().count()
+                + b.text[selection.end..].chars().count();
+            if normalized.chars().count() + retained > field.limit() {
+                self.error = Some(lang.t("内容过长，未插入。", "Text too long. Nothing inserted."));
+                return;
+            }
+            self.command_code.insert(&normalized);
+            if self.command_code.error {
+                self.error = Some(lang.t(
+                    "内容过长或含无效字符，未插入。",
+                    "Text too long or invalid.",
+                ));
+            } else {
+                self.error = None;
+            }
+            return;
+        }
+        let Some(line) = self.line_mut(field) else {
+            return;
+        };
         let used = line.retained(|text| text.chars().count());
         if !single_line(text) {
             self.error = Some(lang.t(
@@ -360,22 +518,44 @@ impl Templates {
         if let Some(t) = self.saved(prefs) {
             self.scope.project() != t.project
                 || self.value(Field::Name) != t.name
-                || self.value(Field::Command) != t.command
+                || self.value(Field::Category) != t.category
+                || self.command_code.raw() != t.command
                 || self.value(Field::Description) != t.description
+                || self.pinned != t.pinned
         } else {
-            self.scope != Scope::Global || self.lines[1..].iter().any(|line| !line.query.is_empty())
+            self.scope != Scope::Global
+                || self.pinned
+                || !self.command_code.raw().is_empty()
+                || [Field::Name, Field::Category, Field::Description]
+                    .into_iter()
+                    .any(|f| !self.value(f).is_empty())
+        }
+    }
+
+    fn clear_form(&mut self, prefs: &Settings) {
+        self.id = None;
+        self.scope = Scope::Global;
+        self.opened_from = prefs.last;
+        self.shell = None;
+        self.picker = None;
+        self.highlighted = None;
+        self.pending = None;
+        self.error = None;
+        self.focus = None;
+        self.editor_open = false;
+        self.show_description = false;
+        self.pinned = false;
+        self.command_code = Code::plain("");
+        self.form_scroll = Default::default();
+        for field in [Field::Name, Field::Category, Field::Description] {
+            if let Some(line) = self.line_mut(field) {
+                *line = Line::default();
+            }
         }
     }
 
     fn select(&mut self, id: Option<Key>, prefs: &Settings) {
-        let search = std::mem::take(&mut self.lines[Field::Search as usize]);
-        let filter = self.filter;
-        let scroll = std::mem::take(&mut self.list_scroll);
-        self.blur();
-        self.opened_from = prefs.last;
-        self.lines[Field::Search as usize] = search;
-        self.filter = filter;
-        self.list_scroll = scroll;
+        self.clear_form(prefs);
         let Some(key) = id else { return };
         let tab = match key {
             Key::Saved(_) => None,
@@ -395,22 +575,28 @@ impl Templates {
             _ => Scope::Global,
         };
         self.shell = tab;
-        self.lines[Field::Name as usize] = Line::from_text(item.name);
-        self.lines[Field::Command as usize] = Line::from_text(item.command);
-        self.lines[Field::Description as usize] = Line::from_text(item.description);
+        self.pinned = item.pinned;
+        self.show_description = !item.description.trim().is_empty();
+        self.command_code = Code::plain(&item.command);
+        if let Some(line) = self.line_mut(Field::Name) {
+            *line = Line::from_text(item.name);
+        }
+        if let Some(line) = self.line_mut(Field::Category) {
+            *line = Line::from_text(item.category);
+        }
+        if let Some(line) = self.line_mut(Field::Description) {
+            *line = Line::from_text(item.description);
+        }
     }
 
     fn draft(&self) -> Template {
-        let command = self.value(Field::Command);
         Template {
             id: 0,
             name: self.value(Field::Name).trim().to_owned(),
-            command: if command.trim().is_empty() {
-                String::new()
-            } else {
-                command.to_owned()
-            },
+            command: normalize_command(self.command_code.raw()),
             description: self.value(Field::Description).trim().to_owned(),
+            category: self.value(Field::Category).trim().to_owned(),
+            pinned: self.pinned,
             project: self.scope.project(),
         }
     }
@@ -439,8 +625,14 @@ impl Templates {
         if entry.name.is_empty() {
             return Err(lang.t("请填写模板名称", "Enter a template name"));
         }
-        if !entry.content_valid() {
-            return Err(lang.t("请填写有效的单行命令", "Enter a valid single-line command"));
+        if entry.command.is_empty() {
+            return Err(lang.t("请填写命令内容", "Enter a command"));
+        }
+        if !entry.saveable() {
+            return Err(lang.t(
+                "命令或字段超长，或包含不支持的控制字符",
+                "Fields exceed limits or contain unsupported control characters",
+            ));
         }
         if self.entries(prefs, session).any(|(key, t)| {
             Some(key) != self.id
@@ -486,16 +678,30 @@ impl Templates {
             }
             _ => return Err(missing),
         }
-        self.lines[Field::Search as usize] = Line::default();
+        if let Some(line) = self.line_mut(Field::Search) {
+            *line = Line::default();
+        }
         let shell = self.shell;
         self.select(self.id, prefs);
         self.shell = shell;
         if let Some(key) = self.id
-            && self
-                .saved(prefs)
-                .is_some_and(|t| !self.filter.includes(key, t))
+            && let Some(t) = self.saved(prefs)
         {
-            self.filter = Filter::All;
+            let reset_filter = !self.filter.includes(key, t);
+            let reset_category = self
+                .category_filter
+                .as_ref()
+                .is_some_and(|cat| cat.to_lowercase() != t.category.to_lowercase());
+            let reset_pinned = self.pinned_only && !t.pinned;
+            if reset_filter {
+                self.filter = Filter::All;
+            }
+            if reset_category {
+                self.category_filter = None;
+            }
+            if reset_pinned {
+                self.pinned_only = false;
+            }
         }
         Ok(())
     }
@@ -516,6 +722,22 @@ impl Templates {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InsertError {
+    AltScreen,
+    NeedsBracketedPaste,
+}
+
+pub(super) fn insert_payload(command: &str, mode: TermMode) -> Result<Vec<u8>, InsertError> {
+    if mode.contains(TermMode::ALT_SCREEN) {
+        return Err(InsertError::AltScreen);
+    }
+    if command.contains('\n') && !mode.contains(TermMode::BRACKETED_PASTE) {
+        return Err(InsertError::NeedsBracketedPaste);
+    }
+    Ok(keys::paste(command, mode))
+}
+
 impl Workspace {
     // 设置页没有终端输入焦点；使用布局中真正选中的活动标签，而不是最近打开的标签。
     fn template_session(&self) -> Option<u64> {
@@ -530,10 +752,16 @@ impl Workspace {
 
     fn matching_templates(&self) -> Vec<(Key, &Template)> {
         let query = self.templates.value(Field::Search).trim().to_lowercase();
+        let cat_filter = self.templates.category_filter.as_deref();
+        let pinned_only = self.templates.pinned_only;
         let mut items: Vec<_> = self
             .templates
             .entries(&self.prefs, self.template_session())
             .filter(|(key, item)| self.templates.filter.includes(*key, item))
+            .filter(|(_, item)| !pinned_only || item.pinned)
+            .filter(|(_, item)| {
+                cat_filter.is_none_or(|cat| item.category.to_lowercase() == cat.to_lowercase())
+            })
             .filter(|(key, item)| {
                 item.matches(&query, &self.prefs)
                     || self
@@ -543,16 +771,48 @@ impl Workspace {
             })
             .collect();
         items.sort_by(|(a, x), (b, y)| {
-            matches!(a, Key::Session { .. })
-                .cmp(&matches!(b, Key::Session { .. }))
+            y.pinned
+                .cmp(&x.pinned)
+                .then_with(|| {
+                    matches!(a, Key::Session { .. }).cmp(&matches!(b, Key::Session { .. }))
+                })
+                .then_with(|| x.name.to_lowercase().cmp(&y.name.to_lowercase()))
                 .then_with(|| x.name.cmp(&y.name))
         });
         items
     }
 
+    fn template_categories(&self, visible_only: bool, respect_filter: bool) -> Vec<String> {
+        let mut seen = BTreeMap::<String, String>::new();
+        for (key, item) in self.templates.entries(&self.prefs, self.template_session()) {
+            if visible_only && !item.visible_to(self.project_id()) {
+                continue;
+            }
+            if respect_filter && !self.templates.filter.includes(key, item) {
+                continue;
+            }
+            let cat = item.category.trim();
+            if !cat.is_empty() {
+                seen.entry(cat.to_lowercase())
+                    .or_insert_with(|| cat.to_owned());
+            }
+        }
+        seen.into_values().collect()
+    }
+
+    fn has_pinned_templates(&self, visible_only: bool) -> bool {
+        self.templates
+            .entries(&self.prefs, self.template_session())
+            .any(|(key, item)| {
+                (!visible_only || item.visible_to(self.project_id()))
+                    && self.templates.filter.includes(key, item)
+                    && item.pinned
+            })
+    }
+
     fn template_label(&self, key: Key, item: &Template) -> String {
         if matches!(key, Key::Session { .. }) {
-            return self.t("会话", "Session").to_owned();
+            return self.t("当前会话", "Session").to_owned();
         }
         item.project
             .and_then(|id| self.prefs.project(id))
@@ -562,6 +822,25 @@ impl Workspace {
 
     fn in_templates(&self) -> bool {
         self.page == Page::Settings && self.section == Section::Templates
+    }
+
+    pub(crate) fn template_editor_visible(&self) -> bool {
+        (self.in_templates() || self.quick_target().is_some()) && self.templates.editor_open
+    }
+
+    pub(crate) fn template_command_mut(&mut self, activate: bool) -> Option<&mut Code> {
+        if !self.template_editor_visible() || self.templates.pending.is_some() {
+            return None;
+        }
+        if activate {
+            self.templates.focus(Some(Field::Command));
+        }
+        (self.templates.focus == Some(Field::Command)).then_some(&mut self.templates.command_code)
+    }
+
+    pub(crate) fn template_command(&self) -> Option<&Code> {
+        self.template_editor_visible()
+            .then_some(&self.templates.command_code)
     }
 
     pub fn template_editing(&self) -> bool {
@@ -578,15 +857,179 @@ impl Workspace {
         true
     }
 
-    fn select_template(&mut self, id: Option<Key>, cx: &mut Context<Self>) {
+    pub(super) fn open_template_editor(&mut self, id: Option<Key>, cx: &mut Context<Self>) {
         self.preedit.clear();
-        self.templates.focus(None);
+        self.templates.select(id, &self.prefs);
+        self.templates.editor_open = true;
+        self.templates.focus(Some(Field::Name));
+        cx.notify();
+    }
+
+    pub(super) fn close_template_editor_immediate(&mut self, cx: &mut Context<Self>) {
+        self.preedit.clear();
+        self.templates.clear_form(&self.prefs);
+        if self.quick_target().is_some() {
+            self.templates.focus(Some(Field::Search));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn request_close_template_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.templates.editor_open {
+            return;
+        }
+        self.preedit.clear();
+        self.templates.picker = None;
         if self.templates.dirty(&self.prefs) {
-            self.templates.pending = Some(Pending::Discard(id));
+            self.templates.pending = Some(Pending::Discard(None));
+            cx.notify();
         } else {
-            self.templates.select(id, &self.prefs);
-            if id.is_none() {
-                self.templates.focus(Some(Field::Name));
+            self.close_template_editor_immediate(cx);
+        }
+    }
+
+    pub(super) fn insert_template_variable(&mut self, token: &str, cx: &mut Context<Self>) {
+        if !self.template_editor_visible() || self.templates.pending.is_some() {
+            return;
+        }
+        self.preedit.clear();
+        self.templates.focus(Some(Field::Command));
+        self.templates.insert(Field::Command, token, self.lang());
+        cx.notify();
+    }
+
+    pub(super) fn toggle_template_pin(&mut self, key: Key, cx: &mut Context<Self>) {
+        match key {
+            Key::Session { tab, id } => {
+                if self.template_session() != Some(tab) {
+                    return;
+                }
+                if let Some((_, item)) = self
+                    .templates
+                    .local
+                    .items
+                    .iter_mut()
+                    .find(|(owner, t)| *owner == tab && t.id == id)
+                {
+                    item.pinned = !item.pinned;
+                    let pinned = item.pinned;
+                    if self.templates.id == Some(key) {
+                        self.templates.pinned = pinned;
+                    }
+                    self.show(
+                        if pinned {
+                            self.t("已置顶模板", "Template pinned")
+                        } else {
+                            self.t("已取消置顶", "Template unpinned")
+                        },
+                        cx,
+                    );
+                }
+            }
+            Key::Saved(id) => {
+                if !self.provider_writable(cx) {
+                    return;
+                }
+                let Some(item) = self.prefs.templates.iter_mut().find(|t| t.id == id) else {
+                    return;
+                };
+                item.pinned = !item.pinned;
+                let pinned = item.pinned;
+                if self.templates.id == Some(key) {
+                    self.templates.pinned = pinned;
+                }
+                let msg = if pinned {
+                    self.t("已置顶模板", "Template pinned")
+                } else {
+                    self.t("已取消置顶", "Template unpinned")
+                };
+                self.save_provider_change(msg.into(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn copy_template_by_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        let Some(item) = self
+            .templates
+            .entries(&self.prefs, self.template_session())
+            .find(|(id, _)| *id == key)
+            .map(|(_, t)| t)
+        else {
+            return;
+        };
+        let result = if self.quick_target().is_some() {
+            item.expand(self.project(), self.lang())
+        } else {
+            item.preview(&self.prefs)
+        };
+        match result {
+            Ok(command) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(command));
+                self.show(self.t("已复制命令", "Command copied"), cx);
+            }
+            Err(message) => self.show(message, cx),
+        }
+    }
+
+    pub(super) fn insert_template_by_key(
+        &mut self,
+        key: Key,
+        target: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(expected) = target else {
+            self.show(
+                self.t("请先在当前项目启动普通 Shell", "Start a local shell in this project first"),
+                cx,
+            );
+            return;
+        };
+        let Some(item) = self
+            .templates
+            .entries(&self.prefs, self.template_session())
+            .find(|(id, _)| *id == key)
+            .map(|(_, t)| t)
+        else {
+            return;
+        };
+        let command = match item.expand(self.project(), self.lang()) {
+            Ok(command) => command,
+            Err(message) => {
+                self.show(message, cx);
+                return;
+            }
+        };
+        if self.template_shell().is_none_or(|tab| tab.id != expected) {
+            self.show(self.t("目标终端已变更", "Terminal changed"), cx);
+            return;
+        }
+        self.insert_shell_command(expected, &command, cx);
+    }
+
+    pub(super) fn delete_template_by_key(&mut self, key: Key, cx: &mut Context<Self>) {
+        let local = matches!(key, Key::Session { .. });
+        if !local && !self.provider_writable(cx) {
+            return;
+        }
+        if !self.templates.editor_open {
+            self.templates.select(Some(key), &self.prefs);
+        }
+        if self.templates.delete(key, &mut self.prefs) {
+            self.templates.clear_form(&self.prefs);
+            if self.templates.search_cursor == Some(key) {
+                self.templates.search_cursor = None;
+            }
+            if self.templates.quick_cursor == Some(key) {
+                self.templates.quick_cursor = None;
+            }
+            if self.quick_target().is_some() {
+                self.templates.focus(Some(Field::Search));
+            }
+            if local {
+                self.show(self.t("会话模板已删除", "Session template deleted"), cx);
+            } else {
+                self.save_provider_change(self.t("模板已删除", "Template deleted").into(), cx);
             }
         }
         cx.notify();
@@ -594,25 +1037,12 @@ impl Workspace {
 
     fn confirm_template(&mut self, cx: &mut Context<Self>) {
         match self.templates.pending.take() {
-            Some(Pending::Delete(id)) => {
-                let local = matches!(id, Key::Session { .. });
-                if (local || self.provider_writable(cx))
-                    && self.templates.delete(id, &mut self.prefs)
-                {
-                    if local {
-                        self.show(self.t("会话模板已删除", "Session template deleted"), cx);
-                    } else {
-                        self.save_provider_change(
-                            self.t("模板已删除", "Template deleted").into(),
-                            cx,
-                        );
-                    }
-                }
-            }
+            Some(Pending::Delete(id)) => self.delete_template_by_key(id, cx),
             Some(Pending::Discard(next)) => {
-                self.templates.select(next, &self.prefs);
-                if next.is_none() {
-                    self.templates.focus(Some(Field::Name));
+                if let Some(next_id) = next {
+                    self.open_template_editor(Some(next_id), cx);
+                } else {
+                    self.close_template_editor_immediate(cx);
                 }
             }
             None => {}
@@ -629,16 +1059,30 @@ impl Workspace {
         {
             return;
         }
-        let creating = self.templates.id.is_none();
         let active = self.template_session();
         match self.templates.save_to(&mut self.prefs, active) {
             Ok(()) => {
-                if let Some(index) = self
-                    .matching_templates()
-                    .iter()
-                    .position(|(key, _)| Some(*key) == self.templates.id)
-                {
-                    self.templates.list_scroll.scroll_to_item(index);
+                let saved_id = self.templates.id;
+                self.templates.clear_form(&self.prefs);
+                if self.quick_target().is_some() {
+                    self.templates.quick_cursor = saved_id;
+                    self.templates.focus(Some(Field::Search));
+                    if let Some(index) = self
+                        .quick_items()
+                        .iter()
+                        .position(|(key, _)| Some(*key) == saved_id)
+                    {
+                        self.templates.quick_scroll.scroll_to_item(index);
+                    }
+                } else {
+                    self.templates.search_cursor = saved_id;
+                    if let Some(index) = self
+                        .matching_templates()
+                        .iter()
+                        .position(|(key, _)| Some(*key) == saved_id)
+                    {
+                        self.templates.list_scroll.scroll_to_item(index);
+                    }
                 }
                 if local {
                     self.show(
@@ -651,57 +1095,174 @@ impl Workspace {
                 } else {
                     self.save_provider_change(self.t("模板已保存", "Template saved").into(), cx);
                 }
-                if creating {
-                    self.templates.select(None, &self.prefs);
-                    self.templates.focus(Some(Field::Name));
-                }
             }
             Err(error) => self.templates.error = Some(error),
         }
         cx.notify();
     }
 
+    pub(super) fn template_editor_key(
+        &mut self,
+        key: &Keystroke,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ctrl = key.modifiers.control && !key.modifiers.shift && !key.modifiers.alt;
+        let name = key.key.as_str();
+        match name {
+            "escape" if self.templates.pending.is_some() || self.templates.picker.is_some() => {
+                self.templates.picker = None;
+                self.templates.pending = None;
+                self.templates.error = None;
+            }
+            "escape" => self.request_close_template_editor(cx),
+            _ if self.templates.pending.is_some() => return true,
+            _ if let Some(picker) = self.templates.picker => {
+                self.template_picker_key(picker, name);
+            }
+            "f4" if matches!(self.templates.scope, Scope::Project(_))
+                && self.templates.id.is_none() =>
+            {
+                self.open_template_picker(Picker::Project);
+            }
+            "s" if ctrl => self.save_template(cx),
+            "enter" if ctrl => self.save_template(cx),
+            "tab" => {
+                let mut fields = vec![Field::Name, Field::Category, Field::Command];
+                if self.templates.show_description
+                    || !self.templates.value(Field::Description).is_empty()
+                {
+                    fields.push(Field::Description);
+                }
+                let idx = self
+                    .templates
+                    .focus
+                    .and_then(|f| fields.iter().position(|&x| x == f));
+                let next = match (idx, key.modifiers.shift) {
+                    (None, _) => 0,
+                    (Some(i), false) => (i + 1) % fields.len(),
+                    (Some(i), true) => (i + fields.len() - 1) % fields.len(),
+                };
+                self.templates.focus(Some(fields[next]));
+            }
+            _ => match self.templates.focus {
+                Some(Field::Command) => {
+                    if name == "v" && ctrl {
+                        if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                            self.template_insert(&value);
+                        }
+                        cx.notify();
+                        return true;
+                    }
+                    if name == "enter"
+                        && !key.modifiers.control
+                        && self.templates.command_code.raw().chars().count()
+                            >= Field::Command.limit()
+                    {
+                        self.templates.error =
+                            Some(self.t("内容过长，未插入。", "Text too long. Nothing inserted."));
+                        cx.notify();
+                        return true;
+                    }
+                    if self.templates.command_code.key(key, cx) {
+                        self.templates.error = None;
+                        cx.notify();
+                        return true;
+                    }
+                    return key.modifiers.control || key.modifiers.alt;
+                }
+                Some(field) if field != Field::Search => {
+                    let Some(line) = self.templates.line_mut(field) else {
+                        return false;
+                    };
+                    match name {
+                        "enter" => {
+                            if self.templates.draft().saveable() {
+                                self.save_template(cx);
+                            } else {
+                                let next = match field {
+                                    Field::Name => Field::Category,
+                                    Field::Category => Field::Command,
+                                    _ => Field::Command,
+                                };
+                                self.templates.focus(Some(next));
+                            }
+                        }
+                        "a" if ctrl => line.select_all(),
+                        "c" if ctrl && line.selected() => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                line.selected_text().to_owned(),
+                            ));
+                        }
+                        "v" if ctrl => {
+                            if let Some(value) =
+                                cx.read_from_clipboard().and_then(|item| item.text())
+                            {
+                                self.template_insert(&value);
+                            }
+                        }
+                        "left" | "right" | "home" | "end" | "backspace" | "delete" => {
+                            line.edit(name);
+                            self.templates.error = None;
+                        }
+                        _ => return key.modifiers.control || key.modifiers.alt,
+                    }
+                }
+                _ => return key.modifiers.control || key.modifiers.alt,
+            },
+        }
+        cx.notify();
+        true
+    }
+
     pub fn template_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) -> bool {
         if !self.in_templates() {
             return false;
+        }
+        if self.templates.editor_open {
+            return self.template_editor_key(key, cx);
         }
         let ctrl = key.modifiers.control && !key.modifiers.shift && !key.modifiers.alt;
         let name = key.key.as_str();
         let field = self.templates.focus;
         match name {
             "escape" if self.templates.pending.is_some() || self.templates.picker.is_some() => {
-                self.templates.focus(None);
+                self.templates.picker = None;
+                self.templates.pending = None;
+                self.templates.error = None;
             }
             _ if self.templates.pending.is_some() => return true,
             _ if let Some(picker) = self.templates.picker => {
                 self.template_picker_key(picker, name);
             }
-            "down" if key.modifiers.alt => self.open_template_picker(Picker::Scope),
-            "f4" if matches!(self.templates.scope, Scope::Project(_))
-                && self.templates.id.is_none() =>
-            {
-                self.open_template_picker(Picker::Project)
+            "f4" if self.here().filter(|tab| self.compatible_shell(tab)).count() >= 2 => {
+                self.open_template_picker(Picker::Shell);
             }
-            "f4" if self.templates.id.is_some() && !self.templates.dirty(&self.prefs) => {
-                self.open_template_picker(Picker::Shell)
-            }
-            "f4" => self.open_template_picker(Picker::Scope),
-            "escape" if field.is_some() => {
-                if field == Some(Field::Search) {
-                    self.templates.lines[Field::Search as usize] = Line::default();
+            "escape" if field == Some(Field::Search) => {
+                if !self.templates.value(Field::Search).is_empty() {
+                    if let Some(line) = self.templates.line_mut(Field::Search) {
+                        *line = Line::default();
+                    }
                     self.templates.reset_results();
+                } else {
+                    self.templates.focus(None);
                 }
-                self.templates.focus(None);
             }
-            "s" if ctrl => self.save_template(cx),
-            "n" if ctrl => self.select_template(None, cx),
+            "n" if ctrl => self.open_template_editor(None, cx),
             "f" if ctrl => {
                 self.templates.focus(Some(Field::Search));
-                let line = &mut self.templates.lines[Field::Search as usize];
-                line.select_all();
+                if let Some(line) = self.templates.line_mut(Field::Search) {
+                    line.select_all();
+                }
             }
-            "up" | "down" | "enter" if field == Some(Field::Search) => {
+            "up" | "down" | "enter"
+                if field == Some(Field::Search)
+                    || (field.is_none()
+                        && (name != "enter" || self.templates.search_cursor.is_some())) =>
+            {
                 let items = self.matching_templates();
+                if items.is_empty() {
+                    return field == Some(Field::Search);
+                }
                 let current = items
                     .iter()
                     .position(|(key, _)| Some(*key) == self.templates.search_cursor);
@@ -713,46 +1274,53 @@ impl Workspace {
                 };
                 if let Some(&(key, _)) = items.get(next) {
                     if name == "enter" {
-                        self.select_template(Some(key), cx);
+                        self.open_template_editor(Some(key), cx);
                     } else {
                         self.templates.search_cursor = Some(key);
                         self.templates.list_scroll.scroll_to_item(next);
                     }
                 }
             }
-            "enter" if field.is_some() => self.save_template(cx),
-            "tab" => {
-                let fields = [
-                    Field::Search,
-                    Field::Name,
-                    Field::Command,
-                    Field::Description,
-                ];
-                let step = if key.modifiers.shift { 3 } else { 1 };
-                let next = field.map_or(0, |f| (f as usize + step) % fields.len());
-                self.templates.focus(Some(fields[next]));
-            }
-            _ => {
-                let Some(field) = field else {
-                    return false;
-                };
-                let line = &mut self.templates.lines[field as usize];
-                match name {
-                    "a" if ctrl => line.select_all(),
-                    "c" if ctrl && line.selected() => {
+            "c" if ctrl => {
+                if field == Some(Field::Search)
+                    && self
+                        .templates
+                        .line(Field::Search)
+                        .is_some_and(Line::selected)
+                {
+                    if let Some(line) = self.templates.line(Field::Search) {
                         cx.write_to_clipboard(ClipboardItem::new_string(
                             line.selected_text().to_owned(),
                         ));
                     }
-                    "v" if ctrl => self.paste(cx),
+                } else if let Some(key) = self.templates.search_cursor {
+                    self.copy_template_by_key(key, cx);
+                } else {
+                    return false;
+                }
+            }
+            _ => {
+                if field != Some(Field::Search) {
+                    return false;
+                }
+                let Some(line) = self.templates.line_mut(Field::Search) else {
+                    return false;
+                };
+                match name {
+                    "a" if ctrl => line.select_all(),
+                    "v" if ctrl => {
+                        if let Some(value) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                            self.template_insert(&value);
+                        }
+                    }
                     "left" | "right" | "home" | "end" | "backspace" | "delete" => {
                         line.edit(name);
-                        if field == Field::Search && matches!(name, "backspace" | "delete") {
+                        if matches!(name, "backspace" | "delete") {
                             self.templates.reset_results();
                         }
                         self.templates.error = None;
                     }
-                    _ => return key.modifiers.control,
+                    _ => return key.modifiers.control || key.modifiers.alt,
                 }
             }
         }
@@ -817,51 +1385,41 @@ impl Workspace {
         }
     }
 
-    fn use_template(&mut self, id: Key, target: Option<u64>, cx: &mut Context<Self>) {
-        if !self.in_templates()
-            || self.templates.dirty(&self.prefs)
-            || self.templates.pending.is_some()
-            || (target.is_some() && self.templates.picker.is_some())
-            || !self.preedit.is_empty()
-        {
-            return;
-        }
-        if self.templates.id != Some(id) || !self.templates.scope.available(self.template_session())
-        {
-            return;
-        }
-        let Some(item) = self.templates.saved(&self.prefs) else {
-            return;
-        };
-        let command = match if target.is_some() {
-            item.expand(self.project(), self.lang())
-        } else {
-            item.preview(&self.prefs)
-        } {
-            Ok(command) => command,
-            Err(message) => {
-                self.show(message, cx);
-                return;
-            }
-        };
-        if let Some(expected) = target {
-            if self.template_shell().is_none_or(|tab| tab.id != expected) {
-                self.show(self.t("目标终端已变更", "Terminal changed"), cx);
-                return;
-            }
-            self.insert_shell_command(expected, &command, cx);
-        } else {
-            cx.write_to_clipboard(ClipboardItem::new_string(command));
-            self.show(self.t("已复制命令", "Command copied"), cx);
-        }
-    }
-
     fn insert_shell_command(&mut self, expected: u64, command: &str, cx: &mut Context<Self>) {
-        let accepted = self.session(expected).is_some_and(|session| {
-            let mode = session.mode();
-            !mode.contains(TermMode::ALT_SCREEN) && session.input(keys::paste(command, mode))
-        });
-        if accepted {
+        let Some(session) = self.session(expected) else {
+            self.show(
+                self.t(
+                    "Shell 已切换或结束，未填入。",
+                    "Shell changed or exited. Nothing inserted.",
+                ),
+                cx,
+            );
+            return;
+        };
+        let bytes = match insert_payload(command, session.mode()) {
+            Ok(bytes) => bytes,
+            Err(InsertError::AltScreen) => {
+                self.show(
+                    self.t(
+                        "备用屏幕不支持填入命令。",
+                        "Cannot insert commands on an alternate screen.",
+                    ),
+                    cx,
+                );
+                return;
+            }
+            Err(InsertError::NeedsBracketedPaste) => {
+                self.show(
+                    self.t(
+                        "当前 Shell 不支持多行仅填入，请复制或直接执行",
+                        "This shell cannot insert multi-line text without running. Copy or run it instead.",
+                    ),
+                    cx,
+                );
+                return;
+            }
+        };
+        if session.input(bytes) {
             self.focus_tab(expected, cx);
             self.show(
                 self.t(

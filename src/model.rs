@@ -1037,6 +1037,8 @@ mod tests {
                 name: "Build".into(),
                 command: "cargo check".into(),
                 description: String::new(),
+                category: String::new(),
+                pinned: false,
             });
         }
         settings.remove(first);
