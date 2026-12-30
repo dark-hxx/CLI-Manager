@@ -12,7 +12,7 @@ use crate::{
         log::{Body, Progress},
         models::{self, ladder},
         picture::without,
-        screen::Menu,
+        screen::{Back, Menu},
         step::Action,
     },
     files::FileDrag,
@@ -178,7 +178,7 @@ impl Workspace {
             .child(div().flex_1())
             .child(self.chat_switch(id, p, cx));
         let rows = snapshot.map_or(0, |s| s.rows.len());
-        let body = if rows == 0 && view.screen.menu.is_some() {
+        let body = if rows == 0 && (view.screen.menu.is_some() || view.screen.is_asking()) {
             // 位置要留给选择卡片。
             col()
         } else if rows == 0 {
@@ -232,6 +232,7 @@ impl Workspace {
                     .pr(px(TRACK))
                     .children(self.chat_pending(id, view, p, cx))
                     .children(self.chat_menu(id, view, p, cx))
+                    .children(self.chat_asking(id, view, p, cx))
                     .child(self.chat_composer(id, view, p, cx)),
             )
     }
@@ -288,6 +289,7 @@ impl Workspace {
             && !view.screen.ready
             && !view.working
             && view.screen.menu.is_none()
+            && !view.screen.is_asking()
             && self
                 .tab(id)
                 .and_then(|tab| tab.session())
@@ -567,6 +569,7 @@ impl Workspace {
             .unwrap_or(menu.selected);
         let mono = self.prefs.appearance.mono_font().to_owned();
         let finish = menu.choices[picked].checked.is_some();
+        let write_in = menu.choices[picked].write_in.is_some();
         let (multiple, live) = (menu.multiple(), !menu.levels.is_empty());
         let slider = self.chat_menu_slider(id, view, menu, picked, p, cx);
         let ladder = slider.is_some().then(|| ladder(menu)).flatten();
@@ -577,6 +580,7 @@ impl Workspace {
         let options = rest.map(|(index, choice)| {
             let on = index == picked;
             let boxed = choice.checked.is_some();
+            let manual = choice.write_in.is_some();
             row()
                 .id(("chat-choice", index))
                 .w_full()
@@ -617,12 +621,32 @@ impl Workspace {
                         .child(text(choice.label.clone(), 13., p.text).whitespace_normal())
                         .when(!choice.note.is_empty(), |el| {
                             el.child(text(choice.note.clone(), 12., p.muted).whitespace_normal())
+                        })
+                        .when(on && manual, |el| {
+                            el.child(div().w_full().mt(px(6.)).child(self.chat_answer_field(
+                                id,
+                                view,
+                                self.t(
+                                    "输入回答内容，回车提交…",
+                                    "Type your answer, Enter to submit…",
+                                ),
+                                p,
+                                cx,
+                            )))
                         }),
                 )
+                .when(manual, |el| {
+                    el.child(icon(PEN, 12., if on { p.accent } else { p.muted }).mt(px(3.)))
+                })
                 .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, window, cx| {
                     window.focus(&ui.focus, cx);
-                    // 单击选中，双击直接回答，避免误点批准。勾选与调强度可以反悔，单击就生效。
-                    if boxed || sliding || e.click_count() >= 2 {
+                    // 手动填写项点选后直接在选项内展开输入框，不因双击空提交。
+                    if manual {
+                        if let Some(view) = ui.chat_mut(id) {
+                            view.pick = Some(index);
+                            cx.notify();
+                        }
+                    } else if boxed || sliding || e.click_count() >= 2 {
                         ui.chat_choose(id, index, cx);
                     } else if live {
                         ui.chat_pick(id, index, Choosing::Point, cx);
@@ -703,8 +727,13 @@ impl Workspace {
                         el.child(
                             p.primary(("chat-answer", id))
                                 .child(self.t("提交回答", "Submit"))
+                                .when(write_in && view.answer.query.trim().is_empty(), |el| {
+                                    el.opacity(0.6)
+                                })
                                 .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if finish {
+                                    if write_in {
+                                        ui.chat_submit_answer(id, cx);
+                                    } else if finish {
                                         ui.chat_finish(id, cx);
                                     } else {
                                         ui.chat_choose(id, picked, cx);
@@ -718,6 +747,11 @@ impl Workspace {
                                 self.t(
                                     "松手即生效 · 也可用 ←→ 与回车 · Esc 取消",
                                     "Release to apply · or ←→ and Enter · Esc cancel",
+                                )
+                            } else if write_in {
+                                self.t(
+                                    "直接输入回答 · 回车提交 · ↑↓ 切换选项 · Esc 清空/取消",
+                                    "Type answer · Enter submit · ↑↓ switch · Esc clear/cancel",
                                 )
                             } else if multiple {
                                 self.t(
@@ -749,6 +783,150 @@ impl Workspace {
                 .pb(px(self.pet_room(id)))
                 .child(card),
         )
+    }
+
+    /// 提问卡片里的单行输入框（支持光标、选区与输入法）。
+    fn chat_answer_field(
+        &self,
+        id: u64,
+        view: &View,
+        hint: &str,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.chat_target() == Some(id)
+            && self.find.is_none()
+            && self.menu.is_none()
+            && self.viewing.is_none()
+            && self.tree_edit.is_none();
+        let mut input = self.line_input(&view.answer, hint);
+        input.active = active;
+        row()
+            .id(("chat-answer-input", id))
+            .w_full()
+            .min_w_0()
+            .h(px(32.))
+            .px(px(10.))
+            .bg(rgb(p.bg))
+            .border_1()
+            .border_color(rgb(if active { p.accent } else { p.line }))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .cursor_text()
+            .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .child(self.text_input(input, p, cx))
+    }
+
+    /// CLI 在终端里等待用户手动输入回答。
+    fn chat_asking(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Option<Div> {
+        let asking = view.screen.asking.as_ref().filter(|_| view.alive)?;
+        let mono = self.prefs.appearance.mono_font().to_owned();
+        let can_back = asking.back != Back::Cancel;
+        let card = col()
+            .w_full()
+            .min_w_0()
+            .p(px(14.))
+            .gap(px(10.))
+            .rounded(px(13.))
+            .border_1()
+            .border_color(rgb(mix(p.line, p.accent, 45)))
+            .bg(rgb(p.panel))
+            .shadow_sm()
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        row().gap(px(8.)).child(icon(PEN, 14., p.accent)).child(
+                            text(
+                                format!(
+                                    "{} {}",
+                                    self.chat_tool(id),
+                                    self.t("正在等你输入", "is waiting for your answer")
+                                ),
+                                13.,
+                                p.text,
+                            )
+                            .font_weight(FontWeight::SEMIBOLD),
+                        ),
+                    )
+                    .child(p.badge(self.t("需填写", "Input needed"))),
+            )
+            .when(!asking.context.is_empty(), |el| {
+                el.child(
+                    text(asking.context.clone(), 12., p.text)
+                        .id(("chat-asking-context", id))
+                        .max_h(px(170.))
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(rgb(mix(p.bg, p.text, 6)))
+                        .font_family(mono)
+                        .line_height(px(18.))
+                        .whitespace_normal(),
+                )
+            })
+            .when(!asking.title.is_empty(), |el| {
+                el.child(
+                    text(asking.title.clone(), 13., p.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_normal(),
+                )
+            })
+            .child(self.chat_answer_field(
+                id,
+                view,
+                self.t(
+                    "输入回答内容，回车提交…",
+                    "Type your answer, Enter to submit…",
+                ),
+                p,
+                cx,
+            ))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        p.primary(("chat-asking-submit", id))
+                            .child(self.t("提交回答", "Submit"))
+                            .when(view.answer.query.trim().is_empty(), |el| el.opacity(0.6))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.chat_submit_answer(id, cx);
+                            })),
+                    )
+                    .when(can_back, |el| {
+                        el.child(
+                            p.button(("chat-asking-back", id), "")
+                                .child(self.t("返回选项", "Back to options"))
+                                .on_click(cx.listener(move |ui, _, window, cx| {
+                                    window.focus(&ui.focus, cx);
+                                    ui.chat_asking_back(id, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        text(
+                            if can_back {
+                                self.t(
+                                    "回车提交 · Esc 清空/返回选项",
+                                    "Enter submit · Esc clear/back",
+                                )
+                            } else {
+                                self.t(
+                                    "回车提交 · Esc 清空/取消",
+                                    "Enter submit · Esc clear/cancel",
+                                )
+                            },
+                            11.,
+                            p.muted,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
+                    .child(self.chat_link(id, self.t("在终端里答", "Answer in terminal"), p, cx)),
+            );
+        Some(self.chat_column(view).pb(px(self.pet_room(id))).child(card))
     }
 
     /// 模型面板里的思考强度。
@@ -898,15 +1076,15 @@ impl Workspace {
             .when(!ready, |el| el.opacity(0.4).cursor_default())
             .on_click(cx.listener(move |ui, _, _, cx| ui.chat_submit(id, false, cx)))
         };
-        let hint = if view.screen.menu.is_some() {
-            self.t("先回答上面的问题", "Answer the question above first")
-                .to_owned()
-        } else if view.screen.asking {
+        let hint = if view.card_input_active() {
             self.t(
-                "写下你的回答，回车提交，Esc 返回选项",
-                "Write your answer. Enter to submit, Esc to go back",
+                "请在上方卡片中输入回答",
+                "Write your answer in the card above",
             )
             .to_owned()
+        } else if view.screen.menu.is_some() {
+            self.t("先回答上面的问题", "Answer the question above first")
+                .to_owned()
         } else {
             self.t(
                 "下一步要做什么…（回车发送 · Shift+回车换行 · @ 引用文件）",
@@ -1159,6 +1337,13 @@ impl Workspace {
                 .on_click(cx.listener(move |ui, _, _, cx| {
                     if let Some(view) = ui.chat_mut(id) {
                         view.adding = false;
+                        if view.screen.is_asking() {
+                            ui.show(
+                                ui.t("请先回答上面的问题", "Answer the question above first"),
+                                cx,
+                            );
+                            return;
+                        }
                     }
                     ui.chat_deliver(id, command.to_owned(), Way::Queue, cx);
                 }))

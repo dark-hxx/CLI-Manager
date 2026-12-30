@@ -22,7 +22,7 @@ use crate::{
     cli::{
         self,
         log::{Body, Progress},
-        screen::{Engine, Screen},
+        screen::{Back, Engine, Screen, WriteIn},
     },
     keys,
     model::Tool,
@@ -154,6 +154,8 @@ struct View {
     paused: bool,
     next: u64,
     pick: Option<usize>,
+    /// 提问卡片里的行内手动输入框。
+    answer: crate::find::Line,
     /// 刻度上悬停的那一轮；有值时浮出清单。
     rail: Option<usize>,
     rail_scroll: ScrollHandle,
@@ -231,6 +233,7 @@ impl View {
             paused: false,
             next: 0,
             pick: None,
+            answer: crate::find::Line::default(),
             rail: None,
             rail_scroll: ScrollHandle::new(),
             dock: false,
@@ -250,7 +253,7 @@ impl View {
     /// 模型与强度读不到时沿用上一次的。Codex 换到 Max、Ultra 时，用约两秒的动画盖住状态行；
     /// Claude Code 只在启动标题里写模型，会被滚走，强度也只显示几秒。
     fn keep_footer(&mut self, screen: &mut Screen, live: bool) {
-        if screen.menu.is_some() {
+        if screen.menu.is_some() || screen.is_asking() {
             return;
         }
         let (engine, context) = &mut self.footer;
@@ -301,6 +304,7 @@ impl View {
         self.pending = None;
         self.folds.clear();
         self.rail = None;
+        self.answer = crate::find::Line::default();
         self.list.reset(0);
         self.list.set_follow_mode(FollowMode::Tail);
         true
@@ -346,7 +350,8 @@ impl View {
 
     /// 记录、屏幕与 Hook 三处线索合成一个结论。
     fn busy(&self, started: i64, hook: Option<Event>) -> bool {
-        if !self.alive || self.screen.menu.is_some() || self.screen.asking || self.screen.idle {
+        if !self.alive || self.screen.menu.is_some() || self.screen.is_asking() || self.screen.idle
+        {
             return false;
         }
         if self.screen.busy || self.screen.compacting {
@@ -379,6 +384,22 @@ impl View {
         let rows = self.list.item_count();
         self.list.remeasure_items(rows.saturating_sub(1)..rows);
         true
+    }
+
+    /// 当前选中了菜单里的手动填写项。
+    pub(super) fn menu_write_in(&self) -> Option<(usize, WriteIn)> {
+        let menu = self.screen.menu.as_ref().filter(|_| self.alive)?;
+        let picked = self
+            .pick
+            .filter(|i| *i < menu.choices.len())
+            .unwrap_or(menu.selected);
+        let write_in = menu.choices.get(picked)?.write_in?;
+        Some((picked, write_in))
+    }
+
+    /// 提问卡片里的行内输入框当前是否处于活跃输入态。
+    pub(super) fn card_input_active(&self) -> bool {
+        self.alive && (self.screen.is_asking() || self.menu_write_in().is_some())
     }
 
     /// 本轮从哪一刻算起：刚发出的那句，或记录里最后一句提问。
@@ -591,7 +612,11 @@ impl Workspace {
                 if !more {
                     let busy = this.update(cx, |ui, _| {
                         ui.chat(id).is_some_and(|view| {
-                            view.working || view.sending || view.pending.is_some()
+                            view.working
+                                || view.sending
+                                || view.pending.is_some()
+                                || view.screen.menu.is_some()
+                                || view.screen.is_asking()
                         })
                     });
                     let pace = if matches!(busy, Ok(true)) {
@@ -656,7 +681,7 @@ impl Workspace {
         if cli.animates() || !cli.live() {
             view.keep_footer(&mut screen, cli.live());
         }
-        view.begun |= screen.ready || screen.busy || screen.asking || screen.menu.is_some();
+        view.begun |= screen.ready || screen.busy || screen.is_asking() || screen.menu.is_some();
         let booting = view.alive && view.snapshot.is_none() && view.identity.booting(at);
         let mut changed = std::mem::replace(&mut view.booting, booting) != booting;
         changed |= turned;
@@ -669,8 +694,23 @@ impl Workspace {
                 .is_some_and(|asked| now() - asked.at > LOST);
         changed |= std::mem::replace(&mut view.lost, lost) != lost;
         if view.screen != screen {
+            let same_menu = view
+                .screen
+                .menu
+                .as_ref()
+                .zip(screen.menu.as_ref())
+                .is_some_and(|(old, new)| old.title == new.title && old.choices == new.choices);
+            let same_asking = view
+                .screen
+                .asking
+                .as_ref()
+                .zip(screen.asking.as_ref())
+                .is_some_and(|(old, new)| old.title == new.title && old.context == new.context);
             if view.screen.menu != screen.menu {
                 view.pick = None;
+            }
+            if (!same_menu && !same_asking) || (screen.menu.is_none() && !screen.is_asking()) {
+                view.answer = crate::find::Line::default();
             }
             view.screen = screen;
             changed = true;
@@ -856,12 +896,13 @@ impl Workspace {
         };
         let sent = view.snapshot.as_ref().map_or(0, |s| s.sent);
         let seen = view.identity.seen();
+        let answering = view.screen.is_asking();
         view.sending = true;
         view.paused = false;
         // CLI 的命令和对提问的回答不会单独写进记录，不必等它出现。
         let shown = view.composer.compact(&text);
         let pieces = pieces(cli, &text, &view.composer.pastes(&text));
-        if !command(&text) && !view.screen.asking {
+        if !command(&text) && !answering {
             let pending = Pending {
                 text: shown.clone(),
                 since: Instant::now(),
@@ -906,9 +947,9 @@ impl Workspace {
                 written = written
                     && matches!(
                         this.update(cx, |ui, _| {
-                            ui.chat_session(id, owner, typing).is_some_and(|session| {
-                                session.input(piece.bytes(cli, session.mode()))
-                            })
+                            ui.chat_session(id, owner, typing, answering).is_some_and(
+                                |session| session.input(piece.bytes(cli, session.mode())),
+                            )
                         }),
                         Ok(true)
                     );
@@ -920,16 +961,16 @@ impl Workspace {
             cx.background_executor().timer(SUBMIT).await;
             let _ = this.update(cx, |ui, cx| {
                 // 停顿期间弹出了确认，回车会直接选中当前项。
-                let submitted = ui.chat_session(id, owner, Some(&text)).is_some_and(|session| {
-                    session.input(enter(session.mode()))
-                });
+                let submitted = ui
+                    .chat_session(id, owner, Some(&text), answering)
+                    .is_some_and(|session| session.input(enter(session.mode())));
                 if let Some(view) = ui.chat_mut(id) {
                     view.sending = false;
                     if !submitted {
                         view.pending = None;
                         view.inserted.retain(|item| item.text != shown);
                         view.asked = None;
-                    } else if anew(&text) {
+                    } else if !answering && anew(&text) {
                         view.leave();
                     }
                 }
@@ -954,11 +995,16 @@ impl Workspace {
         id: u64,
         owner: uuid::Uuid,
         typed: Option<&str>,
+        answering: bool,
     ) -> Option<&crate::terminal::Session> {
         let tab = self.tab(id)?;
         let session = tab.session().filter(|s| s.id == owner && s.writable())?;
         let (lines, cursor) = session.screen();
         let menu = cli::adapter(tab.tool)?.screen(&lines, cursor).menu;
+        // 正在向提问输入框提交回答且文字已写入：行内输入会把该项文字替换成刚填的内容，仍需发出回车。
+        if answering && typed.is_some() {
+            return Some(session);
+        }
         // 输入行里正是刚填入的文字时，不算菜单。
         menu.is_none_or(|menu| {
             typed.is_some_and(|text| menu.choices.iter().all(|c| text.contains(&c.label)))
@@ -1070,6 +1116,7 @@ impl Workspace {
         match act {
             Choosing::Point => {}
             Choosing::Answer if menu.choices[target].checked.is_some() => keys.push(b' '),
+            Choosing::Answer if menu.choices[target].write_in == Some(WriteIn::Inline) => {}
             Choosing::Answer | Choosing::Finish => keys.extend(enter(mode)),
         }
         session.input(keys);
@@ -1077,6 +1124,141 @@ impl Workspace {
             view.pick = None;
         }
         cx.notify();
+    }
+
+    /// 提交提问卡片里的手动填写内容：必要时先在终端选中该项并展开输入框，再写入正文并回车提交。
+    pub(super) fn chat_submit_answer(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(view) = self.chat(id).filter(|view| view.alive && !view.sending) else {
+            return;
+        };
+        let text = view.answer.query.trim().to_owned();
+        if text.is_empty() {
+            self.show(self.t("请先输入回答内容", "Enter your answer first"), cx);
+            return;
+        }
+        if view.screen.is_asking() {
+            if let Some(view) = self.chat_mut(id) {
+                view.answer = crate::find::Line::default();
+            }
+            self.chat_send(id, text, cx);
+            return;
+        }
+        let Some((target, write_in)) = view.menu_write_in() else {
+            return;
+        };
+        let Some(shown) = view.screen.menu.clone() else {
+            return;
+        };
+        let Some(tab) = self.tab(id) else { return };
+        let Some(session) = tab.session() else { return };
+        let owner = session.id;
+        let (lines, cursor) = session.screen();
+        let Some(menu) = cli::adapter(tab.tool)
+            .and_then(|cli| cli.screen(&lines, cursor).menu)
+            .filter(|menu| menu.title == shown.title && menu.choices == shown.choices)
+            .filter(|menu| target < menu.choices.len())
+        else {
+            self.show(
+                self.t(
+                    "终端内容已变化，请重新选择",
+                    "The terminal changed. Choose again.",
+                ),
+                cx,
+            );
+            return;
+        };
+        let mode = session.mode();
+        let mut open = moves(menu.selected, target, mode);
+        if write_in == WriteIn::Enter {
+            open.extend(enter(mode));
+        }
+        let opened = !open.is_empty();
+        if opened && !session.input(open) {
+            self.show(
+                self.t(
+                    "未发送：终端已断开或无法写入",
+                    "Not sent: the terminal is closed or not writable",
+                ),
+                cx,
+            );
+            return;
+        }
+        if let Some(view) = self.chat_mut(id) {
+            view.answer = crate::find::Line::default();
+            view.pick = None;
+            view.sending = true;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            if opened {
+                cx.background_executor().timer(SUBMIT).await;
+            }
+            let written = matches!(
+                this.update(cx, |ui, _| {
+                    ui.tab(id)
+                        .and_then(|tab| tab.session())
+                        .filter(|s| s.id == owner && s.writable())
+                        .is_some_and(|session| session.input(encode(&text, session.mode())))
+                }),
+                Ok(true)
+            );
+            if !written {
+                let _ = this.update(cx, |ui, cx| {
+                    if let Some(view) = ui.chat_mut(id) {
+                        view.sending = false;
+                        view.answer = crate::find::Line::from_text(text);
+                    }
+                    ui.show(
+                        ui.t(
+                            "未发送：终端已断开或无法写入",
+                            "Not sent: the terminal is closed or not writable",
+                        ),
+                        cx,
+                    );
+                    cx.notify();
+                });
+                return;
+            }
+            cx.background_executor().timer(SUBMIT).await;
+            let _ = this.update(cx, |ui, cx| {
+                let submitted = ui
+                    .tab(id)
+                    .and_then(|tab| tab.session())
+                    .filter(|s| s.id == owner && s.writable())
+                    .is_some_and(|session| session.input(enter(session.mode())));
+                if let Some(view) = ui.chat_mut(id) {
+                    view.sending = false;
+                }
+                if !submitted {
+                    ui.show(
+                        ui.t(
+                            "回答已填入终端但未提交，请到终端查看",
+                            "The answer is in the terminal but was not submitted. Check the terminal.",
+                        ),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 从手动填写状态返回选项列表，或取消纯自由问答。
+    pub(super) fn chat_asking_back(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(back) = self
+            .chat(id)
+            .filter(|view| view.alive)
+            .and_then(|view| view.screen.asking.as_ref().map(|asking| asking.back))
+        else {
+            return;
+        };
+        let key = match back {
+            Back::Escape | Back::Cancel => "escape",
+            Back::Move(true) => "up",
+            Back::Move(false) => "down",
+        };
+        self.chat_press(id, key, cx);
     }
 
     /// 多选题全部勾好后提交。停在「自己填写」上时回车会打开填写框，先移开。
