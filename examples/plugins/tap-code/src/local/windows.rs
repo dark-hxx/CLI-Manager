@@ -46,6 +46,22 @@ pub(super) struct Instance {
     created: u64,
 }
 
+#[cfg(test)]
+impl LocalCore {
+    pub(crate) fn fixture(lan: Option<std::net::Ipv4Addr>) -> Self {
+        Self {
+            base: "http://127.0.0.1:17642".into(),
+            lan,
+            instance: Instance {
+                root: PathBuf::new(),
+                image: PathBuf::new(),
+                pid: 0,
+                created: 0,
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Record {
     pid: u32,

@@ -394,7 +394,7 @@ def exercise(core, plugin, job, cwd, env, reader):
     check(maintenance["title"] == "内核管理" and "source.local" in maintenance["details"]["menu"]
           and "source.zip" not in maintenance["items"], "stable Core card with compact archive menu")
     if any(a["id"] == "component.start" for a in initial["actions"]):
-        check(any(a["id"] == "component.start" and a["label"] == "启动内核" and a["confirm"]
+        check(any(a["id"] == "component.start" and a["label"] == "启动" and a["confirm"]
                   for a in initial["actions"]), "short Start button with consent")
         check(any(r["label"] == "监听地址" for r in maintenance["details"]["rows"]), "separate Start listener")
     if "start.adapter" in maintenance["items"]:

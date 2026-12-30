@@ -74,27 +74,14 @@ impl Start {
                 "\nThe new address is saved only on confirmation.",
             ));
         }
-        let mut options = vec![(
-            Ipv4Addr::LOCALHOST.to_string(),
-            t("仅本机 · 127.0.0.1", "Local only · 127.0.0.1").into(),
-        )];
-        options.extend(
-            self.adapters
-                .iter()
-                .map(|(ip, name)| (ip.to_string(), format!("{name} · {ip}"))),
-        );
-        let label = if self.saved == self.target {
-            t("启动内核", "Start Core").to_owned()
-        } else {
-            format!("{} · {}", t("切换并启动", "Switch and start"), self.target)
-        };
-        card.choice(
+        lan::listener_choice(
+            card,
             "start.adapter",
-            t("监听网卡", "Listen on"),
-            &self.target.ip().to_string(),
-            options,
+            *self.target.ip(),
+            &self.adapters,
+            english,
         )
-        .confirm(self.action(), label)
+        .confirm(self.action(), t("启动", "Start"))
         .action("start.refresh", t("刷新网卡", "Refresh adapters"))
     }
 }
@@ -119,13 +106,12 @@ impl App {
 
     pub fn service_request(&mut self, action: &str) -> Result<crate::Reply> {
         ensure!(
-            self.service_pending.is_none() && !self.sync.busy(),
+            !self.service_pending && !self.sync.busy(),
             "操作进行中 / Busy"
         );
         if action != "component.restart" {
             self.updates.switch = None;
         }
-        let mut pair = false;
         let mut ticket = match action {
             "component.start" | "component.listen" if self.start.is_some() => {
                 let plan = self
@@ -143,13 +129,12 @@ impl App {
                 None,
             )?,
             "component.listen" => {
-                let (core, ip, _) = self
-                    .network
-                    .review
-                    .take()
-                    .context("请重新选择网卡 / Select adapter again")?;
-                pair = ip.is_some();
-                local::Ticket::online(core, Some(ip))?
+                ensure!(
+                    self.devices.address().is_none(),
+                    "请先完成或取消配对 / Finish or cancel pairing first"
+                );
+                let c = Client::load()?.context("请重新连接 / Reconnect to Core")?;
+                self.network.ticket(&c)?
             }
             _ => anyhow::bail!("Unexpected operation"),
         };
@@ -163,7 +148,7 @@ impl App {
             ticket.switch = Some(plan.clone());
         }
         let request = serde_json::to_value(ticket)?;
-        self.service_pending = Some(pair);
+        self.service_pending = true;
         Ok(crate::Reply::Component(request))
     }
 }

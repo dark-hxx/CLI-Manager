@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "tap-code-bridge"
-version = "0.12.1"
+version = "0.12.2"
 dependencies = [
  "anyhow",
  "clim-plugin-sdk",

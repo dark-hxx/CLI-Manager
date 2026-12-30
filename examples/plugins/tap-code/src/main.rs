@@ -34,20 +34,6 @@ impl View {
             sdk::DashboardDetails::default(),
         )
     }
-    fn section(mut self, label: &str) -> Self {
-        self.1.controls.push(sdk::Control::Section {
-            label: label.into(),
-        });
-        self
-    }
-    fn toggle(mut self, id: &str, label: &str, on: bool) -> Self {
-        self.1.controls.push(sdk::Control::Toggle {
-            id: id.into(),
-            label: label.into(),
-            on,
-        });
-        self
-    }
     fn choice(
         mut self,
         id: &str,
@@ -154,7 +140,7 @@ struct App {
     #[cfg(windows)]
     updates: updates::Updates,
     #[cfg(windows)]
-    service_pending: Option<bool>,
+    service_pending: bool,
     rows: bool,
     combined: bool,
     version_details: bool,
@@ -294,6 +280,21 @@ impl App {
         if matches!(id, "bind.edit" | "unbind" | "bind.apply") {
             self.folder_preview = None;
         }
+        if matches!(id, "lan.refresh" | "lan.adapter" | "lan.forget") {
+            ensure!(
+                self.devices.address().is_none(),
+                "请先完成或取消配对 / Finish or cancel pairing first"
+            );
+            if id == "lan.adapter" {
+                self.network
+                    .select(text.as_deref().context("请选择网卡 / Choose an adapter")?)?;
+            } else if id == "lan.forget" {
+                c.mobile = None;
+                c.save()?;
+                self.network.forget_https();
+            }
+            return self.dashboard(&c, None);
+        }
         if matches!(id, "phone" | "mobile") || id.starts_with("lan.") || id.starts_with("device.") {
             if id == "device.list" || id.starts_with("device.page.") {
                 self.device_page = id
@@ -308,15 +309,7 @@ impl App {
             if id.starts_with("device.revoke.") {
                 return self.notice(self.t("已撤销该设备的访问权限。", "Device access revoked."));
             }
-            if id.starts_with("lan.") && self.network.review.is_some() {
-                return self.dashboard(&c, None);
-            }
-            let pairing = if next.1.controls.is_empty() {
-                Some(next)
-            } else {
-                None
-            };
-            return self.dashboard(&c, pairing);
+            return self.dashboard(&c, Some(next));
         }
         match id {
             "home" => match c.info() {
@@ -461,11 +454,10 @@ impl App {
             self.updates = updates::Updates::load(&self.sources.active);
         }
         self.version_details = false;
-        self.network.editing = false;
+        self.network = Default::default();
         self.device_page = 0;
         self.choices = Default::default();
         self.last_board = None;
-        self.network.review = None;
         Ok(self.reply("home", None))
     }
 }
@@ -521,10 +513,9 @@ impl Plugin for App {
     }
     #[cfg(windows)]
     fn component_result(&mut self, error: Option<String>) -> io::Result<Reply> {
-        let pair = self
-            .service_pending
-            .take()
-            .ok_or(io::ErrorKind::InvalidData)?;
+        if !std::mem::take(&mut self.service_pending) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         self.devices = Default::default();
         self.network = Default::default();
         let switch = self.updates.switch.take();
@@ -541,7 +532,7 @@ impl Plugin for App {
                 "Switched and verified Core health.",
             )),
             Some(e) => Err(anyhow::anyhow!("{e}")),
-            None => self.handle(if pair { "lan.direct" } else { "home" }, None),
+            None => self.handle("home", None),
         };
         Ok(self.render("component.done", result))
     }
