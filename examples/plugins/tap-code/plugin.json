@@ -1,7 +1,7 @@
 {
   "id":"fardock.tap-code",
   "name":"Tap Code · 手机接入",
-  "version":"0.12.2",
+  "version":"0.12.3",
   "apiVersion":1,
   "type":"native",
   "permissions":[],
@@ -11,7 +11,7 @@
   "meta":{
     "author":"FarDock",
     "minHost":"1.5.8",
-    "changelog":"运行中断开 VPN 或 Wi-Fi 后，面板区分内核运行和监听失效。可在内核管理中选择新网卡并启动；正常连接时换网卡才显示「切换并重启」。无效地址不再用于扫码。",
+    "changelog":"首次安装内核时，先检测最新版本，再确认下载安装。新用户默认使用自维护版，已有来源保留。检测失败可重试或手动选包，不再默认安装固定旧版。",
     "category":"development",
     "icon":"terminal",
     "locales":{"en-US":{

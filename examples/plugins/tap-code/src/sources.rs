@@ -239,7 +239,7 @@ impl App {
         let default_on_fork = *source == Source::default()
             && installed.is_some_and(|v| v.contains("-fardock.") || v.starts_with("dev-"));
         if self.updates.target.is_none()
-            && (installed.is_none() || self.updates.manual)
+            && self.updates.manual
             && !self.updates.browsing()
             && !pending
             && !previous
@@ -428,8 +428,11 @@ impl App {
                 ),
             );
         }
-        view.action("source.reset", self.t("恢复官方默认", "Reset to official"))
-            .action("source.cancel", self.t("取消", "Cancel"))
+        view.action(
+            "source.reset",
+            self.t("使用官方固定版本", "Use pinned official version"),
+        )
+        .action("source.cancel", self.t("取消", "Cancel"))
     }
 }
 

@@ -450,6 +450,7 @@ impl App {
         #[cfg(windows)]
         {
             self.start = None;
+            self.maintenance = None;
             self.sources = sources::Sources::load();
             self.updates = updates::Updates::load(&self.sources.active);
         }
@@ -478,12 +479,25 @@ impl Plugin for App {
         let file = file.map_err(anyhow::Error::msg);
         let upgrade = self.updates.pending_restart.take();
         let result = if pending.checking() {
-            let message = self
-                .updates
-                .finish_check(file.and_then(|path| pending.index(&path)));
+            let message = self.updates.finish_check(
+                file.and_then(|path| pending.index(&path, local::installation().is_none())),
+            );
             self.notice(&message)
         } else {
-            let done = file.and_then(|path| pending.finish(Some(&path), self.english));
+            let installing = pending.installing();
+            let mut done = file.and_then(|path| pending.finish(Some(&path), self.english));
+            if installing
+                && let Ok(message) = &mut done
+                && self
+                    .updates
+                    .remember_install(std::path::Path::new("."))
+                    .is_err()
+            {
+                message.push_str(self.t(
+                    " 未能保存更新来源，请在下次检测前核对。",
+                    " Could not save the update source. Verify it before the next check.",
+                ));
+            }
             if let Some(expected) = upgrade
                 && done.is_ok()
             {
@@ -569,17 +583,25 @@ impl Plugin for App {
                 }));
                 return Ok(self.render("component.done", result));
             }
-            let mut source = self
-                .updates
-                .target
-                .clone()
-                .unwrap_or_else(|| self.sources.active.clone());
-            if action == "component.check" {
-                source = local::deployment::Source {
+            let source = if action == "component.check" {
+                local::deployment::Source {
                     repository: self.updates.repo().into(),
                     ..Default::default()
-                };
-            }
+                }
+            } else if action == "component.uninstall" {
+                local::deployment::Source::default()
+            } else if let Some(target) = &self.updates.target {
+                target.clone()
+            } else if self.updates.manual {
+                self.sources.active.clone()
+            } else {
+                return Ok(self.render(
+                    action,
+                    Err(anyhow::anyhow!(
+                        "请重新检测版本或手动选择安装包 / Check again or select a package"
+                    )),
+                ));
+            };
             let upgrade = if action == "component.upgrade" {
                 let installed = local::installation().unwrap_or_default();
                 match self.updates.upgrade_plan(&installed) {

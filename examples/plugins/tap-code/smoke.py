@@ -417,6 +417,13 @@ def exercise(core, plugin, job, cwd, env, reader):
     check(any(a["id"] == "manual" for a in initial["actions"]), "manual fallback")
     check(all(a["confirm"] for a in initial["actions"] if a["id"] == "authorize"), "explicit grant")
     check(any(a["id"] == "component.check" and a["confirm"] for a in initial["actions"]), "update entry")
+    if any(a["label"] == "检测最新版本" for a in initial["actions"]):
+        check(maintenance["details"]["primary"] == "component.check"
+              and "component.install" not in maintenance["items"], "fresh install checks first")
+        request = rpc.rpc("panelAction", action="component.check", binding=1, component=True)
+        check(request["repository"] == "GAMPA228/tapcode" and request["asset"] is None, "maintained feed")
+        failed = rpc.rpc("releaseFile", error="Offline")
+        check(not any(a["id"] == "component.install" for a in failed["actions"]), "no offline fallback")
     check("feed.settings" in maintenance["details"]["menu"] and "feed.channel" not in maintenance["items"], "channel in menu")
     rpc.panel("feed.settings")
     rpc.panel("feed.channel", text="official")
@@ -431,6 +438,7 @@ def exercise(core, plugin, job, cwd, env, reader):
     rpc.rpc("panelAction", action="component.check", binding=1, component=True)
     failed = rpc.rpc("releaseFile", error="Test download failure")
     check("Test download failure" in str(failed), "download failure remains inline")
+    check(not any(a["id"] == "component.install" for a in failed["actions"]), "failed recheck clears target")
     edit = rpc.panel("source.edit")
     check(not any(a["id"] in ("component.install", "component.update") for a in edit["actions"]), "draft blocks install")
     rpc.panel("source.repo", text="GAMPA228/tapcode")

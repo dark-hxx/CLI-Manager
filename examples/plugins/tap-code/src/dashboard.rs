@@ -54,7 +54,7 @@ impl View {
         if offered("component.check")
             && matches!(
                 main,
-                Some("component.upgrade" | "component.update" | "feed.ready")
+                Some("component.upgrade" | "component.update" | "component.install" | "feed.ready")
             )
             && self.2.menu.len() < 10
         {
@@ -730,8 +730,12 @@ fn compact_maintenance_never_suggests_a_default_downgrade_on_a_development_core(
         );
     }
     let fresh = app.package_controls(View::new("", ""), None, false);
+    assert!(!fresh.0.actions.iter().any(|a| a.id == "component.install"));
+    assert!(!fresh.0.body.contains(crate::local::deployment::CURRENT));
+    app.updates.manual = true;
+    let manual = app.package_controls(View::new("", ""), None, false);
     assert!(
-        fresh
+        manual
             .0
             .actions
             .iter()
