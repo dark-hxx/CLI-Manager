@@ -28,7 +28,10 @@ use std::{
     io::Read,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -49,6 +52,7 @@ pub struct AgentState {
     pub ptys: Mutex<pty::PtyManager>,
     pub attachments: helpers::AttachmentStore,
     pub admin_endpoint: String,
+    pub default_read_only: Arc<AtomicBool>,
     pub hooks_tx: broadcast::Sender<WireEvent>,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
@@ -86,6 +90,7 @@ impl AgentState {
             ptys: Mutex::new(pty::PtyManager::default()),
             attachments: helpers::AttachmentStore::new(data_dir),
             admin_endpoint,
+            default_read_only: Arc::new(AtomicBool::new(false)),
             hooks_tx,
             shutdown_tx,
         }))
@@ -450,8 +455,9 @@ async fn handle_connection(
                 });
             }
             wire::STREAM_TERMINAL => {
+                let dev_id = device_id.as_ref().map(|(id, _)| id.clone());
                 tokio::spawn(async move {
-                    let _ = handle_terminal_stream(state_c, stream).await;
+                    let _ = handle_terminal_stream(state_c, stream, dev_id).await;
                 });
             }
             wire::STREAM_LOG_TAIL => {
@@ -577,8 +583,21 @@ async fn handle_control_stream(state: Arc<AgentState>, mut stream: yamux::Stream
     Ok(())
 }
 
-async fn handle_terminal_stream(state: Arc<AgentState>, mut stream: yamux::Stream) -> Result<()> {
+async fn handle_terminal_stream(
+    state: Arc<AgentState>,
+    mut stream: yamux::Stream,
+    device_id: Option<String>,
+) -> Result<()> {
     let req: TerminalOpenReq = wire::read_wire_json(&mut stream).await?;
+    let device_ro = device_id.as_deref().is_some_and(|id| {
+        state
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_read_only(id)
+    });
+    let effective_read_only =
+        req.read_only || state.default_read_only.load(Ordering::Acquire) || device_ro;
     let (sess, mut grant) = match req.mode {
         TerminalOpenMode::Spawn { tool, .. } => {
             let root = state
@@ -601,7 +620,7 @@ async fn handle_terminal_stream(state: Arc<AgentState>, mut stream: yamux::Strea
                 req.rows,
                 extra_env,
             )?;
-            let grant = sess.attach_with_mode(None, req.read_only);
+            let grant = sess.attach_with_mode(None, effective_read_only);
             (sess, grant)
         }
         TerminalOpenMode::Attach {
@@ -614,7 +633,7 @@ async fn handle_terminal_stream(state: Arc<AgentState>, mut stream: yamux::Strea
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&session_id)
                 .ok_or_else(|| anyhow::anyhow!("session not found"))?;
-            let grant = sess.attach_with_mode(Some(last_acked_seq), req.read_only);
+            let grant = sess.attach_with_mode(Some(last_acked_seq), effective_read_only);
             (sess, grant)
         }
     };
@@ -693,7 +712,11 @@ async fn handle_terminal_stream(state: Arc<AgentState>, mut stream: yamux::Strea
                         let _ = sess.resize(cols, rows);
                     }
                     b'K' => {
-                        let _ = sess.take_control(cid);
+                        if effective_read_only {
+                            let _ = wire::write_wire_frame(&mut stream, &[b'C', 0]).await;
+                        } else {
+                            let _ = sess.take_control(cid);
+                        }
                     }
                     b'D' => break,
                     b'T' => {
@@ -1745,5 +1768,116 @@ mod tests {
         assert!(truncated2);
         assert_eq!(replay2.len(), pty::RING_CAPACITY);
         assert!(replay2.iter().all(|&c| c == b'Z'));
+    }
+
+    #[tokio::test]
+    async fn server_enforces_read_only_and_blocks_takeover_for_device_or_global_policy()
+    -> Result<()> {
+        let agent_dir = tempfile::tempdir()?;
+        let proj_dir = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let state = AgentState::load(agent_dir.path(), addr)?;
+        let proj =
+            state
+                .projects
+                .lock()
+                .unwrap()
+                .add(proj_dir.path(), Some("perm-proj".into()), false)?;
+        let client_id = crate::tls::IdentityKey::load_or_create(&agent_dir.path().join("c.key"))?;
+        let dev = state
+            .devices
+            .lock()
+            .unwrap()
+            .register(client_id.public_key, "viewer")?;
+        let srv_state = state.clone();
+        let srv_task = tokio::spawn(async move {
+            let _ = serve_on_listener(srv_state, listener).await;
+        });
+
+        let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
+        // Global read-only policy denies writer grant and blocks 'K' takeover.
+        state.default_read_only.store(true, Ordering::Release);
+        let (cfg, _) = tls::build_client_config(&client_id, Some(state.identity.public_key), None)?;
+        let tcp = TcpStream::connect(addr).await?;
+        let tls = TlsConnector::from(cfg)
+            .connect(tls::server_name(), tcp)
+            .await?;
+        let mut conn =
+            yamux::Connection::new(tls.compat(), yamux::Config::default(), yamux::Mode::Client);
+        let mut term = std::future::poll_fn(|cx| conn.poll_new_outbound(cx)).await?;
+        let driver = tokio::spawn(async move {
+            while let Some(Ok(_)) = std::future::poll_fn(|cx| conn.poll_next_inbound(cx)).await {}
+        });
+        term.write_all(&[wire::STREAM_TERMINAL]).await?;
+        wire::write_wire_json(
+            &mut term,
+            &TerminalOpenReq {
+                host_id: state.host_id.clone(),
+                remote_project_id: proj.id.clone(),
+                mode: TerminalOpenMode::Spawn {
+                    tool: shell.into(),
+                    resume_native_id: None,
+                },
+                cols: 80,
+                rows: 24,
+                read_only: false,
+            },
+        )
+        .await?;
+        let open_resp: TerminalOpenResp = wire::read_wire_json(&mut term).await?;
+        assert!(!open_resp.writable, "global read-only must deny writer");
+        wire::write_wire_frame(&mut term, b"K").await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut saw_denied = false;
+        while tokio::time::Instant::now() < deadline {
+            let f = tokio::time::timeout(Duration::from_secs(2), wire::read_wire_frame(&mut term))
+                .await??;
+            if f == vec![b'C', 0] {
+                saw_denied = true;
+                break;
+            }
+        }
+        assert!(saw_denied, "server must reject K takeover with C(0)");
+        let _ = wire::write_wire_frame(&mut term, b"D").await;
+        driver.abort();
+
+        // Device-level read-only also denies writer when global policy is RW.
+        state.default_read_only.store(false, Ordering::Release);
+        state.devices.lock().unwrap().set_read_only(&dev.id, true)?;
+        let (cfg2, _) =
+            tls::build_client_config(&client_id, Some(state.identity.public_key), None)?;
+        let tcp2 = TcpStream::connect(addr).await?;
+        let tls2 = TlsConnector::from(cfg2)
+            .connect(tls::server_name(), tcp2)
+            .await?;
+        let mut conn2 =
+            yamux::Connection::new(tls2.compat(), yamux::Config::default(), yamux::Mode::Client);
+        let mut term2 = std::future::poll_fn(|cx| conn2.poll_new_outbound(cx)).await?;
+        let driver2 = tokio::spawn(async move {
+            while let Some(Ok(_)) = std::future::poll_fn(|cx| conn2.poll_next_inbound(cx)).await {}
+        });
+        term2.write_all(&[wire::STREAM_TERMINAL]).await?;
+        wire::write_wire_json(
+            &mut term2,
+            &TerminalOpenReq {
+                host_id: state.host_id.clone(),
+                remote_project_id: proj.id,
+                mode: TerminalOpenMode::Attach {
+                    session_id: open_resp.session_id,
+                    last_acked_seq: 0,
+                },
+                cols: 80,
+                rows: 24,
+                read_only: false,
+            },
+        )
+        .await?;
+        let resp2: TerminalOpenResp = wire::read_wire_json(&mut term2).await?;
+        assert!(!resp2.writable, "per-device read-only must deny writer");
+        let _ = wire::write_wire_frame(&mut term2, b"T").await;
+        driver2.abort();
+        srv_task.abort();
+        Ok(())
     }
 }

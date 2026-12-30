@@ -27,6 +27,17 @@ pub struct AgentPrefs {
     pub password_mode: PasswordMode,
     #[serde(default)]
     pub fixed_password: Option<String>,
+    #[serde(default)]
+    pub incoming_read_only: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ControlledDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub last_seen_ms: i64,
+    pub read_only: bool,
+    pub online: bool,
 }
 
 impl Default for AgentPrefs {
@@ -36,6 +47,7 @@ impl Default for AgentPrefs {
             port: DEFAULT_PORT,
             password_mode: PasswordMode::Temp,
             fixed_password: None,
+            incoming_read_only: false,
         }
     }
 }
@@ -95,6 +107,10 @@ impl EmbeddedAgent {
         }
         let initial_addr = SocketAddr::new(bind_ip, prefs.port);
         let state = AgentState::load(data_dir, initial_addr)?;
+        state.default_read_only.store(
+            prefs.incoming_read_only,
+            std::sync::atomic::Ordering::Release,
+        );
 
         // Initialize access password (temp random 8-digit or saved fixed password).
         {
@@ -278,7 +294,7 @@ impl EmbeddedAgent {
         Ok(trimmed)
     }
 
-    pub fn add_projects(&self, rows: &[(String, String)]) -> usize {
+    pub fn add_projects_with_ids(&self, rows: &[(u64, String, String)]) -> usize {
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut store = inner
             .state
@@ -286,16 +302,125 @@ impl EmbeddedAgent {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let mut added = 0usize;
-        for (dir, name) in rows {
+        for (host_id, dir, name) in rows {
             if dir.is_empty() {
                 continue;
             }
             let opt_name = (!name.is_empty()).then(|| name.clone());
-            if store.add(Path::new(dir), opt_name, false).is_ok() {
+            if store
+                .add_with_host_id(Path::new(dir), opt_name, Some(*host_id), false)
+                .is_ok()
+            {
                 added += 1;
             }
         }
         added
+    }
+
+    pub fn bound_project_ids(&self) -> Vec<u64> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .state
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list()
+            .iter()
+            .filter_map(|p| p.host_project_id)
+            .collect()
+    }
+
+    pub fn clear_projects(&self) -> Result<usize> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = inner
+            .state
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear()?;
+        Ok(removed)
+    }
+
+    pub fn incoming_read_only(&self) -> bool {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.prefs.incoming_read_only
+    }
+
+    pub fn set_incoming_read_only(&self, read_only: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.prefs.incoming_read_only = read_only;
+        inner
+            .state
+            .default_read_only
+            .store(read_only, std::sync::atomic::Ordering::Release);
+        if read_only {
+            let ids: Vec<String> = inner
+                .state
+                .devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .list()
+                .iter()
+                .map(|d| d.id.clone())
+                .collect();
+            let mut devs = inner
+                .state
+                .devices
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for id in ids {
+                devs.kick_connections(&id);
+            }
+        }
+        Self::save_prefs(&inner);
+    }
+
+    pub fn controlled_devices(&self) -> Vec<ControlledDeviceInfo> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let store = inner
+            .state
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<ControlledDeviceInfo> = store
+            .list()
+            .iter()
+            .map(|d| ControlledDeviceInfo {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                last_seen_ms: d.last_seen_ms,
+                read_only: d.read_only,
+                online: store.is_online(&d.id),
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            b.online
+                .cmp(&a.online)
+                .then(b.last_seen_ms.cmp(&a.last_seen_ms))
+        });
+        list
+    }
+
+    pub fn set_device_read_only(&self, device_id: &str, read_only: bool) -> Result<bool> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = inner
+            .state
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_read_only(device_id, read_only)?;
+        Ok(ok)
+    }
+
+    pub fn revoke_device(&self, device_id: &str) -> Result<bool> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = inner
+            .state
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .revoke(device_id)?;
+        Ok(ok)
     }
 
     pub fn pair_uri(&self) -> Result<(String, String, u64)> {

@@ -112,11 +112,11 @@ impl SyncScope {
         if self.choices.is_some() {
             return if lang == Language::Chinese {
                 format!(
-                    "仅向 {plugin} 分享勾选项目的编号、名称和目录，并在本机 Core 登记和绑定。已授权设备可访问这些目录和历史；跳过已有冲突。"
+                    "仅向 {plugin} 分享勾选项目的编号、名称和目录。已授权设备可访问这些目录和历史；可随时在面板中调整。"
                 )
             } else {
                 format!(
-                    "Share only selected IDs, names and paths with {plugin} and bind them on this Core. Authorized devices can access these folders and history. Conflicts are skipped."
+                    "Share only selected project IDs, names and paths with {plugin}. Authorized devices can access these folders and history; you can adjust this anytime."
                 )
             };
         }

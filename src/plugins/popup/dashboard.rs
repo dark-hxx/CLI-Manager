@@ -477,6 +477,7 @@ impl Workspace {
                         }))
                         .into_any_element()
                 } else {
+                    let fg = if action.danger { p.red } else { p.blue };
                     row()
                         .id(("inline-link", index))
                         .flex_none()
@@ -486,7 +487,7 @@ impl Workspace {
                         .rounded(px(5.))
                         .cursor_pointer()
                         .hover(move |d| d.bg(rgb(p.hover)))
-                        .child(text(&action.label, 12.5, p.blue))
+                        .child(text(&action.label, 12.5, fg))
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             cx.stop_propagation();
                             ui.pick_plugin_row(index, cx);
@@ -831,13 +832,16 @@ impl Workspace {
                         .min_h(px(28.))
                         .items_center()
                         .child(
-                            text(&info.label, 12.5, p.sub)
-                                .flex_none()
+                            text(&info.label, 12.5, p.text)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .min_w_0()
+                                .max_w(relative(0.42))
+                                .truncate()
                                 .id(format!("{key}-label"))
                                 .tooltip(p.tip(info.label.clone())),
                         )
                         .child(
-                            text(&value, 12.5, p.text)
+                            text(&value, 12., p.sub)
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()

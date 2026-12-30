@@ -225,7 +225,12 @@ impl Contributions {
             ensure!(
                 matches!(
                     m.location.as_str(),
-                    "file.context" | "terminal.context" | CARD | "palette" | "plugin-menu"
+                    "file.context"
+                        | "terminal.context"
+                        | CARD
+                        | "palette"
+                        | "plugin-menu"
+                        | "sidebar"
                 ) && commands.contains(&m.command)
                     && menus.insert((&m.location, &m.command)),
                 "无效的菜单声明 / Invalid menu registration"

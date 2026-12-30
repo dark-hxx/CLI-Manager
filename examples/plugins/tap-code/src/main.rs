@@ -113,6 +113,7 @@ impl View {
             confirm,
             paste,
             icon: None,
+            danger: false,
         });
         self
     }

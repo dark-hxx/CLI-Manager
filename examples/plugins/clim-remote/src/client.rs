@@ -48,6 +48,15 @@ pub struct SavedHost {
     pub fingerprint_short: String,
     #[serde(default)]
     pub read_only: bool,
+    #[serde(default)]
+    pub last_connected_ms: i64,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -252,15 +261,33 @@ impl ClientEngine {
         st.emit_hosts();
     }
 
-    pub fn saved_hosts_detailed(&self) -> Vec<(RemoteHost, bool)> {
+    pub fn saved_hosts_detailed(&self) -> Vec<(RemoteHost, bool, i64)> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut list: Vec<(RemoteHost, bool)> = st
+        let mut list: Vec<(RemoteHost, bool, i64)> = st
             .hosts
             .values()
-            .map(|h| (h.to_dto(), h.saved.read_only))
+            .map(|h| (h.to_dto(), h.saved.read_only, h.saved.last_connected_ms))
             .collect();
-        list.sort_by(|(a, _), (b, _)| a.label.cmp(&b.label).then(a.host_id.cmp(&b.host_id)));
+        list.sort_by(|(a, _, ta), (b, _, tb)| {
+            let ao = a.state == RemoteHostState::Online;
+            let bo = b.state == RemoteHostState::Online;
+            bo.cmp(&ao)
+                .then(tb.cmp(ta))
+                .then(a.label.cmp(&b.label))
+                .then(a.host_id.cmp(&b.host_id))
+        });
         list
+    }
+
+    pub fn set_host_read_only(&self, host_id: &str, read_only: bool) -> Result<bool> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(h) = st.hosts.get_mut(host_id) else {
+            return Ok(false);
+        };
+        h.saved.read_only = read_only;
+        st.save_hosts()?;
+        st.emit_hosts();
+        Ok(true)
     }
 
     pub fn normalize_addr(raw: &str) -> Result<String> {
@@ -410,6 +437,7 @@ impl ClientEngine {
                 host_pk_hex: hex_encode_32(&host_pk),
                 fingerprint_short: pubkey_fingerprint_short(&host_pk),
                 read_only,
+                last_connected_ms: now_ms(),
             })
         })?;
         {
@@ -1141,9 +1169,11 @@ async fn connect_once(
             h.os = parse_remote_os(&server_hello.os);
             h.arch = server_hello.arch;
             h.saved.label = server_hello.host_label;
+            h.saved.last_connected_ms = now_ms();
             h.error = None;
             h.rpc_tx = Some(rpc_tx.clone());
             h.stream_tx = Some(stream_req_tx);
+            let _ = st.save_hosts();
             st.emit_hosts();
         }
     }

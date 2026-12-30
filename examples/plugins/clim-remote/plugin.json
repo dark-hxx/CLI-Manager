@@ -33,7 +33,7 @@
       "en-US": {
         "name": "LAN Remote",
         "description": "Connect to another clim-gpui or headless agent over LAN TLS 1.3 mTLS with remote projects, reconnectable terminals, conversation mode, and live stats.",
-        "command.manage": "Open remote panel"
+        "command.manage": "Remote Panel"
       }
     }
   },
@@ -41,7 +41,7 @@
     "commands": [
       {
         "id": "manage",
-        "title": "打开远程面板",
+        "title": "远程面板",
         "icon": "server",
         "action": {
           "type": "open-panel",
@@ -53,6 +53,7 @@
       }
     ],
     "menus": [
+      { "location": "sidebar", "command": "manage", "order": 10 },
       { "location": "plugin-card", "command": "manage", "order": 10 },
       { "location": "plugin-menu", "command": "manage" },
       { "location": "palette", "command": "manage" }

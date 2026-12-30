@@ -1,10 +1,18 @@
 //! Remote-desktop-style dual-card control panel for `clim-remote`.
 //!
-//! Left card ("本桌面 / This Desktop"): auto-started LAN endpoint (`IP:Port`) with
-//! one-click copy, interface IP dropdown switcher, port editor, temp/fixed password
-//! controls, QR pairing option, and native multi-project sharing (`workspace.all`).
-//! Right card ("远程桌面 / Remote Connect"): `IP[:Port]` (or pairing URI), password,
-//! read-only ("仅观看") toggle, primary Connect button, and paired hosts list.
+//! Top row:
+//! - Left card ("本桌面 / This Desktop"): auto-started LAN endpoint (`IP:Port`) with
+//!   one-click copy, inline interface IP dropdown switcher, inline port editor,
+//!   temp/fixed password controls, incoming access permission toggle, and native
+//!   multi-project sharing (`workspace.all`).
+//! - Right card ("远程桌面 / Remote Connect"): `IP[:Port]` (or pairing URI), password,
+//!   read-only ("仅观看") toggle, and full-width Connect button.
+//!
+//! Bottom row:
+//! - Left card ("被控记录 / Incoming Control"): paired incoming devices with online
+//!   status, relative last-seen time, per-device permission toggle, and revoke.
+//! - Right card ("主控记录 / Outgoing Control"): saved outgoing hosts with status,
+//!   connect/disconnect toggle, per-host read-only toggle, and remove.
 use crate::{
     agent::{devices::PasswordMode, embedded::EmbeddedAgent},
     client::ClientEngine,
@@ -13,8 +21,11 @@ use crate::{
 use clim_plugin_sdk::{
     Choice, Control, Dashboard, DashboardDetails, DashboardRow, DashboardSection, Fields,
     HostContext, Live, Panel, PanelAction, Plugin, ProjectRef, Reply, Side,
+    bridge::workspace::RemoteHostState,
 };
 use std::{io, net::IpAddr};
+
+const MAX_RECORD_ROWS: usize = 5;
 
 pub struct RemotePanel {
     engine: ClientEngine,
@@ -28,6 +39,8 @@ pub struct RemotePanel {
     remote_addr_draft: String,
     remote_password_draft: String,
     remote_read_only: bool,
+    rendered_device_ids: Vec<String>,
+    rendered_host_ids: Vec<String>,
     notice: String,
 }
 
@@ -46,6 +59,8 @@ impl RemotePanel {
             remote_addr_draft: String::new(),
             remote_password_draft: String::new(),
             remote_read_only: false,
+            rendered_device_ids: Vec::new(),
+            rendered_host_ids: Vec::new(),
             notice: String::new(),
         }
     }
@@ -67,8 +82,44 @@ impl RemotePanel {
             .unwrap_or_else(|| "ip_0".into())
     }
 
-    fn render(&self) -> Reply {
+    fn rel_time(&self, ts_ms: i64) -> String {
+        if ts_ms <= 0 {
+            return String::new();
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(ts_ms);
+        let secs = ((now_ms - ts_ms).max(0)) / 1000;
+        if secs < 60 {
+            self.t("刚刚", "just now").into()
+        } else if secs < 3600 {
+            let m = secs / 60;
+            if self.zh {
+                format!("{m} 分钟前")
+            } else {
+                format!("{m}m ago")
+            }
+        } else if secs < 86_400 {
+            let h = secs / 3600;
+            if self.zh {
+                format!("{h} 小时前")
+            } else {
+                format!("{h}h ago")
+            }
+        } else {
+            let d = secs / 86_400;
+            if self.zh {
+                format!("{d} 天前")
+            } else {
+                format!("{d}d ago")
+            }
+        }
+    }
+
+    fn render(&mut self) -> Reply {
         let st = self.embedded.status();
+        let incoming_ro = self.embedded.incoming_read_only();
         let state_txt = if st.running {
             self.t("本机在线", "Online")
         } else {
@@ -89,7 +140,7 @@ impl RemotePanel {
             )
         };
 
-        let actions = vec![
+        let mut actions = vec![
             PanelAction {
                 id: "host.toggle_pw".into(),
                 label: if self.show_password {
@@ -100,6 +151,7 @@ impl RemotePanel {
                 confirm: false,
                 paste: false,
                 icon: Some(if self.show_password { "eye-off" } else { "eye" }.into()),
+                danger: false,
             },
             PanelAction {
                 id: "host.refresh_pw".into(),
@@ -107,6 +159,7 @@ impl RemotePanel {
                 confirm: false,
                 paste: false,
                 icon: Some("refresh".into()),
+                danger: false,
             },
             PanelAction {
                 id: "workspace.all".into(),
@@ -114,6 +167,7 @@ impl RemotePanel {
                 confirm: true,
                 paste: false,
                 icon: None,
+                danger: false,
             },
             PanelAction {
                 id: if st.running {
@@ -129,6 +183,7 @@ impl RemotePanel {
                 confirm: false,
                 paste: false,
                 icon: None,
+                danger: false,
             },
             PanelAction {
                 id: "host.qr".into(),
@@ -140,6 +195,7 @@ impl RemotePanel {
                 confirm: false,
                 paste: false,
                 icon: None,
+                danger: false,
             },
             PanelAction {
                 id: "host.refresh_if".into(),
@@ -147,6 +203,7 @@ impl RemotePanel {
                 confirm: false,
                 paste: false,
                 icon: None,
+                danger: false,
             },
             PanelAction {
                 id: "client.connect".into(),
@@ -154,6 +211,7 @@ impl RemotePanel {
                 confirm: false,
                 paste: false,
                 icon: None,
+                danger: false,
             },
             PanelAction {
                 id: "client.refresh".into(),
@@ -161,6 +219,7 @@ impl RemotePanel {
                 confirm: false,
                 paste: false,
                 icon: None,
+                danger: false,
             },
         ];
 
@@ -176,6 +235,11 @@ impl RemotePanel {
             }
         } else {
             "••••••••".into()
+        };
+        let perm_value = if incoming_ro {
+            self.t("仅允许观看", "View only")
+        } else {
+            self.t("允许控制", "Control allowed")
         };
         let left_rows = vec![
             DashboardRow {
@@ -198,6 +262,14 @@ impl RemotePanel {
                     "host.refresh_pw".into(),
                     "host.fixed_pw".into(),
                 ],
+            },
+            DashboardRow {
+                label: self.t("接入权限", "Access Policy").into(),
+                value: perm_value.into(),
+                action: None,
+                copy: false,
+                copy_value: None,
+                inline: vec!["host.perm".into()],
             },
             DashboardRow {
                 label: self.t("共享项目", "Shared Projects").into(),
@@ -235,6 +307,7 @@ impl RemotePanel {
             PasswordMode::Temp => "temp",
             PasswordMode::Fixed => "fixed",
         };
+        let selected_perm = if incoming_ro { "ro" } else { "rw" };
 
         let controls = vec![
             Control::Choice {
@@ -267,6 +340,32 @@ impl RemotePanel {
                         value: "fixed".into(),
                         label: self.t("固定密码", "Fixed").into(),
                         detail: Some(self.t("自定义长期密码", "Custom persistent").into()),
+                    },
+                ],
+            },
+            Control::Choice {
+                id: "host.perm".into(),
+                label: self.t("切换", "Switch").into(),
+                selected: selected_perm.into(),
+                options: vec![
+                    Choice {
+                        value: "rw".into(),
+                        label: self.t("允许控制", "Allow control").into(),
+                        detail: Some(
+                            self.t(
+                                "已授权设备可输入与接管终端",
+                                "Devices may control terminals",
+                            )
+                            .into(),
+                        ),
+                    },
+                    Choice {
+                        value: "ro".into(),
+                        label: self.t("仅允许观看", "View only").into(),
+                        detail: Some(
+                            self.t("强制所有连入设备为只读", "Force all incoming read-only")
+                                .into(),
+                        ),
                     },
                 ],
             },
@@ -318,7 +417,7 @@ impl RemotePanel {
             },
         ];
 
-        let left_menu = vec![
+        let mut left_menu = vec![
             if st.running {
                 "host.stop".into()
             } else {
@@ -331,57 +430,181 @@ impl RemotePanel {
             "host.ip".into(),
             "host.port".into(),
             "host.pw_mode".into(),
+            "host.perm".into(),
             "host.fixed_pw".into(),
             "host.toggle_pw".into(),
             "host.refresh_pw".into(),
             "workspace.all".into(),
         ];
+        if st.project_count > 0 {
+            actions.push(PanelAction {
+                id: "host.clear_projects".into(),
+                label: self.t("清空共享项目", "Clear shared projects").into(),
+                confirm: false,
+                paste: false,
+                icon: None,
+                danger: true,
+            });
+            left_menu.push("host.clear_projects".into());
+        }
         left_items.extend(left_menu.clone());
 
-        let hosts = self.engine.saved_hosts_detailed();
-        let right_rows: Vec<DashboardRow> = hosts
+        // Bottom-left card: 被控记录 / Incoming control devices + live permissions.
+        let devices = self.embedded.controlled_devices();
+        self.rendered_device_ids = devices
             .iter()
-            .take(8)
-            .map(|(h, ro)| {
-                let state = match h.state {
-                    clim_plugin_sdk::bridge::workspace::RemoteHostState::Online => {
-                        self.t("在线", "Online")
-                    }
-                    clim_plugin_sdk::bridge::workspace::RemoteHostState::Connecting => {
-                        self.t("连接中", "Connecting")
-                    }
-                    clim_plugin_sdk::bridge::workspace::RemoteHostState::AuthRevoked => {
-                        self.t("已撤权", "Revoked")
-                    }
-                    clim_plugin_sdk::bridge::workspace::RemoteHostState::Incompatible => {
-                        self.t("不兼容", "Mismatch")
-                    }
-                    clim_plugin_sdk::bridge::workspace::RemoteHostState::Offline => {
-                        self.t("离线", "Offline")
-                    }
-                };
-                let mode = if *ro {
-                    format!(" · {}", self.t("仅观看", "RO"))
-                } else {
-                    String::new()
-                };
-                DashboardRow {
-                    label: h.label.clone(),
-                    value: format!("{} · {state}{mode}", h.endpoint_hint),
-                    action: None,
-                    copy: false,
-                    copy_value: None,
-                    inline: Vec::new(),
-                }
-            })
+            .take(MAX_RECORD_ROWS)
+            .map(|d| d.id.clone())
             .collect();
+        let mut dev_rows = Vec::new();
+        let mut dev_items = Vec::new();
+        for (i, d) in devices.iter().take(MAX_RECORD_ROWS).enumerate() {
+            let status_txt = if d.online {
+                self.t("在线", "Online")
+            } else {
+                self.t("离线", "Offline")
+            };
+            let mode_txt = if d.read_only || incoming_ro {
+                self.t("仅观看", "RO")
+            } else {
+                self.t("可控", "RW")
+            };
+            let rel = self.rel_time(d.last_seen_ms);
+            let value = if rel.is_empty() {
+                format!("{status_txt} · {mode_txt}")
+            } else {
+                format!("{status_txt} · {mode_txt} · {rel}")
+            };
+            let perm_id = format!("dev.perm.{i}");
+            let revoke_id = format!("dev.revoke.{i}");
+            actions.push(PanelAction {
+                id: perm_id.clone(),
+                label: if d.read_only {
+                    self.t("允许控制", "Allow").into()
+                } else {
+                    self.t("仅观看", "RO").into()
+                },
+                confirm: false,
+                paste: false,
+                icon: None,
+                danger: false,
+            });
+            actions.push(PanelAction {
+                id: revoke_id.clone(),
+                label: self.t("撤权", "Revoke").into(),
+                confirm: false,
+                paste: false,
+                icon: None,
+                danger: true,
+            });
+            dev_items.push(perm_id.clone());
+            dev_items.push(revoke_id.clone());
+            dev_rows.push(DashboardRow {
+                label: d.name.clone(),
+                value,
+                action: None,
+                copy: false,
+                copy_value: None,
+                inline: vec![perm_id, revoke_id],
+            });
+        }
+        let dev_body = if dev_rows.is_empty() {
+            self.t("暂无连入设备记录", "No incoming devices yet").into()
+        } else {
+            String::new()
+        };
+
+        // Bottom-right card: 主控记录 / Outgoing control hosts + live permissions.
+        let hosts = self.engine.saved_hosts_detailed();
+        self.rendered_host_ids = hosts
+            .iter()
+            .take(MAX_RECORD_ROWS)
+            .map(|(h, _, _)| h.host_id.clone())
+            .collect();
+        let mut out_rows = Vec::new();
+        let mut out_items = Vec::new();
+        for (i, (h, ro, ts)) in hosts.iter().take(MAX_RECORD_ROWS).enumerate() {
+            let state = match h.state {
+                RemoteHostState::Online => self.t("在线", "Online"),
+                RemoteHostState::Connecting => self.t("连接中", "Connecting"),
+                RemoteHostState::AuthRevoked => self.t("已撤权", "Revoked"),
+                RemoteHostState::Incompatible => self.t("不兼容", "Mismatch"),
+                RemoteHostState::Offline => self.t("离线", "Offline"),
+            };
+            let mode = if *ro {
+                self.t("仅观看", "RO")
+            } else {
+                self.t("可控", "RW")
+            };
+            let rel = self.rel_time(*ts);
+            let value = if rel.is_empty() {
+                format!("{} · {state} · {mode}", h.endpoint_hint)
+            } else {
+                format!("{} · {state} · {mode} · {rel}", h.endpoint_hint)
+            };
+            let conn_id = format!("out.conn.{i}");
+            let perm_id = format!("out.perm.{i}");
+            let del_id = format!("out.del.{i}");
+            let is_active = matches!(
+                h.state,
+                RemoteHostState::Online | RemoteHostState::Connecting
+            );
+            actions.push(PanelAction {
+                id: conn_id.clone(),
+                label: if is_active {
+                    self.t("断开", "Drop").into()
+                } else {
+                    self.t("连接", "Join").into()
+                },
+                confirm: false,
+                paste: false,
+                icon: None,
+                danger: false,
+            });
+            actions.push(PanelAction {
+                id: perm_id.clone(),
+                label: if *ro {
+                    self.t("可控", "RW").into()
+                } else {
+                    self.t("仅观看", "RO").into()
+                },
+                confirm: false,
+                paste: false,
+                icon: None,
+                danger: false,
+            });
+            actions.push(PanelAction {
+                id: del_id.clone(),
+                label: self.t("移除", "Remove").into(),
+                confirm: false,
+                paste: false,
+                icon: None,
+                danger: true,
+            });
+            out_items.push(conn_id.clone());
+            out_items.push(perm_id.clone());
+            out_items.push(del_id.clone());
+            out_rows.push(DashboardRow {
+                label: h.label.clone(),
+                value,
+                action: None,
+                copy: false,
+                copy_value: None,
+                inline: vec![conn_id, perm_id, del_id],
+            });
+        }
+        let out_body = if out_rows.is_empty() {
+            self.t("暂无主动连接记录", "No outgoing hosts yet").into()
+        } else {
+            String::new()
+        };
+
         let right_body = self
             .t(
                 "输入 IP 或域名，可指定端口",
                 "Enter IP or host, optional port",
             )
             .to_owned();
-
         let right_menu = vec!["client.refresh".into()];
         let right_items = vec![
             "remote.addr".into(),
@@ -399,7 +622,7 @@ impl RemotePanel {
             actions,
         };
 
-        let mut sections = vec![
+        let sections = vec![
             DashboardSection {
                 side: Side::Left,
                 title: self.t("本桌面", "This Desktop").into(),
@@ -431,25 +654,36 @@ impl RemotePanel {
                     project: false,
                 }),
             },
-        ];
-        if !right_rows.is_empty() {
-            sections.push(DashboardSection {
-                side: Side::Right,
-                title: self.t("已配对主机", "Paired Hosts").into(),
-                body: String::new(),
-                items: Vec::new(),
+            DashboardSection {
+                side: Side::Left,
+                title: self.t("被控记录", "Incoming Control").into(),
+                body: dev_body,
+                items: dev_items,
                 qr: false,
-                details: Some(DashboardDetails {
-                    rows: right_rows,
+                details: (!dev_rows.is_empty()).then_some(DashboardDetails {
+                    rows: dev_rows,
                     menu: Vec::new(),
                     primary: None,
                     project: false,
                 }),
-            });
-        }
+            },
+            DashboardSection {
+                side: Side::Right,
+                title: self.t("主控记录", "Outgoing Control").into(),
+                body: out_body,
+                items: out_items,
+                qr: false,
+                details: (!out_rows.is_empty()).then_some(DashboardDetails {
+                    rows: out_rows,
+                    menu: Vec::new(),
+                    primary: None,
+                    project: false,
+                }),
+            },
+        ];
 
         let live = Live {
-            bound_projects: Vec::new(),
+            bound_projects: self.embedded.bound_project_ids(),
             busy: false,
             poll: Some("poll".into()),
             expires_at: self.show_qr.then_some(self.pair_expires_ms).flatten(),
@@ -494,12 +728,12 @@ impl Plugin for RemotePanel {
     }
 
     fn exchange(&mut self, rows: Vec<ProjectRef>) -> io::Result<()> {
-        let pairs: Vec<(String, String)> = rows
+        let triples: Vec<(u64, String, String)> = rows
             .into_iter()
             .filter(|r| !r.path.is_empty())
-            .map(|r| (r.path, r.name))
+            .map(|r| (r.id, r.path, r.name))
             .collect();
-        let added = self.embedded.add_projects(&pairs);
+        let added = self.embedded.add_projects_with_ids(&triples);
         self.notice = format!(
             "{} {added} {}",
             self.t("已共享", "Shared"),
@@ -571,10 +805,26 @@ impl Plugin for RemotePanel {
                             .into(),
                         PasswordMode::Fixed => self
                             .t(
-                                "已切换为固定密码（可下方自定义）",
+                                "已切换为固定密码（可右侧编辑）",
                                 "Switched to fixed password",
                             )
                             .into(),
+                    };
+                }
+            }
+            "host.perm" => {
+                if let Some(mode) = text {
+                    let ro = mode == "ro";
+                    self.embedded.set_incoming_read_only(ro);
+                    self.notice = if ro {
+                        self.t(
+                            "接入权限已设为仅观看（现有连接将重连生效）",
+                            "Incoming policy set to view-only",
+                        )
+                        .into()
+                    } else {
+                        self.t("接入权限已设为允许控制", "Incoming policy set to control")
+                            .into()
                     };
                 }
             }
@@ -594,18 +844,24 @@ impl Plugin for RemotePanel {
             "host.toggle_pw" => {
                 self.show_password = !self.show_password;
             }
-            "host.copy_pw" => {
-                let pw = self.embedded.status().password;
-                if !pw.is_empty() && pw.len() <= 120 {
-                    return Ok(Reply::Copy(pw));
-                }
-            }
             "host.refresh_pw" => {
                 self.embedded.refresh_password();
                 self.notice = self
                     .t("已生成新的临时密码", "Generated new temporary password")
                     .into();
             }
+            "host.clear_projects" => match self.embedded.clear_projects() {
+                Ok(n) => {
+                    self.notice = format!(
+                        "{} {n} {}",
+                        self.t("已清空", "Cleared"),
+                        self.t("个共享项目", "shared project(s)")
+                    );
+                }
+                Err(e) => {
+                    self.notice = format!("{}: {e}", self.t("清空失败", "Clear failed"));
+                }
+            },
             "host.start" => match self.embedded.start_listener() {
                 Ok(ep) => {
                     self.notice = format!("{}: {ep}", self.t("本机已开始监听", "Listening on"));
@@ -694,7 +950,115 @@ impl Plugin for RemotePanel {
                 }
             }
             "client.refresh" | "poll" => {}
-            _ => {}
+            other => {
+                if let Some(idx) = other
+                    .strip_prefix("dev.perm.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(dev_id) = self.rendered_device_ids.get(idx).cloned() {
+                        let cur_ro = self
+                            .embedded
+                            .controlled_devices()
+                            .into_iter()
+                            .find(|d| d.id == dev_id)
+                            .is_some_and(|d| d.read_only);
+                        match self.embedded.set_device_read_only(&dev_id, !cur_ro) {
+                            Ok(true) => {
+                                self.notice = if !cur_ro {
+                                    self.t("已设为仅观看", "Device set to view-only").into()
+                                } else {
+                                    self.t("已允许该设备控制", "Device allowed to control")
+                                        .into()
+                                };
+                            }
+                            Ok(false) => {}
+                            Err(e) => {
+                                self.notice =
+                                    format!("{}: {e}", self.t("修改权限失败", "Update failed"));
+                            }
+                        }
+                    }
+                } else if let Some(idx) = other
+                    .strip_prefix("dev.revoke.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(dev_id) = self.rendered_device_ids.get(idx).cloned() {
+                        match self.embedded.revoke_device(&dev_id) {
+                            Ok(true) => {
+                                self.notice = self.t("已撤销该设备权限", "Device revoked").into();
+                            }
+                            Ok(false) => {}
+                            Err(e) => {
+                                self.notice =
+                                    format!("{}: {e}", self.t("撤权失败", "Revoke failed"));
+                            }
+                        }
+                    }
+                } else if let Some(idx) = other
+                    .strip_prefix("out.conn.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(host_id) = self.rendered_host_ids.get(idx).cloned() {
+                        let active = self
+                            .engine
+                            .saved_hosts()
+                            .into_iter()
+                            .find(|h| h.host_id == host_id)
+                            .is_some_and(|h| {
+                                matches!(
+                                    h.state,
+                                    RemoteHostState::Online | RemoteHostState::Connecting
+                                )
+                            });
+                        if active {
+                            self.engine.disconnect_host(&host_id);
+                            self.notice = self.t("已断开连接", "Disconnected").into();
+                        } else {
+                            self.engine.connect_host(&host_id);
+                            self.notice = self.t("正在重新连接…", "Reconnecting…").into();
+                        }
+                    }
+                } else if let Some(idx) = other
+                    .strip_prefix("out.perm.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(host_id) = self.rendered_host_ids.get(idx).cloned() {
+                        let cur_ro = self
+                            .engine
+                            .saved_hosts_detailed()
+                            .into_iter()
+                            .find(|(h, _, _)| h.host_id == host_id)
+                            .is_some_and(|(_, ro, _)| ro);
+                        match self.engine.set_host_read_only(&host_id, !cur_ro) {
+                            Ok(true) => {
+                                self.notice = if !cur_ro {
+                                    self.t("已设为仅观看模式", "Switched to view-only").into()
+                                } else {
+                                    self.t("已设为可控制模式", "Switched to interactive").into()
+                                };
+                            }
+                            Ok(false) => {}
+                            Err(e) => {
+                                self.notice =
+                                    format!("{}: {e}", self.t("切换失败", "Switch failed"));
+                            }
+                        }
+                    }
+                } else if let Some(idx) = other
+                    .strip_prefix("out.del.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    && let Some(host_id) = self.rendered_host_ids.get(idx).cloned()
+                {
+                    match self.engine.remove_host(&host_id) {
+                        Ok(()) => {
+                            self.notice = self.t("已移除主控记录", "Removed host").into();
+                        }
+                        Err(e) => {
+                            self.notice = format!("{}: {e}", self.t("移除失败", "Remove failed"));
+                        }
+                    }
+                }
+            }
         }
         Ok(self.render())
     }

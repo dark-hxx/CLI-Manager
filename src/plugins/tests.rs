@@ -10,6 +10,58 @@ use std::{
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 #[test]
+fn sidebar_menu_mount_appears_on_enable_and_vanishes_on_disable_or_uninstall() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut m: Manifest = serde_json::from_value(serde_json::json!({
+        "id":"example.sidebar","name":"Sidebar Demo","version":"1.0.0","apiVersion":1,
+        "type":"declarative","target":"universal","entry":"panel.json","files":{},
+        "requires":["commands.v2"],
+        "contributes":{
+            "commands":[{"id":"open","title":"Open panel","icon":"server","action":{"notify":"ok"}}],
+            "menus":[{"location":"sidebar","command":"open","order":10}]
+        }
+    }))?;
+    m.contributes.validate(m.kind)?;
+    m.validate_declarations()?;
+    let payload = b"{}";
+    m.files.insert(
+        "panel.json".into(),
+        format!("{:x}", Sha256::digest(payload)),
+    );
+    let pkg_path = root.path().join("sidebar.fdplug");
+    {
+        let mut zip = ZipWriter::new(fs::File::create(&pkg_path)?);
+        let manifest_bytes = serde_json::to_vec(&m)?;
+        zip.start_file("manifest.json", SimpleFileOptions::default())?;
+        zip.write_all(&manifest_bytes)?;
+        zip.start_file("panel.json", SimpleFileOptions::default())?;
+        zip.write_all(payload)?;
+        zip.finish()?;
+    }
+    let mut host = Host::load(Store::new(root.path(), None))?;
+    let preview = host.inspect(&pkg_path)?;
+    host.apply(Action::Install, Some(preview), true)?;
+    let mut panel = super::Panel::default();
+    panel.items = host.items();
+    assert!(panel.commands_at("sidebar", English).is_empty());
+    host.apply(Action::Enable("example.sidebar".into()), None, true)?;
+    panel.items = host.items();
+    let mounted = panel.commands_at("sidebar", English);
+    assert_eq!(mounted.len(), 1);
+    assert_eq!(mounted[0].title, "Open panel");
+    host.apply(Action::Disable("example.sidebar".into()), None, true)?;
+    panel.items = host.items();
+    assert!(panel.commands_at("sidebar", English).is_empty());
+    host.apply(Action::Enable("example.sidebar".into()), None, true)?;
+    panel.items = host.items();
+    assert_eq!(panel.commands_at("sidebar", English).len(), 1);
+    host.apply(Action::Uninstall("example.sidebar".into()), None, true)?;
+    panel.items = host.items();
+    assert!(panel.commands_at("sidebar", English).is_empty());
+    Ok(())
+}
+
+#[test]
 fn dashboard_entry_uses_only_the_declared_native_primary_command() -> Result<()> {
     let mut m: Manifest = serde_json::from_value(serde_json::json!({
         "id":"example.console", "name":"Console", "version":"2.0.0", "apiVersion":1,

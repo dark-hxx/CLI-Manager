@@ -65,6 +65,7 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
             confirm: true,
             paste: true,
             icon: None,
+            danger: false,
         }],
     };
     hello.show_panel(Some(1), &spec);

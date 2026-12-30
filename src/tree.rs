@@ -1166,6 +1166,12 @@ impl Workspace {
                 .active(move |style| style.bg(rgb(p.pressed)))
                 .tooltip(p.tip(tip))
         };
+        let sidebar_plugins: Vec<_> = self
+            .plugins
+            .commands_at("sidebar", self.lang())
+            .into_iter()
+            .take(4)
+            .collect();
         row()
             .flex_none()
             .py(px(if compact { 8. } else { 10. }))
@@ -1173,6 +1179,35 @@ impl Workspace {
             .px(px(if narrow { 6. } else { 10. }))
             .justify_end()
             .when(compact, |el| el.flex_col().gap(px(6.)))
+            .children(sidebar_plugins.into_iter().enumerate().map(|(i, s)| {
+                let tip = format!("{} · {}", s.title, s.name);
+                let glyph = s.glyph;
+                let plugin_id = s.plugin.clone();
+                let click_s = s.clone();
+                row()
+                    .id(("sidebar-plugin", i))
+                    .size(px(28.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .when(self.prefs.light, |el| {
+                        el.border_1().border_color(gpui::rgba(p.blue << 8 | 0x2e))
+                    })
+                    .justify_center()
+                    .cursor_pointer()
+                    .active(move |style| style.bg(rgb(p.pressed)))
+                    .hover(move |el| el.bg(gpui::rgba(p.blue << 8 | 0x24)))
+                    .tooltip(p.tip(tip))
+                    .child(p.home(glyph, 16., p.blue))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                            ui.open_plugin_menu(&plugin_id, e.position, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.invoke_plugin(click_s.clone(), cx);
+                    }))
+            }))
             .child(
                 action(
                     "sidebar-usage",

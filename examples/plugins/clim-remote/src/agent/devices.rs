@@ -27,6 +27,8 @@ pub struct DeviceRecord {
     pub fingerprint_short: String,
     pub paired_at_ms: i64,
     pub last_seen_ms: i64,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -126,6 +128,7 @@ impl DeviceStore {
             fingerprint_short: pubkey_fingerprint_short(&pk),
             paired_at_ms: ts,
             last_seen_ms: ts,
+            read_only: false,
         };
         self.devices.push(rec.clone());
         self.authorized_pks
@@ -160,6 +163,39 @@ impl DeviceStore {
                 self.active_conns.remove(device_id);
             }
         }
+    }
+
+    pub fn is_online(&self, device_id: &str) -> bool {
+        self.active_conns
+            .get(device_id)
+            .is_some_and(|list| !list.is_empty())
+    }
+
+    pub fn is_read_only(&self, device_id: &str) -> bool {
+        self.devices
+            .iter()
+            .find(|d| d.id == device_id)
+            .is_some_and(|d| d.read_only)
+    }
+
+    pub fn kick_connections(&mut self, device_id: &str) {
+        if let Some(conns) = self.active_conns.remove(device_id) {
+            for (_, tx) in conns {
+                let _ = tx.send(true);
+            }
+        }
+    }
+
+    pub fn set_read_only(&mut self, device_id: &str, read_only: bool) -> Result<bool> {
+        let Some(dev) = self.devices.iter_mut().find(|d| d.id == device_id) else {
+            return Ok(false);
+        };
+        dev.read_only = read_only;
+        self.save()?;
+        if read_only {
+            self.kick_connections(device_id);
+        }
+        Ok(true)
     }
 
     /// Remove device from persistent registry, revoke its TLS public key,
@@ -505,5 +541,22 @@ mod tests {
                 .code,
             ErrorCode::PairLocked as i32
         );
+    }
+
+    #[test]
+    fn set_read_only_persists_and_kicks_active_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = DeviceStore::load(dir.path()).unwrap();
+        let rec = store.register([9u8; 32], "laptop").unwrap();
+        assert!(!rec.read_only);
+        let (_cid, rx) = store.register_connection(&rec.id);
+        assert!(store.is_online(&rec.id));
+        assert!(store.set_read_only(&rec.id, true).unwrap());
+        assert!(*rx.borrow(), "tightening to read_only must kick live conn");
+        assert!(store.is_read_only(&rec.id));
+        assert!(!store.is_online(&rec.id));
+
+        let reloaded = DeviceStore::load(dir.path()).unwrap();
+        assert!(reloaded.is_read_only(&rec.id));
     }
 }

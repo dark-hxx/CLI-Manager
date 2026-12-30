@@ -226,6 +226,7 @@ impl Workspace {
                     confirm: false,
                     paste: false,
                     icon: None,
+                    danger: false,
                 };
                 let owner = popup.owner.clone();
                 if popup.dashboard.is_some() {

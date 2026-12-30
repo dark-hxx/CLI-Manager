@@ -28,6 +28,7 @@ impl App {
                     confirm: true,
                     paste: false,
                     icon: None,
+                    danger: false,
                 },
             );
         }

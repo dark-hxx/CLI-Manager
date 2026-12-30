@@ -19,6 +19,8 @@ pub struct StoredProject {
     pub id: String,
     pub name: String,
     pub path: PathBuf,
+    #[serde(default)]
+    pub host_project_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -73,8 +75,24 @@ impl ProjectStore {
         name: Option<String>,
         allow_root: bool,
     ) -> Result<StoredProject> {
+        self.add_with_host_id(raw_dir, name, None, allow_root)
+    }
+
+    pub fn add_with_host_id(
+        &mut self,
+        raw_dir: &Path,
+        name: Option<String>,
+        host_project_id: Option<u64>,
+        allow_root: bool,
+    ) -> Result<StoredProject> {
         let canonical = validate_project_dir(raw_dir, allow_root)?;
-        if let Some(existing) = self.projects.iter().find(|p| p.path == canonical) {
+        if let Some(existing) = self.projects.iter_mut().find(|p| p.path == canonical) {
+            if let Some(hid) = host_project_id {
+                existing.host_project_id = Some(hid);
+                let out = existing.clone();
+                self.save()?;
+                return Ok(out);
+            }
             return Ok(existing.clone());
         }
         ensure!(self.projects.len() < 512, "project limit (512) reached");
@@ -88,10 +106,20 @@ impl ProjectStore {
             id: format!("p-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
             name: sanitize_label(&display_name, 80),
             path: canonical,
+            host_project_id,
         };
         self.projects.push(entry.clone());
         self.save()?;
         Ok(entry)
+    }
+
+    pub fn clear(&mut self) -> Result<usize> {
+        let removed = self.projects.len();
+        if removed > 0 {
+            self.projects.clear();
+            self.save()?;
+        }
+        Ok(removed)
     }
 
     pub fn remove(&mut self, id: &str) -> Result<bool> {
@@ -343,6 +371,26 @@ mod tests {
         let added = store.add(proj.path(), Some("demo".into()), false).unwrap();
         assert_eq!(added.name, "demo");
         assert!(store.remove(&added.id).unwrap());
+        assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn add_with_host_id_updates_existing_and_clear_empties_store() {
+        let data = tempfile::tempdir().unwrap();
+        let proj = tempfile::tempdir().unwrap();
+        let mut store = ProjectStore::load(data.path()).unwrap();
+        let first = store
+            .add_with_host_id(proj.path(), Some("alpha".into()), None, false)
+            .unwrap();
+        assert_eq!(first.host_project_id, None);
+        let updated = store
+            .add_with_host_id(proj.path(), Some("alpha".into()), Some(42), false)
+            .unwrap();
+        assert_eq!(updated.id, first.id);
+        assert_eq!(updated.host_project_id, Some(42));
+        let reloaded = ProjectStore::load(data.path()).unwrap();
+        assert_eq!(reloaded.list()[0].host_project_id, Some(42));
+        assert_eq!(store.clear().unwrap(), 1);
         assert!(store.list().is_empty());
     }
 

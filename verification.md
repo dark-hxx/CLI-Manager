@@ -1,3 +1,22 @@
+# Windows · 2026-12-30 · 侧栏专用入口、主/被控记录与实时权限控制（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`。宿主新增插件中立 `"sidebar"` 菜单挂载点（`contributions.rs`、`mounts.rs`、`plugin-sdk/validation.py`、`src/tree.rs` 侧栏底部、`src/dock.rs` 右侧工具轨、`src/settings.rs` 「设置 → 插件」下方），插件安装启用后自动呈现「远程面板」入口、停用/卸载即自动消失（零 `Box::leak`）；`PanelAction` 新增向后兼容 `danger: bool`（红字危险内联操作）；优化 `SyncScope::describe` 为插件中立措辞；`clim-remote` 补齐 `host_project_id` 绑定态回显（选择器显示「已绑定」）、清空共享项目、全局与单设备 `read_only` 服务端强校验（含拒绝 `'K'` 抢占与降权即时踢断重连）、左下「被控记录」（在线态、相对时间、逐设备「允许控制/仅观看」与「撤权」）及右下「主控记录」（在线态、相对时间、「连接/断开」、「可控/仅观看」与「移除」）。
+- **自动化验证（已通过）**：
+  - `cargo fmt --all -- --check`、`cargo fmt --manifest-path examples/plugins/clim-remote/Cargo.toml -- --check`：通过
+  - `cargo check --workspace`：通过（0 warning）
+  - `cargo test --workspace`：**1108 通过、0 失败、26 忽略**（0 warning；新增 `sidebar_menu_mount_appears_on_enable_and_vanishes_on_disable_or_uninstall`）
+  - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -- -D warnings`：**16 通过**、0 warning
+  - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -- -D warnings`：**30 通过**（新增 `set_read_only_persists_and_kicks_active_connections`、`add_with_host_id_updates_existing_and_clear_empties_store`、`server_enforces_read_only_and_blocks_takeover_for_device_or_global_policy`）、0 warning
+  - `cargo check --locked --manifest-path examples/plugins/tap-code/Cargo.toml`：通过（0 warning）
+  - `python plugin-sdk/plugin.py check/smoke/pack examples/plugins/clim-remote --output target/dist`：通过（`initialize / hostContext / ping / executeCommand / shutdown OK`）
+  - 真实 3 进程跨进程 E2E（`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored --nocapture`）：**2.80s 通过**
+  - 宿主中立性扫描：`src/**/*.rs`、`src/*.rs`、`plugin-sdk/src/*.rs` 搜索 `"clim-remote"` 为 **0 命中**
+- **发行产物（`target/dist/`）**：
+  - `fardock.clim-remote-0.1.0-windows-x64.fdplug`（`2186011` bytes）：`SHA256=8558F598FED0B5B4145916847B83C5513D41ABA3CB311C4CF9F9CED32FAF052C`
+  - `CLI-Manager_1.5.13_x64-setup.exe`（`14013037` bytes）：`SHA256=F50FC56B025291C23DFFF177B5865D103B7088398CAE1B51654CC24AFC30CF67`
+  - `CLI-Manager-V1.5.13-Windows-x64-portable.zip`（`20389293` bytes）：`SHA256=27913EB6D2A4FA7B83CA1D3C74ECBC40B5F184C2A042A3B553C42B1123275757`
+- **未验项**：实窗视觉检查（左侧栏底部/右侧轨/设置导航入口、四卡布局及浅深主题/窄窗、多台设备时的截断排版）、真实双机局域网联调与 macOS/Linux 实跑。
+
 # Windows · 2026-12-30 · 双卡控制面板视觉与交互打磨（TEMP）
 
 - **范围**：分支 `feat/lan-remote-plugin`。向后兼容扩展 `ui.panel.rows.v1`（全部新字段 `#[serde(default, skip_serializing_if = ...)]`）：`DashboardRow` 新增 `copy_value` / `inline`（最多 4 项同区控件，允许内联行省略 `label`）；`PanelAction` 与 `Control::Input` 新增安全白名单 `icon`（`eye`/`eye-off`/`refresh`/`edit`/`folder`/`copy`）；`Control::Input` 新增 `value`、`note`、`beside`（同区右侧并列开关）、`masked`。同步更新 `examples/plugins/tap-code` 6 处字面量保持默认行为零变化。面板视觉对齐极简远程桌面风格：去左侧竖条、标题与说明置于卡片顶部、复制框内联 `切换 IP` / `修改端口` / `临时密码 ▾` / 眼睛 / 刷新 / 编辑图标、右侧 `仅观看` 并列于 `远端 IP 或域名` 标签行、底部通栏主「连接」按钮、已配对主机独立列于右侧下方；双卡 `Control::Input` 支持预填与回车/「确定」直接提交（不再弹重复确认框，按钮 `confirm`/`paste` 与项目选择授权不变）。

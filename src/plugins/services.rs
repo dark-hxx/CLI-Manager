@@ -39,6 +39,8 @@ pub(super) struct PanelAction {
     pub paste: bool,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default)]
+    pub danger: bool,
 }
 
 #[derive(Deserialize)]
