@@ -732,6 +732,7 @@ impl Render for Workspace {
                 }
                 ui.resize_dock(e, cx);
                 ui.resize_sessions(e, cx);
+                ui.resize_chat_width(e, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -739,6 +740,7 @@ impl Render for Workspace {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
+                    ui.finish_chat_width_resize(cx);
                 }),
             )
             .on_mouse_up_out(
@@ -747,6 +749,7 @@ impl Render for Workspace {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
+                    ui.finish_chat_width_resize(cx);
                 }),
             )
             .on_key_down(cx.listener(Self::key_down))
@@ -913,7 +916,7 @@ impl Render for Workspace {
                 )
             })
             .when(
-                self.git.log_open() && self.page == Page::Desk && !layout.panel_hidden,
+                self.git.log_open() && self.page == Page::Desk && !self.effective_panel_hidden(),
                 |el| {
                     el.child(self.log_view(
                         self.frame_theme(),

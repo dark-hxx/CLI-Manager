@@ -16,23 +16,32 @@ use crate::{
         step::Action,
     },
     files::FileDrag,
-    settings::mix,
+    settings::{ChatWidth, MAX_CUSTOM_WIDTH, MIN_CUSTOM_WIDTH, ProcessDensity, mix},
     style::*,
     workspace::Workspace,
 };
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Canvas, Context, Div, ExternalPaths,
-    FollowMode, FontWeight, Stateful, TimedTransformation, Transformation, canvas, div, list,
-    point, prelude::*, px, relative, rgb, rgba,
+    Animation, AnimationExt, AnyElement, BoxShadow, Canvas, Context, CursorStyle, Div,
+    ExternalPaths, FollowMode, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Stateful,
+    TimedTransformation, Transformation, canvas, div, list, point, prelude::*, px, relative, rgb,
+    rgba,
 };
 use std::{ops::Range, sync::Arc, time::Duration};
 
-/// 内容栏最窄与最宽。窗口更宽时占大部分宽度，不在两侧留下大片空白。
-const COLUMN: f32 = 860.;
-const WIDE: f32 = 1560.;
-const SHARE: f32 = 0.86;
+/// 对话区左缘拖动自定义宽度的会话内状态。
+#[derive(Clone, Copy)]
+pub(crate) struct WidthDrag {
+    id: u64,
+    start_x: f32,
+    start_width: f32,
+    area_width: f32,
+    moved: bool,
+}
+
 /// 两侧留白，右侧的提问刻度也落在里面。
 const SIDE: f32 = 26.;
+/// 左缘自定义宽度竖线手柄的高度。
+const HANDLE_HEIGHT: f32 = 120.;
 /// 列表右侧滚动条的宽度。下方的卡片同样让出，左右边缘才对得齐。
 pub(super) const TRACK: f32 = 8.;
 /// 中断键的颜色，不跟主题。
@@ -211,6 +220,7 @@ impl Workspace {
                     .min_h_0()
                     .min_w_0()
                     .child(body)
+                    .children(self.chat_width_handle(id, view, p, cx))
                     .children(self.chat_rail(id, view, p, cx))
                     .children(self.chat_jump(id, view, p, cx)),
             )
@@ -471,7 +481,7 @@ impl Workspace {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(breadth(view)))
+                    .max_w(px(self.chat_breadth(view)))
                     .mx_auto()
                     .px(px(SIDE))
                     .when(index == 0, |el| el.pt(px(16.)))
@@ -533,7 +543,7 @@ impl Workspace {
         let text = view.composer.caption(&text, self.picture_word());
         Some(
             // 工作时下缘浮着状态胶囊，长句不能被它盖住。
-            column(view)
+            self.chat_column(view)
                 .items_end()
                 .gap(px(8.))
                 .pb(px(if view.working { 44. } else { self.pet_room(id) }))
@@ -734,7 +744,11 @@ impl Workspace {
                     )
                     .child(self.chat_link(id, self.t("在终端里答", "Answer in terminal"), p, cx)),
             );
-        Some(column(view).pb(px(self.pet_room(id))).child(card))
+        Some(
+            self.chat_column(view)
+                .pb(px(self.pet_room(id)))
+                .child(card),
+        )
     }
 
     /// 模型面板里的思考强度。
@@ -800,7 +814,7 @@ impl Workspace {
 
     fn chat_composer(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Div {
         if !view.alive {
-            return column(view).pb(px(12.)).child(
+            return self.chat_column(view).pb(px(12.)).child(
                 row()
                     .w_full()
                     .gap(px(10.))
@@ -960,7 +974,7 @@ impl Workspace {
             .children(self.chat_other_way(id, view, p, cx))
             .child(send);
         let focused = self.active() == Some(id);
-        column(view).pb(px(14.)).child(
+        self.chat_column(view).pb(px(14.)).child(
             div()
                 .relative()
                 .w_full()
@@ -1049,6 +1063,9 @@ impl Workspace {
     /// 卡片顶上一条：正在执行的那一步与已用时间。
     /// 输入框顶上的一行：正在跑的步骤，或刚做完的那一步。
     fn chat_running(&self, id: u64, view: &View, p: Theme) -> Option<Stateful<Div>> {
+        if self.chat_options().density == ProcessDensity::Concise {
+            return None;
+        }
         let snapshot = view.snapshot.as_ref().filter(|snapshot| {
             view.working && view.pending.is_none() && snapshot.progress == Progress::Working
         })?;
@@ -1208,6 +1225,241 @@ impl Workspace {
         })
         .detach();
     }
+    fn chat_breadth(&self, view: &View) -> f32 {
+        let conv = self.chat_options();
+        conv.width.resolve(view.width.get(), conv.custom_width)
+    }
+
+    fn chat_column(&self, view: &View) -> Div {
+        col()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .max_w(px(self.chat_breadth(view)))
+            .mx_auto()
+            .px(px(SIDE))
+    }
+
+    /// 鼠标悬浮在对话栏最左侧边缘时显示 120px 中间到两端渐变竖线，拖动可自定义宽窄。
+    fn chat_width_handle(
+        &self,
+        id: u64,
+        view: &View,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let pane = view.width.get();
+        if pane <= 0. {
+            return None;
+        }
+        let area_w = (pane - TRACK).max(0.);
+        let col_w = self.chat_breadth(view).min(area_w);
+        let content_left = ((area_w - col_w) * 0.5).max(0.) + SIDE;
+        let line_x = (content_left - 12.).max(6.);
+        let strip_left = (line_x - 10.).max(0.);
+        let dragging = self
+            .preferences
+            .chat_width_drag
+            .is_some_and(|drag| drag.id == id);
+        let visible = view.width_handle_hovered || dragging;
+        let mid_alpha = if dragging { 0xf0 } else { 0xb8 };
+        let line_w = if dragging { 3. } else { 2.5 };
+        let offset_x = (line_x - strip_left - line_w * 0.5).max(0.);
+        let (_, bounds_h) = view.width_handle_bounds.get();
+        let line_top = handle_top(view.width_handle_y, bounds_h);
+        let bounds_slot = view.width_handle_bounds.clone();
+        let fade = |from: u32, to: u32| {
+            gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(rgba((p.accent << 8) | from), 0.),
+                gpui::linear_color_stop(rgba((p.accent << 8) | to), 1.),
+            )
+        };
+        let pill = dragging.then(|| {
+            text(format!("{}px", self.chat_options().custom_width), 11., p.text)
+                .absolute()
+                .top(px(49.))
+                .left(px(line_w + 8.))
+                .whitespace_nowrap()
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.panel))
+                .shadow_sm()
+        });
+        Some(
+            div()
+                .id(("chat-width-handle", id))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(strip_left))
+                .w(px(22.))
+                .cursor(CursorStyle::ResizeLeftRight)
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            bounds_slot.set((
+                                f32::from(bounds.origin.y),
+                                f32::from(bounds.size.height),
+                            ));
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .when(visible, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(line_top))
+                            .left(px(offset_x))
+                            .w(px(line_w))
+                            .h(px(HANDLE_HEIGHT))
+                            .child(
+                                col()
+                                    .relative()
+                                    .size_full()
+                                    .child(
+                                        col()
+                                            .size_full()
+                                            .rounded_full()
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(HANDLE_HEIGHT * 0.5))
+                                                    .bg(fade(0x00, mid_alpha)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(HANDLE_HEIGHT * 0.5))
+                                                    .bg(fade(mid_alpha, 0x00)),
+                                            ),
+                                    )
+                                    .children(pill),
+                            ),
+                    )
+                })
+                .on_hover(cx.listener(move |ui, over: &bool, window, cx| {
+                    let dragging_this = ui
+                        .preferences
+                        .chat_width_drag
+                        .is_some_and(|drag| drag.id == id);
+                    let pos_y = f32::from(window.mouse_position().y);
+                    if let Some(view) = ui.chat_mut(id) {
+                        let next_y = if *over {
+                            Some(pos_y - view.width_handle_bounds.get().0)
+                        } else if dragging_this {
+                            view.width_handle_y
+                        } else {
+                            None
+                        };
+                        if view.width_handle_hovered != *over || view.width_handle_y != next_y {
+                            view.width_handle_hovered = *over;
+                            view.width_handle_y = next_y;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_move(cx.listener(move |ui, e: &MouseMoveEvent, _, cx| {
+                    if let Some(view) = ui.chat_mut(id)
+                        && view.width_handle_hovered
+                    {
+                        let local_y = f32::from(e.position.y) - view.width_handle_bounds.get().0;
+                        if view
+                            .width_handle_y
+                            .is_none_or(|prev| (prev - local_y).abs() >= 1.)
+                        {
+                            view.width_handle_y = Some(local_y);
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&ui.focus, cx);
+                        ui.focus_tab(id, cx);
+                        if let Some(view) = ui.chat_mut(id) {
+                            let top = view.width_handle_bounds.get().0;
+                            view.width_handle_y = Some(f32::from(e.position.y) - top);
+                        }
+                        ui.preferences.chat_width_drag = Some(WidthDrag {
+                            id,
+                            start_x: f32::from(e.position.x),
+                            start_width: col_w,
+                            area_width: area_w,
+                            moved: false,
+                        });
+                        cx.notify();
+                    }),
+                ),
+        )
+    }
+
+    pub(crate) fn resize_chat_width(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(mut drag) = self.preferences.chat_width_drag else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.finish_chat_width_resize(cx);
+            return;
+        }
+        let mut y_changed = false;
+        if let Some(view) = self.chat_mut(drag.id) {
+            let local_y = f32::from(e.position.y) - view.width_handle_bounds.get().0;
+            if view
+                .width_handle_y
+                .is_none_or(|prev| (prev - local_y).abs() >= 1.)
+            {
+                view.width_handle_y = Some(local_y);
+                y_changed = true;
+            }
+        }
+        let dx = f32::from(e.position.x) - drag.start_x;
+        if !drag.moved && dx.abs() <= 2. {
+            if y_changed {
+                cx.notify();
+            }
+            return;
+        }
+        drag.moved = true;
+        self.preferences.chat_width_drag = Some(drag);
+        let next = drag_width(drag.start_width, dx, drag.area_width);
+        let changed = {
+            let conv = self.prefs.appearance.conversation_mut();
+            let prev = (conv.width, conv.custom_width);
+            conv.width = ChatWidth::Custom;
+            conv.custom_width = next;
+            (conv.width, conv.custom_width) != prev
+        };
+        if changed {
+            self.remeasure_chats();
+        }
+        if changed || y_changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_chat_width_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.preferences.chat_width_drag.take() {
+            if let Some(view) = self.chat_mut(drag.id)
+                && !view.width_handle_hovered
+            {
+                view.width_handle_y = None;
+            }
+            if drag.moved {
+                self.save();
+            }
+            cx.notify();
+        }
+    }
 }
 
 /// 例：`950`、`31K`、`1.2M`。
@@ -1230,13 +1482,11 @@ pub(super) fn ticking(id: (&'static str, u64), since: i64, p: Theme) -> impl Int
     )
 }
 
-/// 内容栏的最大宽度。第一帧还没量到时按最窄。
-fn breadth(view: &View) -> f32 {
-    spread(view.width.get())
-}
-
-fn spread(pane: f32) -> f32 {
-    (pane * SHARE).clamp(COLUMN, WIDE)
+/// 居中对齐时左缘向右移 `dx`，等价于总宽缩窄 `2 * dx`。
+fn drag_width(start_width: f32, dx: f32, area_width: f32) -> u16 {
+    let min_w = f32::from(MIN_CUSTOM_WIDTH);
+    let max_w = area_width.clamp(min_w, f32::from(MAX_CUSTOM_WIDTH));
+    (start_width - 2. * dx).clamp(min_w, max_w).round() as u16
 }
 
 /// 状态行写的是「accept edits on」，只留名称。
@@ -1265,14 +1515,12 @@ fn frame(focused: bool, p: Theme) -> Vec<BoxShadow> {
     }
 }
 
-fn column(view: &View) -> Div {
-    col()
-        .flex_none()
-        .w_full()
-        .min_w_0()
-        .max_w(px(breadth(view)))
-        .mx_auto()
-        .px(px(SIDE))
+fn handle_top(local_y: Option<f32>, height: f32) -> f32 {
+    let max_top = (height - HANDLE_HEIGHT).max(0.);
+    match local_y {
+        Some(y) => (y - HANDLE_HEIGHT * 0.5).clamp(0., max_top),
+        None => max_top * 0.5,
+    }
 }
 
 #[cfg(test)]
@@ -1281,10 +1529,41 @@ mod tests {
 
     #[test]
     fn the_column_grows_with_the_window_up_to_a_limit() {
-        assert_eq!(spread(0.), COLUMN);
-        assert_eq!(spread(933.), COLUMN);
-        let full = spread(1674.);
+        assert_eq!(ChatWidth::Narrow.resolve(0., 1160), 820.);
+        assert_eq!(ChatWidth::Narrow.resolve(933., 1160), 820.);
+        assert_eq!(ChatWidth::Narrow.resolve(3800., 1160), 980.);
+
+        assert_eq!(ChatWidth::Standard.resolve(0., 1160), 860.);
+        assert_eq!(ChatWidth::Standard.resolve(933., 1160), 860.);
+        let full = ChatWidth::Standard.resolve(1674., 1160);
         assert!(full > 1400. && full < 1674.);
-        assert_eq!(spread(3800.), WIDE);
+        assert_eq!(ChatWidth::Standard.resolve(3800., 1160), 1560.);
+
+        assert_eq!(ChatWidth::Wide.resolve(0., 1160), 1560.);
+        assert_eq!(ChatWidth::Wide.resolve(1200., 1160), 1200.);
+        assert_eq!(ChatWidth::Wide.resolve(2400., 1160), 2400.);
+
+        assert_eq!(ChatWidth::Custom.resolve(2400., 1100), 1100.);
+        assert_eq!(
+            ChatWidth::Custom.resolve(2400., 200),
+            f32::from(MIN_CUSTOM_WIDTH)
+        );
+    }
+
+    #[test]
+    fn dragging_left_edge_resizes_symmetrically_within_bounds() {
+        assert_eq!(drag_width(980., -60., 1400.), 1100);
+        assert_eq!(drag_width(980., 50., 1400.), 880);
+        assert_eq!(drag_width(980., -500., 1400.), 1400);
+        assert_eq!(drag_width(980., 400., 1400.), MIN_CUSTOM_WIDTH);
+    }
+
+    #[test]
+    fn handle_top_centers_around_cursor_within_pane_bounds() {
+        assert_eq!(handle_top(None, 600.), 240.);
+        assert_eq!(handle_top(Some(250.), 600.), 190.);
+        assert_eq!(handle_top(Some(10.), 600.), 0.);
+        assert_eq!(handle_top(Some(580.), 600.), 480.);
+        assert_eq!(handle_top(Some(40.), 80.), 0.);
     }
 }

@@ -5,7 +5,7 @@ use crate::{
         log::{Body, Item},
         step::{Action, Diff, Step},
     },
-    settings::mix,
+    settings::{ProcessDensity, mix},
     style::*,
     workspace::Workspace,
 };
@@ -101,6 +101,7 @@ impl Workspace {
         let Some(snapshot) = &view.snapshot else {
             return div();
         };
+        let density = self.chat_options().density;
         let items = &snapshot.items;
         let groups = timeline::groups(items, range);
         let count = groups.len();
@@ -120,7 +121,12 @@ impl Workspace {
                         .into_any_element();
                 }
                 let key = items[group.start].id;
-                let open = view.folded(Fold::Group, key, latest);
+                let default_open = match density {
+                    ProcessDensity::Concise => false,
+                    ProcessDensity::Standard => latest,
+                    ProcessDensity::Detailed => true,
+                };
+                let open = view.folded(Fold::Group, key, default_open);
                 let summary = timeline::summary(items, group.clone());
                 let first = timeline::steps(items, group.clone())
                     .next()
@@ -135,6 +141,7 @@ impl Workspace {
                     .filter(|s| !s.is_empty())
                     .take(6)
                     .collect();
+                let failed_group = group.clone();
                 col()
                     .w_full()
                     .min_w_0()
@@ -170,6 +177,18 @@ impl Workspace {
                                 ui.chat_fold(id, row_index, Fold::Group, key, !open);
                                 cx.notify();
                             })),
+                    )
+                    .when(
+                        !open && density == ProcessDensity::Concise && summary.failed > 0,
+                        |el| {
+                            el.child(col().pl(px(16.)).children(
+                                items[failed_group].iter().filter_map(|item| {
+                                    matches!(&item.body, Body::Step(step) if step.failed).then(
+                                        || self.chat_step(id, view, row_index, item, latest, p, cx),
+                                    )
+                                }),
+                            ))
+                        },
                     )
                     .when(open, |el| {
                         el.child(col().pl(px(16.)).children(
@@ -210,8 +229,13 @@ impl Workspace {
             return div();
         };
         let key = item.id;
+        let density = self.chat_options().density;
         let running = live && !step.returned;
-        let open = view.folded(Fold::Step, key, false);
+        let open = view.folded(
+            Fold::Step,
+            key,
+            density == ProcessDensity::Detailed && (step.failed || step.diff.is_some()),
+        );
         let detail = step.detailed();
         let mono = self.prefs.appearance.mono_font().to_owned();
         let spent = item
@@ -247,15 +271,18 @@ impl Workspace {
                                     .min_w_0()
                                     .truncate(),
                             )
-                            .when(!command.is_empty(), |el| {
-                                el.child(
-                                    text(command.to_owned(), 11.5, p.muted)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family(mono.clone()),
-                                )
-                            }),
+                            .when(
+                                density != ProcessDensity::Concise && !command.is_empty(),
+                                |el| {
+                                    el.child(
+                                        text(command.to_owned(), 11.5, p.muted)
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono.clone()),
+                                    )
+                                },
+                            ),
                     )
                     .children(
                         step.diff
@@ -301,6 +328,11 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let whole = view.folded(Fold::Output, key, false);
+        let (output_limit, diff_limit) = match self.chat_options().density {
+            ProcessDensity::Concise => (6, 12),
+            ProcessDensity::Standard => (OUTPUT_LINES, DIFF_LINES),
+            ProcessDensity::Detailed => (40, 80),
+        };
         let block = |body: String, ink: u32| {
             text(body, 12., ink)
                 .w_full()
@@ -314,21 +346,21 @@ impl Workspace {
                 .whitespace_normal()
         };
         let lines = step.output.lines().count();
-        let output = if whole || lines <= OUTPUT_LINES {
+        let output = if whole || lines <= output_limit {
             step.output.clone()
         } else {
             // 出错原因多半在末尾。
             step.output
                 .lines()
-                .skip(lines - OUTPUT_LINES)
+                .skip(lines - output_limit)
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let long = lines > OUTPUT_LINES
+        let long = lines > output_limit
             || step
                 .diff
                 .as_ref()
-                .is_some_and(|diff| diff.lines.len() > DIFF_LINES);
+                .is_some_and(|diff| diff.lines.len() > diff_limit);
         col()
             .pl(px(27.))
             .pr(px(7.))
@@ -348,7 +380,7 @@ impl Workspace {
             .children(
                 step.diff
                     .as_ref()
-                    .map(|diff| chat_diff(diff, whole, mono.clone(), p)),
+                    .map(|diff| chat_diff(diff, whole, diff_limit, mono.clone(), p)),
             )
             .children(self.chat_gallery("chat-step-image", key, &step.pictures, p, cx))
             .when(!output.is_empty(), |el| {
@@ -393,8 +425,8 @@ impl Workspace {
     }
 }
 
-fn chat_diff(diff: &Diff, whole: bool, mono: String, p: Theme) -> Div {
-    let limit = if whole { diff.lines.len() } else { DIFF_LINES };
+fn chat_diff(diff: &Diff, whole: bool, diff_limit: usize, mono: String, p: Theme) -> Div {
+    let limit = if whole { diff.lines.len() } else { diff_limit };
     col()
         .w_full()
         .min_w_0()

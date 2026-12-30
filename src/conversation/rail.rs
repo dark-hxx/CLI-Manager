@@ -189,6 +189,9 @@ impl Workspace {
             return None;
         }
         let done = tasks.iter().filter(|t| t.state == State::Done).count();
+        if self.chat_options().auto_hide_done_tasks && done == tasks.len() && !view.working {
+            return None;
+        }
         let current = tasks
             .iter()
             .find(|t| t.state == State::Active)

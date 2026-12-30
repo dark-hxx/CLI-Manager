@@ -10,7 +10,7 @@ use crate::{
         picture::without,
     },
     files::markdown_blocks::Block,
-    settings::mix,
+    settings::{ChatWidth, ProcessDensity, mix},
     style::*,
     workspace::Workspace,
 };
@@ -104,10 +104,12 @@ impl Workspace {
             Body::Prompt { .. } => self.chat_prompt(id, view, index, item, p, cx),
             Body::Reply { blocks, .. } => self.chat_markdown(id, key, blocks, p, cx),
             Body::Thought { text: body, ms } => {
-                if !self.chat_options().thinking {
+                let density = self.chat_options().density;
+                if !density.shows_thinking() {
                     return div();
                 }
-                let open = !body.is_empty() && view.folded(Fold::Thought, key, false);
+                let open = !body.is_empty()
+                    && view.folded(Fold::Thought, key, density == ProcessDensity::Detailed);
                 let label = match ms {
                     Some(ms) => format!(
                         "{} {}",
@@ -407,7 +409,8 @@ impl Workspace {
         else {
             return div();
         };
-        let open = view.folded(Fold::Turn, key, false);
+        let density = self.chat_options().density;
+        let open = view.folded(Fold::Turn, key, density == ProcessDensity::Detailed);
         let summary = timeline::summary(items, process.clone());
         let spent = timeline::spent(items, &process, reply);
         let actions = self.chat_actions(&summary);
@@ -511,7 +514,11 @@ impl Workspace {
                     el.children(
                         items[process.clone()]
                             .iter()
-                            .filter(|item| timeline::notable(item))
+                            .filter(|item| {
+                                timeline::notable(item)
+                                    && (density != ProcessDensity::Concise
+                                        || !matches!(item.body, Body::Mark(Tone::Notice, _)))
+                            })
                             .map(|item| self.chat_item(id, view, index, item, false, p, cx)),
                     )
                 }
@@ -580,11 +587,16 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
+        let options = self.chat_options();
+        let density = options.density;
         let outcome = timeline::outcome(items, process);
         if outcome.files.is_empty() && outcome.tests.is_empty() {
             return None;
         }
         let failed = outcome.tests.iter().any(|(_, ok)| !ok);
+        if density == ProcessDensity::Concise && !failed {
+            return None;
+        }
         let (glyph, ink, title) = if outcome.tests.is_empty() {
             (
                 "FileCode",
@@ -615,7 +627,7 @@ impl Workspace {
             .files
             .iter()
             .fold((0, 0), |(a, r), (_, x, y)| (a + x, r + y));
-        let open = view.folded(Fold::Outcome, key, false);
+        let open = view.folded(Fold::Outcome, key, density == ProcessDensity::Detailed);
         let root = view.source.as_ref().map(|source| source.cwd.clone());
         let mono = self.prefs.appearance.mono_font().to_owned();
         let line = |glyph: &'static str, ink: u32| {
@@ -660,10 +672,15 @@ impl Workspace {
                 )
                 .children(super::steps::changes(*added, *removed, p))
         });
+        let outcome_width = match options.width {
+            ChatWidth::Narrow => 580.,
+            ChatWidth::Custom if options.custom_width < 1100 => 580.,
+            _ => 720.,
+        };
         Some(
             col()
                 .w_full()
-                .max_w(px(580.))
+                .max_w(px(outcome_width))
                 .min_w_0()
                 .rounded(px(10.))
                 .border_1()

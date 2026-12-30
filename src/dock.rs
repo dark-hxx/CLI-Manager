@@ -181,8 +181,28 @@ impl Settings {
 }
 
 impl Workspace {
+    fn chat_focused(&self) -> bool {
+        self.page == Page::Desk
+            && !self.file_pane_visible()
+            && self
+                .current()
+                .and_then(|g| g.focus)
+                .is_some_and(|id| self.chat_shown(id))
+    }
+
+    fn chat_hiding_stats(&self) -> bool {
+        self.chat_options().focus_hide_stats
+            && self.preferences.chat_stats_override != Some(false)
+            && self.chat_focused()
+    }
+
+    pub(crate) fn effective_panel_hidden(&self) -> bool {
+        self.prefs.workspace_layout.panel_hidden
+            || (self.prefs.panel == Some(Panel::Stats) && self.chat_hiding_stats())
+    }
+
     pub(crate) fn is_stats_open(&self) -> bool {
-        !self.prefs.workspace_layout.panel_hidden
+        !self.effective_panel_hidden()
             && (self.prefs.panel == Some(Panel::Stats) || self.dual_dock())
     }
 
@@ -201,12 +221,15 @@ impl Workspace {
         }
         self.refresh_stats();
     }
-    fn dual_dock(&self) -> bool {
+    fn raw_dual_dock(&self) -> bool {
         let s = &self.prefs.appearance.sidebar;
         self.prefs.panel == Some(Panel::Git)
             && self.preferences.stats_beside_git
             && !s.single
             && !s.merged
+    }
+    fn dual_dock(&self) -> bool {
+        self.raw_dual_dock() && !self.chat_hiding_stats()
     }
 
     fn extra_width(&self) -> u16 {
@@ -229,6 +252,7 @@ impl Workspace {
         let panel = self.prefs.panel.filter(|_| self.page == Page::Desk);
         let mut layout = self.prefs.workspace_layout;
         layout.sidebar_hidden |= self.immersive;
+        layout.panel_hidden = self.effective_panel_hidden();
         layout
             .sidebar_collapsed
             .get_or_insert(viewport < 900. && !self.sidebar_files_visible());
@@ -284,6 +308,9 @@ impl Workspace {
 
     pub fn open_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.prefs.workspace_layout.panel_hidden = false;
+        if panel == Panel::Stats {
+            self.preferences.chat_stats_override = Some(false);
+        }
         self.navigate(Page::Desk, cx);
         self.catalog.clear_target();
         self.preferences.stats_beside_git = false;
@@ -294,10 +321,29 @@ impl Workspace {
     pub fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         if self.prefs.workspace_layout.panel_hidden {
             self.prefs.workspace_layout.panel_hidden = false;
+            if panel == Panel::Stats && self.chat_hiding_stats() {
+                self.preferences.chat_stats_override = Some(false);
+            }
             if self.page == Page::Desk
                 && (self.prefs.panel == Some(panel) || panel == Panel::Stats && self.dual_dock())
             {
                 self.save();
+                cx.notify();
+                return;
+            }
+        }
+        if panel == Panel::Stats && (self.prefs.panel == Some(Panel::Stats) || self.raw_dual_dock())
+        {
+            if self.chat_hiding_stats() {
+                self.preferences.chat_stats_override = Some(false);
+                cx.notify();
+                return;
+            }
+            if self.chat_options().focus_hide_stats
+                && self.preferences.chat_stats_override == Some(false)
+                && self.chat_focused()
+            {
+                self.preferences.chat_stats_override = None;
                 cx.notify();
                 return;
             }
@@ -307,6 +353,9 @@ impl Workspace {
             match (self.prefs.panel, panel) {
                 (Some(Panel::Git), Panel::Stats) => {
                     self.preferences.stats_beside_git = !self.preferences.stats_beside_git;
+                    if self.preferences.stats_beside_git {
+                        self.preferences.chat_stats_override = Some(false);
+                    }
                     self.save();
                     cx.notify();
                     return;
@@ -452,7 +501,7 @@ impl Workspace {
         };
         let color = glyph.color(p);
         let active = self.page == Page::Desk
-            && !self.prefs.workspace_layout.panel_hidden
+            && !self.effective_panel_hidden()
             && (panel != Panel::Stats || self.preferences.side_view == SideView::Stats)
             && (self.prefs.panel == Some(panel) || panel == Panel::Stats && self.is_stats_open());
         row()

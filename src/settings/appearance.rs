@@ -63,6 +63,8 @@ pub struct Preferences {
     pub(super) daily_wanted: bool,
     pub(super) quota: super::quota_bar::QuotaBar,
     pub(super) events: Vec<Notice>,
+    pub(crate) chat_stats_override: Option<bool>,
+    pub(crate) chat_width_drag: Option<crate::conversation::WidthDrag>,
 }
 
 pub(super) const INFO_COUNT: usize = 25;

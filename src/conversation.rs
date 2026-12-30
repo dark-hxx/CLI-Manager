@@ -34,6 +34,7 @@ use alacritty_terminal::term::TermMode;
 use composer::Composer;
 use feed::{Feed, Snapshot};
 pub(crate) use gallery::Viewing;
+pub(crate) use view::WidthDrag;
 use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
 use queue::Queued;
 use std::{
@@ -169,6 +170,12 @@ struct View {
     pet: pet::Pet,
     /// 对话区的宽度，内容栏跟着变宽。
     width: Rc<Cell<f32>>,
+    /// 对话区左缘自定义宽度手柄是否悬停中。
+    width_handle_hovered: bool,
+    /// 左缘宽度手柄对应的鼠标本地纵坐标（相对滚动画布顶部）。
+    width_handle_y: Option<f32>,
+    /// 左缘宽度手柄触发条的窗口坐标与高度 `(top, height)`。
+    width_handle_bounds: Rc<Cell<(f32, f32)>>,
 }
 
 /// 一次后台读取需要的输入。
@@ -234,6 +241,9 @@ impl View {
             dial: dial::Dial::default(),
             pet: pet::Pet::default(),
             width: Rc::default(),
+            width_handle_hovered: false,
+            width_handle_y: None,
+            width_handle_bounds: Rc::default(),
         }
     }
 
@@ -361,6 +371,8 @@ impl View {
         self.working = busy;
         if busy {
             self.pet.renew();
+        } else {
+            self.dock = false;
         }
         self.idle_since = (!busy).then(Instant::now);
         self.turn = busy.then(now);
@@ -396,8 +408,17 @@ impl View {
 }
 
 impl Workspace {
-    fn chat_options(&self) -> Conversation {
+    pub(crate) fn chat_options(&self) -> Conversation {
         self.prefs.appearance.conversation()
+    }
+
+    pub(crate) fn remeasure_chats(&mut self) {
+        for tab in &mut self.tabs {
+            if let Some(view) = tab.chat.view.as_deref_mut() {
+                let rows = view.list.item_count();
+                view.list.remeasure_items(0..rows);
+            }
+        }
     }
 
     pub(crate) fn chat_available(&self, id: u64) -> bool {
