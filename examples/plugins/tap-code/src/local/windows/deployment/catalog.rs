@@ -66,7 +66,7 @@ pub(crate) fn compare(a: &str, b: &str) -> Option<Ordering> {
     }
 }
 
-pub(crate) fn parse(rows: &Value, repo: &str) -> Result<Vec<Offer>> {
+pub(crate) fn parse(rows: &Value, repo: &str, first_install: bool) -> Result<Vec<Offer>> {
     ensure!(Source::valid_repository(repo), "Invalid repository");
     let mut offers = Vec::new();
     for row in rows
@@ -113,6 +113,11 @@ pub(crate) fn parse(rows: &Value, repo: &str) -> Result<Vec<Offer>> {
         };
         let valid = source.validate().is_ok()
             && (v != CURRENT || repo.eq_ignore_ascii_case(OFFICIAL) || !source.digest.is_empty());
+        // A first install offers only verifiable, versioned packages. Keep the
+        // full list for installed users so blocked upgrades remain explainable.
+        if first_install && (!valid || rank(v).is_none()) {
+            continue;
+        }
         let notes = row["body"]
             .as_str()
             .unwrap_or_default()
@@ -167,7 +172,7 @@ mod tests {
             make(CURRENT, "core", &hash),
             make("pre-0.0.9", "core", &hash)
         ]);
-        let list = parse(&rows, OFFICIAL)?;
+        let list = parse(&rows, OFFICIAL, false)?;
         assert_eq!(list.len(), 4);
         assert_eq!(list[0].version, "pre-0.0.10");
         assert_eq!(list[0].notes, "First second");
@@ -182,7 +187,7 @@ mod tests {
                 .starts_with("tap-code-kernel")
         );
         assert!(list[2].source.is_none() && list[3].source.is_none());
-        assert!(parse(&json!([]), FORK)?.is_empty());
+        assert!(parse(&json!([]), FORK, true)?.is_empty());
         Ok(())
     }
 }

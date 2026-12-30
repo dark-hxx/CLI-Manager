@@ -97,7 +97,15 @@ impl Operation {
         let manager = release.join("tap-code.ps1");
         let record = root.join("data/server.pid");
         if record.try_exists()? {
-            frozen(&record, 8192)?;
+            let pid_file = frozen(&record, 8192)?;
+            if self.before.is_none() && self.backup.is_some() {
+                let prior: Record = serde_json::from_reader(pid_file)
+                    .context("无法核对原进程 / Cannot verify previous instance")?;
+                ensure!(
+                    process_image(prior.pid).is_none(),
+                    "请先核对运行实例 / Check existing instance first"
+                );
+            }
         } else {
             ensure!(
                 fs::symlink_metadata(&record).is_err_and(|e| e.kind() == ErrorKind::NotFound),
@@ -163,6 +171,9 @@ impl Operation {
                 discover_at(root).is_none(),
                 "服务已在运行 / Already running"
             );
+            if self.before.is_none() && self.backup.is_some() {
+                check_start_port(self.expected)?;
+            }
         }
         if let Some(backup) = &self.backup {
             replace(&self.env_path, backup.old.as_deref(), Some(&backup.next))?;
@@ -203,14 +214,17 @@ pub(crate) struct Ticket {
     expected: SocketAddrV4,
     previous: Option<(u32, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    change_from: Option<SocketAddrV4>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) switch: Option<deployment::Switch>,
 }
 
 impl Ticket {
-    pub(crate) fn start(expected: SocketAddrV4) -> Self {
+    pub(crate) fn start(saved: SocketAddrV4, expected: SocketAddrV4) -> Self {
         Self {
             expected,
             previous: None,
+            change_from: (saved != expected).then_some(saved),
             switch: None,
         }
     }
@@ -218,26 +232,27 @@ impl Ticket {
         Ok(Self {
             expected: core.address(change.unwrap_or(core.lan))?,
             previous: Some((core.instance.pid, core.instance.created)),
+            change_from: None,
             switch: None,
         })
     }
 
     fn execute(self, action: &str, root: PathBuf, env_path: PathBuf) -> Result<()> {
-        let (mut op, client) = match (action, self.previous) {
-            ("component.start", None) => {
+        let (mut op, client) = match (action, self.previous, self.change_from) {
+            ("component.start", None, None) | ("component.listen", None, Some(_)) => {
                 ensure!(
                     discover_at(&root).is_none(),
                     "内核已在运行 / Already online"
                 );
-                let expected =
-                    validate_listener(configured(&read_env(&env_path)?.unwrap_or_default())?)?;
+                let expected = validate_listener(self.expected)?;
+                let backup = self.start_backup(read_env(&env_path)?)?;
                 (
                     Operation {
                         root,
                         env_path,
                         before: None,
                         expected,
-                        backup: None,
+                        backup,
                         live: vec![],
                         stop: false,
                         recovering: false,
@@ -246,7 +261,7 @@ impl Ticket {
                     None,
                 )
             }
-            ("component.restart" | "component.listen", Some((pid, created))) => {
+            ("component.restart" | "component.listen", Some((pid, created)), None) => {
                 let c = Client::load()?.context("连接已失效 / Connection expired")?;
                 let core = discover_at(&root).context("服务未运行 / Core offline")?;
                 ensure!(
@@ -276,6 +291,35 @@ impl Ticket {
         }
         op.execute(client.as_ref())
     }
+
+    fn start_backup(&self, old: Option<String>) -> Result<Option<Backup>> {
+        let text = old.as_deref().unwrap_or_default();
+        let saved = saved_listener(text)?;
+        ensure!(
+            saved == self.change_from.unwrap_or(self.expected)
+                && saved.port() == self.expected.port(),
+            "监听已变化，请刷新 / Listener changed. Refresh first."
+        );
+        if self.change_from.is_none() {
+            return Ok(None);
+        }
+        let next = updated(text, saved, self.expected)?;
+        Ok(Some(Backup { old, next }))
+    }
+}
+
+fn check_start_port(target: SocketAddrV4) -> Result<()> {
+    let table = listeners().context("无法检查端口 / Cannot check port")?;
+    ensure!(
+        !sockets(&table)
+            .context("无法检查端口 / Cannot check port")?
+            .any(|(_, ip, port)| {
+                port == target.port()
+                    && (ip.is_unspecified() || ip == Ipv4Addr::LOCALHOST || ip == *target.ip())
+            }),
+        "端口被占用，未更改配置 / Port busy; configuration unchanged"
+    );
+    Ok(())
 }
 
 mod upgrade;

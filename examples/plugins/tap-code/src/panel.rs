@@ -10,25 +10,31 @@ impl App {
         self.detected = None;
         self.base = Some(c.base.clone());
         let issue = err.downcast_ref::<ConnectionIssue>();
+        let offline = matches!(issue, Some(ConnectionIssue::Refused))
+            && c.base.starts_with("http://127.0.0.1:")
+            && local::discover().is_none();
         let title = match issue {
             Some(ConnectionIssue::Unauthorized) => self.t("需要重新授权", "Authorization required"),
             Some(ConnectionIssue::Timeout) => self.t("内核响应超时", "Core timed out"),
-            Some(ConnectionIssue::Refused)
-                if c.base.starts_with("http://127.0.0.1:") && local::discover().is_none() =>
-            {
-                self.t("本机内核未在此端口运行", "No local Core on this port")
-            }
+            _ if offline => self.t("本机内核未在此端口运行", "No local Core on this port"),
             _ => self.t("无法连接 Tap Code", "Cannot connect to Tap Code"),
         };
-        let body = format!(
-            "{}\n{}\n{}",
-            c.base,
-            clean(&err.to_string(), 162),
-            self.t(
-                "已保留项目绑定，无需清除配置。",
-                "Bindings retained. No reset needed."
+        let body = if offline {
+            format!("{}\n{}", c.base, self.t(
+                "核对监听网卡并启动内核。已保留项目绑定，无需清除配置。",
+                "Check the adapter and start Core. Project bindings are retained; no reset needed."
+            ))
+        } else {
+            format!(
+                "{}\n{}\n{}",
+                c.base,
+                clean(&err.to_string(), 162),
+                self.t(
+                    "已保留项目绑定，无需清除配置。",
+                    "Bindings retained. No reset needed."
+                )
             )
-        );
+        };
         View::new(title, body)
             .action("home", self.t("重试连接", "Retry"))
             .action("detect", self.t("重新检测", "Detect Core"))

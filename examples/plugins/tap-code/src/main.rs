@@ -34,20 +34,6 @@ impl View {
             sdk::DashboardDetails::default(),
         )
     }
-    fn section(mut self, label: &str) -> Self {
-        self.1.controls.push(sdk::Control::Section {
-            label: label.into(),
-        });
-        self
-    }
-    fn toggle(mut self, id: &str, label: &str, on: bool) -> Self {
-        self.1.controls.push(sdk::Control::Toggle {
-            id: id.into(),
-            label: label.into(),
-            on,
-        });
-        self
-    }
     fn choice(
         mut self,
         id: &str,
@@ -154,7 +140,7 @@ struct App {
     #[cfg(windows)]
     updates: updates::Updates,
     #[cfg(windows)]
-    service_pending: Option<bool>,
+    service_pending: bool,
     rows: bool,
     combined: bool,
     version_details: bool,
@@ -163,7 +149,7 @@ struct App {
     network: lan::Network,
     sync: sync::Sync,
     #[cfg(windows)]
-    start_address: Option<std::net::SocketAddrV4>,
+    start: Option<management::Start>,
     project: Option<u64>,
     folder_preview: Option<(String, String)>,
     choices: projects::Choices,
@@ -221,6 +207,18 @@ impl App {
         }
         let saved = Client::load()
             .context("无法读取本机连接；请核对 Windows 账户，或清除记录后重新连接。")?;
+        #[cfg(windows)]
+        let id = match id {
+            "start.adapter" => {
+                self.start
+                    .as_mut()
+                    .context("请刷新 / Refresh")?
+                    .select(text.as_deref().context("请选择网卡 / Select adapter")?)?;
+                "home"
+            }
+            "start.refresh" => "home",
+            _ => id,
+        };
         match id {
             "detect" => return Ok(self.detect()),
             "manual" => return Ok(self.manual()),
@@ -282,6 +280,21 @@ impl App {
         if matches!(id, "bind.edit" | "unbind" | "bind.apply") {
             self.folder_preview = None;
         }
+        if matches!(id, "lan.refresh" | "lan.adapter" | "lan.forget") {
+            ensure!(
+                self.devices.address().is_none(),
+                "请先完成或取消配对 / Finish or cancel pairing first"
+            );
+            if id == "lan.adapter" {
+                self.network
+                    .select(text.as_deref().context("请选择网卡 / Choose an adapter")?)?;
+            } else if id == "lan.forget" {
+                c.mobile = None;
+                c.save()?;
+                self.network.forget_https();
+            }
+            return self.dashboard(&c, None);
+        }
         if matches!(id, "phone" | "mobile") || id.starts_with("lan.") || id.starts_with("device.") {
             if id == "device.list" || id.starts_with("device.page.") {
                 self.device_page = id
@@ -296,15 +309,7 @@ impl App {
             if id.starts_with("device.revoke.") {
                 return self.notice(self.t("已撤销该设备的访问权限。", "Device access revoked."));
             }
-            if id.starts_with("lan.") && self.network.review.is_some() {
-                return self.dashboard(&c, None);
-            }
-            let pairing = if next.1.controls.is_empty() {
-                Some(next)
-            } else {
-                None
-            };
-            return self.dashboard(&c, pairing);
+            return self.dashboard(&c, Some(next));
         }
         match id {
             "home" => match c.info() {
@@ -396,8 +401,12 @@ impl App {
             v
         });
         if view.1.dashboard.is_none() {
-            self.management(&mut view);
             view = self.disconnected_board(view);
+        } else {
+            #[cfg(windows)]
+            {
+                self.start = None;
+            }
         }
         if !self.rows
             && let Some(board) = &mut view.1.dashboard
@@ -440,15 +449,16 @@ impl App {
         self.project = binding;
         #[cfg(windows)]
         {
+            self.start = None;
+            self.maintenance = None;
             self.sources = sources::Sources::load();
             self.updates = updates::Updates::load(&self.sources.active);
         }
         self.version_details = false;
-        self.network.editing = false;
+        self.network = Default::default();
         self.device_page = 0;
         self.choices = Default::default();
         self.last_board = None;
-        self.network.review = None;
         Ok(self.reply("home", None))
     }
 }
@@ -469,12 +479,25 @@ impl Plugin for App {
         let file = file.map_err(anyhow::Error::msg);
         let upgrade = self.updates.pending_restart.take();
         let result = if pending.checking() {
-            let message = self
-                .updates
-                .finish_check(file.and_then(|path| pending.index(&path)));
+            let message = self.updates.finish_check(
+                file.and_then(|path| pending.index(&path, local::installation().is_none())),
+            );
             self.notice(&message)
         } else {
-            let done = file.and_then(|path| pending.finish(Some(&path), self.english));
+            let installing = pending.installing();
+            let mut done = file.and_then(|path| pending.finish(Some(&path), self.english));
+            if installing
+                && let Ok(message) = &mut done
+                && self
+                    .updates
+                    .remember_install(std::path::Path::new("."))
+                    .is_err()
+            {
+                message.push_str(self.t(
+                    " 未能保存更新来源，请在下次检测前核对。",
+                    " Could not save the update source. Verify it before the next check.",
+                ));
+            }
             if let Some(expected) = upgrade
                 && done.is_ok()
             {
@@ -504,10 +527,9 @@ impl Plugin for App {
     }
     #[cfg(windows)]
     fn component_result(&mut self, error: Option<String>) -> io::Result<Reply> {
-        let pair = self
-            .service_pending
-            .take()
-            .ok_or(io::ErrorKind::InvalidData)?;
+        if !std::mem::take(&mut self.service_pending) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         self.devices = Default::default();
         self.network = Default::default();
         let switch = self.updates.switch.take();
@@ -524,7 +546,7 @@ impl Plugin for App {
                 "Switched and verified Core health.",
             )),
             Some(e) => Err(anyhow::anyhow!("{e}")),
-            None => self.handle(if pair { "lan.direct" } else { "home" }, None),
+            None => self.handle("home", None),
         };
         Ok(self.render("component.done", result))
     }
@@ -561,17 +583,25 @@ impl Plugin for App {
                 }));
                 return Ok(self.render("component.done", result));
             }
-            let mut source = self
-                .updates
-                .target
-                .clone()
-                .unwrap_or_else(|| self.sources.active.clone());
-            if action == "component.check" {
-                source = local::deployment::Source {
+            let source = if action == "component.check" {
+                local::deployment::Source {
                     repository: self.updates.repo().into(),
                     ..Default::default()
-                };
-            }
+                }
+            } else if action == "component.uninstall" {
+                local::deployment::Source::default()
+            } else if let Some(target) = &self.updates.target {
+                target.clone()
+            } else if self.updates.manual {
+                self.sources.active.clone()
+            } else {
+                return Ok(self.render(
+                    action,
+                    Err(anyhow::anyhow!(
+                        "请重新检测版本或手动选择安装包 / Check again or select a package"
+                    )),
+                ));
+            };
             let upgrade = if action == "component.upgrade" {
                 let installed = local::installation().unwrap_or_default();
                 match self.updates.upgrade_plan(&installed) {

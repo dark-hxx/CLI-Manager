@@ -1,7 +1,7 @@
 mod form;
 use super::mix;
 use crate::{
-    plugins::{Action, Item, Kind, Preview, Status},
+    plugins::{Action, Item, Kind, Status},
     style::*,
     workspace::Workspace,
 };
@@ -42,7 +42,6 @@ impl Workspace {
     }
 
     pub(crate) fn plugin_notices(&self, m: &crate::plugins::Manifest, p: Theme) -> Option<Div> {
-        use crate::plugins::capabilities::ACTIVITY;
         let issue = m.compatible().err();
         if issue.is_none() && !m.shares_activity() {
             return None;
@@ -52,7 +51,7 @@ impl Workspace {
             body = body.child(notice(p, "CircleAlert", p.red, &e.to_string()));
         }
         if m.shares_activity() {
-            let info = if m.requests(ACTIVITY) && m.needs_grant(false) {
+            let info = if m.needs_grant(false) {
                 self.t(
                     "需授权：分享聚合智能体状态。未授权不能启动，撤销后停止。",
                     "Required: share aggregate agent status. Revoking stops this plugin.",
@@ -76,205 +75,6 @@ impl Workspace {
             }
         }
         Some(body)
-    }
-
-    pub(crate) fn local_plugin_preview(&self, m: &Preview, p: Theme, cx: &Context<Self>) -> Div {
-        let previous = self.plugins.items.iter().find(|it| it.manifest.id == m.id);
-        let running = previous.is_some_and(|it| matches!(it.status, Status::Running(_)));
-        let (label, version) = if let Some(old) = previous {
-            (
-                self.t("确认更新", "Update plugin"),
-                format!("v{} → v{}", old.manifest.version, m.version),
-            )
-        } else {
-            (
-                self.t("确认安装", "Install plugin"),
-                format!("v{}", m.version),
-            )
-        };
-        let available = !self.plugins.busy;
-        let unsigned = m.origin == crate::plugins::trust::Origin::Developer;
-        let label = if unsigned && previous.is_none() {
-            self.t("仍然安装", "Install anyway")
-        } else {
-            label
-        };
-        let risk = self.t(
-            "原生插件运行时不受沙箱隔离，拥有当前用户的系统权限。请仅安装来自可信来源的插件。",
-            "Native plugins run outside a sandbox with your user privileges. Install only from trusted sources.",
-        );
-        let detail = format!(
-            "{}  ·  {}  ·  {}",
-            m.id,
-            self.local_plugin_kind(m.kind),
-            m.target
-        );
-        let hint = if running && m.needs_grant(false) {
-            notice(
-                p,
-                "CircleAlert",
-                p.red,
-                self.t(
-                    "更新将停止此插件。新版需要重新授权后手动启动。",
-                    "The plugin will stop. Grant permission again before starting.",
-                ),
-            )
-        } else if running {
-            let info = if previous.is_some_and(|item| {
-                item.manifest
-                    .contributes
-                    .commands
-                    .iter()
-                    .any(|cmd| cmd.terminal())
-            }) {
-                self.t("请先断开此插件的终端。确认后重启插件，失败恢复旧版。","Disconnect its terminals first. The plugin restarts after confirmation and rolls back on failure.")
-            } else {
-                self.t(
-                    "确认后仅重启此插件，启动失败自动恢复旧版。",
-                    "Only this plugin restarts. Startup failure restores the previous version.",
-                )
-            };
-            notice(p, "CircleAlert", p.blue, info)
-        } else if previous.is_some() {
-            text(
-                self.t(
-                    "保留启用状态和数据，不自动启动。",
-                    "Keeps enabled state and data without starting.",
-                ),
-                12.,
-                p.muted,
-            )
-        } else {
-            text(
-                self.t(
-                    "安装后默认禁用，不自动启动。",
-                    "New plugins stay disabled until enabled.",
-                ),
-                12.,
-                p.muted,
-            )
-        };
-        let confirm = row()
-            .gap(px(8.))
-            .justify_end()
-            .child(control(
-                p.button("plugins-cancel", self.t("取消", "Cancel")),
-                available,
-                cx,
-                |ui, cx| ui.plugin_cancel(cx),
-            ))
-            .child(control(
-                p.primary("plugins-accept").child(label),
-                available && self.workspace_writable(),
-                cx,
-                |ui, cx| ui.plugin_action(Action::Install, cx),
-            ));
-        p.settings_card()
-            .p(px(16.))
-            .gap(px(10.))
-            .border_color(rgb(mix(p.panel, p.accent, 50)))
-            .child(
-                row()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(p.home(m.glyph("Package"), 17., p.accent))
-                    .child(
-                        text(m.display_name(self.lang()), 14., p.text)
-                            .min_w_0()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(text(version, 12., p.sub)),
-            )
-            .child(text(detail, 12., p.sub))
-            .when_some(self.plugin_notices(m, p), |d, info| d.child(info))
-            .when(previous.is_some() && m.shares_activity(), |d| {
-                d.child(text(
-                    self.t(
-                        "更新后需重新授权分享状态。",
-                        "Grant status access again after updating.",
-                    ),
-                    12.,
-                    p.accent,
-                ))
-            })
-            .child(text(
-                self.plugin_origin(m.origin),
-                12.,
-                if unsigned { p.red } else { p.sub },
-            ))
-            .child(
-                text(
-                    format!("{}: {}", self.t("来源", "Source"), m.source),
-                    12.,
-                    p.sub,
-                )
-                .truncate()
-                .id("plugins-preview-source")
-                .tooltip(p.tip(m.source.clone())),
-            )
-            .child(
-                text(
-                    format!("{}: {}", self.t("入口", "Entry"), m.entry),
-                    12.,
-                    p.muted,
-                )
-                .truncate()
-                .id("plugins-preview-entry")
-                .tooltip(p.tip(m.entry.clone())),
-            )
-            .when(
-                previous.is_some() && !m.meta.changelog.trim().is_empty(),
-                |d| {
-                    d.child(text(self.t("本次更新", "Release notes"), 12., p.text))
-                        .child(text(&m.meta.changelog, 12., p.sub))
-                },
-            )
-            .when(
-                !m.description(self.lang()).is_empty()
-                    && (previous.is_none() || m.meta.changelog.trim().is_empty()),
-                |d| d.child(text(m.description(self.lang()), 12., p.sub).line_clamp(3)),
-            )
-            .when(m.kind == Kind::Native, |d| {
-                d.child(notice(
-                    p,
-                    "ShieldAlert",
-                    if unsigned { p.red } else { p.accent },
-                    risk,
-                ))
-            })
-            .when(m.kind != Kind::Native, |d| {
-                d.child(notice(
-                    p,
-                    "Info",
-                    p.blue,
-                    self.t(
-                        "声明式扩展仅使用宿主提供的操作，不会启动独立程序。",
-                        "Data-only packages cannot launch a process.",
-                    ),
-                ))
-            })
-            .when(
-                !m.contributes.commands.is_empty() || !m.contributes.settings.is_empty(),
-                |d| {
-                    d.child(text(
-                        format!(
-                            "{}: {}  ·  {}: {}  ·  {}: {}  ·  {}: {}",
-                            self.t("命令", "Commands"),
-                            m.contributes.commands.len(),
-                            self.t("菜单", "Menus"),
-                            m.contributes.menus.len(),
-                            self.t("设置", "Settings"),
-                            m.contributes.settings.len(),
-                            self.t("状态栏", "Status bar"),
-                            usize::from(m.contributes.status_bar.is_some())
-                        ),
-                        12.,
-                        p.sub,
-                    ))
-                },
-            )
-            .child(hint)
-            .child(confirm)
     }
 
     pub(crate) fn plugin_toggle(&self, item: &Item, p: Theme, cx: &Context<Self>) -> Stateful<Div> {

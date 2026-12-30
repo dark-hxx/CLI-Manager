@@ -93,12 +93,17 @@ impl Pending {
         })
     }
 
-    pub(crate) fn index(&self, path: &Path) -> Result<Vec<catalog::Offer>> {
+    pub(crate) fn index(&self, path: &Path, first_install: bool) -> Result<Vec<catalog::Offer>> {
         ensure!(self.action == "component.check", "Unexpected release index");
         catalog::parse(
             &serde_json::from_reader(locked(path, 4 << 20)?)?,
             &self.source.repository,
+            first_install,
         )
+    }
+
+    pub(crate) fn installing(&self) -> bool {
+        self.action == "component.install"
     }
 
     pub(crate) fn checking(&self) -> bool {
@@ -669,6 +674,61 @@ fn deploy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires TAP_QA_INDEX and TAP_QA_ARCHIVE for the latest maintained release"]
+    fn isolated_first_install_from_index() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let local = dir.path().join("local");
+        let roaming = dir.path().join("roaming");
+        create(&local)?;
+        create(&roaming)?;
+        let mut app = crate::App::default();
+        let mut pending = Pending {
+            action: "component.check".into(),
+            source: Source {
+                repository: app.updates.repo().into(),
+                ..Source::default()
+            },
+            previous: None,
+            local: local.clone(),
+            roaming,
+        };
+        let index = PathBuf::from(std::env::var_os("TAP_QA_INDEX").context("TAP_QA_INDEX")?);
+        let zip = PathBuf::from(std::env::var_os("TAP_QA_ARCHIVE").context("TAP_QA_ARCHIVE")?);
+        let list = pending.index(&index, true)?;
+        app.updates.finish_check(Ok(list));
+        let card = app.update_card(None, false, false);
+        assert!(
+            card.0
+                .actions
+                .iter()
+                .any(|a| a.id == "component.install" && a.confirm)
+        );
+        pending.action = "component.install".into();
+        pending.source = app.updates.target.clone().context("Missing target")?;
+        let expected = pending.source.version.clone();
+        let Some(clim_plugin_sdk::Reply::GithubRelease {
+            repository,
+            asset: Some((tag, name)),
+        }) = pending.request()?
+        else {
+            bail!("Missing asset")
+        };
+        assert_eq!(repository, catalog::FORK);
+        assert_eq!(tag, format!("core-{expected}"));
+        assert_eq!(
+            zip.file_name().and_then(|n| n.to_str()),
+            Some(name.as_str())
+        );
+        pending.finish(Some(&zip), false)?;
+        let root = local.join(INSTANCE);
+        assert_eq!(version(&root)?.as_ref(), Some(&expected));
+        assert!(root.join("current/tap-code-server.exe").is_file());
+        assert!(!root.join("data/server.pid").exists());
+        fs::remove_dir(root.join("current"))?;
+        Ok(())
+    }
 
     #[test]
     fn invalid_downloads_and_changed_installations_leave_no_files() -> Result<()> {

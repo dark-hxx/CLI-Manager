@@ -394,13 +394,36 @@ def exercise(core, plugin, job, cwd, env, reader):
     check(maintenance["title"] == "内核管理" and "source.local" in maintenance["details"]["menu"]
           and "source.zip" not in maintenance["items"], "stable Core card with compact archive menu")
     if any(a["id"] == "component.start" for a in initial["actions"]):
-        check(any(a["id"] == "component.start" and a["label"] == "启动内核" and a["confirm"]
+        check(any(a["id"] == "component.start" and a["label"] == "启动" and a["confirm"]
                   for a in initial["actions"]), "short Start button with consent")
         check(any(r["label"] == "监听地址" for r in maintenance["details"]["rows"]), "separate Start listener")
+    if "start.adapter" in maintenance["items"]:
+        picker = next(c for c in initial["live"]["controls"] if c["id"] == "start.adapter")
+        options = [o["value"] for o in picker["options"]]
+        check("127.0.0.1" in options and picker["selected"] in options, "local-only always available")
+        for ip in dict.fromkeys([options[-1], "127.0.0.1"]):
+            rpc.panel("start.adapter", text=ip)
+            preview = rpc.panel("start.refresh")
+            card = preview["live"]["dashboard"]["sections"][0]
+            check(any(r["label"] == "监听地址" and r["value"].startswith(ip + ":")
+                      for r in card["details"]["rows"]), "refresh preserves the chosen adapter")
+            check(any(a["id"] in ("component.start", "component.listen") and a["confirm"]
+                      for a in preview["actions"]), "start always requires confirmation")
+        reopened = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
+        check(picker == next(c for c in reopened["live"]["controls"] if c["id"] == "start.adapter"),
+              "closing discards unconfirmed adapter selection")
+        print("Stopped Core: adapter preview, refresh and cancel OK")
     check(not (cwd / "connection.dpapi").exists(), "discovery must not log in")
     check(any(a["id"] == "manual" for a in initial["actions"]), "manual fallback")
     check(all(a["confirm"] for a in initial["actions"] if a["id"] == "authorize"), "explicit grant")
     check(any(a["id"] == "component.check" and a["confirm"] for a in initial["actions"]), "update entry")
+    if any(a["label"] == "检测最新版本" for a in initial["actions"]):
+        check(maintenance["details"]["primary"] == "component.check"
+              and "component.install" not in maintenance["items"], "fresh install checks first")
+        request = rpc.rpc("panelAction", action="component.check", binding=1, component=True)
+        check(request["repository"] == "GAMPA228/tapcode" and request["asset"] is None, "maintained feed")
+        failed = rpc.rpc("releaseFile", error="Offline")
+        check(not any(a["id"] == "component.install" for a in failed["actions"]), "no offline fallback")
     check("feed.settings" in maintenance["details"]["menu"] and "feed.channel" not in maintenance["items"], "channel in menu")
     rpc.panel("feed.settings")
     rpc.panel("feed.channel", text="official")
@@ -415,6 +438,7 @@ def exercise(core, plugin, job, cwd, env, reader):
     rpc.rpc("panelAction", action="component.check", binding=1, component=True)
     failed = rpc.rpc("releaseFile", error="Test download failure")
     check("Test download failure" in str(failed), "download failure remains inline")
+    check(not any(a["id"] == "component.install" for a in failed["actions"]), "failed recheck clears target")
     edit = rpc.panel("source.edit")
     check(not any(a["id"] in ("component.install", "component.update") for a in edit["actions"]), "draft blocks install")
     rpc.panel("source.repo", text="GAMPA228/tapcode")
