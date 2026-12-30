@@ -338,3 +338,242 @@ impl LaunchProvider {
         Ok(plan)
     }
 }
+
+#[cfg(all(test, windows))]
+mod wsl_tests {
+    use super::*;
+
+    struct Temp {
+        place: crate::wsl::Place,
+        path: String,
+    }
+
+    impl Temp {
+        fn create(distro: &str) -> Option<Self> {
+            let place = crate::wsl::Place {
+                distro: Some(distro.to_owned()),
+                dir: "/tmp".into(),
+            };
+            let output = place
+                .run(
+                    &["/usr/bin/mktemp", "-d", "/tmp/fardock-provider-test.XXXXXX"],
+                    b"",
+                    512,
+                )
+                .ok()?;
+            if output.code != Some(0) {
+                return None;
+            }
+            let path = String::from_utf8(output.bytes).ok()?.trim().to_owned();
+            (path.starts_with("/tmp/fardock-provider-test.") && !path.contains(char::is_control))
+                .then_some(Self { place, path })
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = self
+                .place
+                .run(&["/usr/bin/rm", "-rf", "--", &self.path], b"", 64);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a registered Linux WSL distribution; run manually on Windows"]
+    fn project_binding_reaches_the_codex_profile_in_its_wsl_distribution() -> anyhow::Result<()> {
+        use crate::{
+            model::{Provider, Settings, Tool},
+            provider::{KeyChange, Managed},
+        };
+        use std::collections::HashMap;
+
+        let distro = crate::settings::native::wsl::list()
+            .into_iter()
+            .find(|name| !name.to_ascii_lowercase().starts_with("docker"))
+            .ok_or_else(|| anyhow::anyhow!("No Linux WSL distribution is registered"))?;
+        let temp = Temp::create(&distro)
+            .ok_or_else(|| anyhow::anyhow!("Cannot create an isolated WSL temp directory"))?;
+        let home = format!("{}/home", temp.path);
+        let project_dir = format!("{}/project", temp.path);
+        let created = temp
+            .place
+            .run(&["/usr/bin/mkdir", "-p", &project_dir], b"", 64)?;
+        anyhow::ensure!(
+            created.code == Some(0),
+            "Could not create isolated WSL project"
+        );
+        let project_path = crate::wsl::to_unc(&distro, &project_dir).unwrap();
+        let project_place = crate::wsl::Place {
+            distro: Some(distro.clone()),
+            dir: project_dir,
+        };
+        let mut prefs = Settings::default();
+        let project_id = prefs.select(project_path);
+        let profiles = [
+            (
+                "company",
+                "https://company.example/v1",
+                "COMPANY_API_KEY",
+                "synthetic-company-key",
+            ),
+            (
+                "relay",
+                "http://127.0.0.1:40123/v1",
+                "RELAY_API_KEY",
+                "synthetic-relay-key",
+            ),
+        ];
+        let mut provider_ids = Vec::new();
+        for (id, endpoint, env_key, key) in profiles {
+            let mut managed = Managed::new(Tool::Codex);
+            managed.base_url = endpoint.into();
+            managed.model = "fixture-model".into();
+            managed.document = format!(
+                "model_provider = '{id}'\n[model_providers.{id}]\nname = '{id}'\nenv_key = '{env_key}'\nbase_url = '{endpoint}'\n"
+            );
+            let provider = Provider {
+                id: 0,
+                tool: Tool::Codex,
+                name: id.into(),
+                target: String::new(),
+                managed: Some(managed),
+            };
+            prefs
+                .put_managed(provider, String::new(), KeyChange::Replace(key))
+                .map_err(anyhow::Error::msg)?;
+            provider_ids.push((
+                prefs.providers.last().unwrap().id,
+                id,
+                endpoint,
+                env_key,
+                key,
+            ));
+        }
+
+        for (provider_id, id, endpoint, env_key, key) in provider_ids {
+            anyhow::ensure!(
+                prefs.bind(project_id, Tool::Codex, Some(provider_id)),
+                "Could not bind test provider"
+            );
+            let linked = prefs
+                .provider(prefs.project(project_id).unwrap(), Tool::Codex)
+                .ok_or_else(|| anyhow::anyhow!("Bound WSL provider was not resolved"))?;
+            let launch = LaunchProvider::capture(linked, &prefs);
+            let mut args = Vec::new();
+            let mut env = HashMap::new();
+            let (mut prepared, relay) = launch.prepare_for_pty(
+                Tool::Codex,
+                &mut args,
+                &mut env,
+                false,
+                &Default::default(),
+            )?;
+            anyhow::ensure!(
+                relay.is_none(),
+                "Isolated WSL test unexpectedly created a relay"
+            );
+            prepared.materialize_wsl(Some(&home), &project_place, Language::English)?;
+            anyhow::ensure!(
+                env.get(env_key).is_some_and(|actual| actual == key),
+                "Wrong project-bound API key reached the WSL CLI environment"
+            );
+            let profile = prepared
+                .target
+                .ok_or_else(|| anyhow::anyhow!("Missing WSL profile target"))?;
+            let config = format!("{home}/.codex/{profile}.config.toml");
+            let bytes = project_place
+                .read(&config, crate::local_fs::CODEX_PROFILE_LIMIT)?
+                .ok_or_else(|| anyhow::anyhow!("WSL Codex profile was not written"))?;
+            let doc: toml::Table = toml::from_slice(&bytes)?;
+            anyhow::ensure!(
+                doc["model_provider"].as_str() == Some(id),
+                "Wrong project-bound provider profile selected"
+            );
+            anyhow::ensure!(
+                doc["model_providers"][id]["base_url"].as_str() == Some(endpoint),
+                "Wrong WSL provider endpoint"
+            );
+            anyhow::ensure!(
+                doc["model_providers"][id]["env_key"].as_str() == Some(env_key),
+                "Wrong WSL provider key mapping"
+            );
+            anyhow::ensure!(
+                !String::from_utf8_lossy(&bytes).contains(key),
+                "Provider key leaked into the profile file"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a registered Linux WSL distribution; run manually on Windows"]
+    fn selected_codex_provider_is_materialized_in_the_target_distribution() -> anyhow::Result<()> {
+        let distro = crate::settings::native::wsl::list()
+            .into_iter()
+            .find(|name| !name.to_ascii_lowercase().starts_with("docker"))
+            .ok_or_else(|| anyhow::anyhow!("No Linux WSL distribution is registered"))?;
+        let temp = Temp::create(&distro)
+            .ok_or_else(|| anyhow::anyhow!("Cannot create an isolated WSL temp directory"))?;
+        let home = format!("{}/home", temp.path);
+        let project = format!("{}/project", temp.path);
+        let place = crate::wsl::Place {
+            distro: Some(distro),
+            dir: project,
+        };
+        let variants = [
+            (
+                41,
+                "company",
+                "https://company.example/v1",
+                "COMPANY_API_KEY",
+            ),
+            (42, "relay", "http://127.0.0.1:40123/v1", "RELAY_API_KEY"),
+        ];
+        let mut selected = Vec::new();
+        for (provider, id, endpoint, key) in variants {
+            let body = format!(
+                "model_provider = '{id}'\nmodel = 'fixture'\n[model_providers.{id}]\nbase_url = '{endpoint}'\nenv_key = '{key}'\n"
+            );
+            let mut prepared = Prepared {
+                codex_profile: Some((provider, id.to_owned(), body)),
+                ..Prepared::default()
+            };
+            prepared.materialize_wsl(Some(&home), &place, Language::English)?;
+            let profile = prepared.target.take().expect("managed provider profile");
+            let config = format!("{home}/.codex/{profile}.config.toml");
+            let bytes = place
+                .read(&config, crate::local_fs::CODEX_PROFILE_LIMIT)?
+                .ok_or_else(|| anyhow::anyhow!("WSL Codex profile was not written"))?;
+            let doc: toml::Table = toml::from_slice(&bytes)?;
+            ensure!(
+                doc["model_provider"].as_str() == Some(id),
+                "Wrong WSL profile selected"
+            );
+            ensure!(
+                doc["model_providers"][id]["base_url"].as_str() == Some(endpoint),
+                "WSL profile does not contain the selected provider endpoint"
+            );
+            ensure!(
+                doc["model_providers"][id]["env_key"].as_str() == Some(key),
+                "WSL profile does not contain the selected provider key mapping"
+            );
+            selected.push((id, profile));
+        }
+        ensure!(
+            selected[0].1 != selected[1].1,
+            "Provider switch reused a different profile"
+        );
+        for (id, profile) in selected {
+            let config = format!("{home}/.codex/{profile}.config.toml");
+            let bytes = place
+                .read(&config, crate::local_fs::CODEX_PROFILE_LIMIT)?
+                .unwrap();
+            let doc: toml::Table = toml::from_slice(&bytes)?;
+            ensure!(
+                doc["model_provider"].as_str() == Some(id),
+                "Provider profile was overwritten"
+            );
+        }
+        Ok(())
+    }
+}

@@ -5,7 +5,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -301,6 +301,16 @@ fn record(root: &Path, line: &str) -> Option<Found> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileFingerprint {
+    pub device: u64,
+    pub inode: u64,
+    pub links: u64,
+    pub size: u64,
+    pub modified_seconds: i64,
+    pub digest: [u8; 20],
+}
+
 impl Place {
     pub(crate) fn of(path: &Path) -> Option<Self> {
         if let Some((distro, dir)) = unc(path) {
@@ -394,6 +404,157 @@ impl Place {
         }
     }
 
+    /// 文件指纹在发行版内采集；拒绝链接、硬链接和读期间变化。
+    pub(crate) fn fingerprint(&self, path: &str) -> io::Result<Option<FileFingerprint>> {
+        if !valid_linux(path) || path.contains(['\\', ':']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let output = self.run(&["/bin/sh", "-c", FINGERPRINT, "fardock", path], b"", 256)?;
+        if output.code == Some(44) {
+            return Ok(None);
+        }
+        if output.code != Some(0) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let text = std::str::from_utf8(&output.bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+        parse_fingerprint(text).map(Some)
+    }
+
+    pub(crate) fn path_exists(&self, path: &str) -> io::Result<bool> {
+        if !valid_linux(path) || path.contains(['\\', ':']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let output = self.run(
+            &[
+                "/bin/sh",
+                "-c",
+                "[ -e \"$1\" ] || [ -L \"$1\" ]",
+                "fardock",
+                path,
+            ],
+            b"",
+            1,
+        )?;
+        match output.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+
+    /// 目录身份用于确认历史根目录没有被替换。
+    pub(crate) fn directory_identity(&self, path: &str) -> io::Result<(u64, u64)> {
+        if !valid_linux(path) || path.contains(['\\', ':']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let output = self.run(
+            &["/bin/sh", "-c", DIRECTORY_IDENTITY, "fardock", path],
+            b"",
+            128,
+        )?;
+        if output.code != Some(0) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let text = std::str::from_utf8(&output.bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+        let mut fields = text.split_whitespace();
+        let device = fields
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let inode = fields
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if fields.next().is_some() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok((device, inode))
+    }
+
+    /// 仅在原文件指纹仍匹配时，发行版内原子改名并删除；改名后的再次校验失败会尝试原位回滚。
+    pub(crate) fn remove_file_if_unchanged(
+        &self,
+        path: &str,
+        expected: &FileFingerprint,
+    ) -> io::Result<()> {
+        let quarantine = format!("{path}.fardock-delete-{}", uuid::Uuid::new_v4());
+        let output = self.run(
+            &[
+                "/bin/sh",
+                "-c",
+                REMOVE_IF_UNCHANGED,
+                "fardock",
+                path,
+                &quarantine,
+                &expected.device.to_string(),
+                &expected.inode.to_string(),
+                &expected.links.to_string(),
+                &expected.size.to_string(),
+                &expected.modified_seconds.to_string(),
+                &hex(&expected.digest),
+            ],
+            b"",
+            64,
+        )?;
+        if output.code == Some(0) {
+            Ok(())
+        } else {
+            Err(if output.code == Some(45) {
+                io::ErrorKind::AlreadyExists
+            } else {
+                io::ErrorKind::PermissionDenied
+            }
+            .into())
+        }
+    }
+
+    /// 不覆盖已有路径；在原目录写入并校验暂存文件，再用无 clobber 改名提交。
+    /// 流式恢复本机备份，避免把可能很大的会话文件整体读进内存。
+    pub(crate) fn create_file_from_reader<R>(
+        &self,
+        path: &str,
+        reader: R,
+        size: u64,
+        modified_seconds: i64,
+        digest: &[u8; 20],
+    ) -> io::Result<()>
+    where
+        R: Read + Send + 'static,
+    {
+        if !valid_linux(path) || path.contains(['\\', ':']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let size = size.to_string();
+        let modified = modified_seconds.to_string();
+        let expected = hex(digest);
+        let output = run_reader(
+            self.distro.as_deref(),
+            &[
+                "/bin/sh",
+                "-c",
+                CREATE_IF_ABSENT,
+                "fardock",
+                path,
+                &size,
+                &modified,
+                &expected,
+            ],
+            reader,
+            64,
+            TIMEOUT,
+        )?;
+        if output.code == Some(0) {
+            Ok(())
+        } else {
+            Err(if output.code == Some(45) {
+                io::ErrorKind::AlreadyExists
+            } else {
+                io::ErrorKind::PermissionDenied
+            }
+            .into())
+        }
+    }
+
     pub(crate) fn home(&self) -> io::Result<String> {
         // 首次调用可能要先启动发行版，比普通命令慢。
         let out = run(
@@ -413,6 +574,102 @@ impl Place {
 const READ: &str = r#"[ -e "$1" ] || exit 44
 [ -f "$1" ] || exit 1
 exec cat -- "$1""#;
+
+const FINGERPRINT: &str = r#"set -eu
+p=$1
+[ -f "$p" ] && [ ! -L "$p" ] || exit 44
+[ "$(realpath -e -- "$p")" = "$p" ] || exit 1
+before=$(stat -c '%d %i %h %s %Y' -- "$p") || exit 1
+[ "$(stat -c '%h' -- "$p")" = 1 ] || exit 1
+digest=$(sha1sum < "$p" | cut -d ' ' -f 1) || exit 1
+after=$(stat -c '%d %i %h %s %Y' -- "$p") || exit 1
+[ "$before" = "$after" ] || exit 45
+printf '%s %s\n' "$after" "$digest""#;
+
+const DIRECTORY_IDENTITY: &str = r#"set -eu
+p=$1
+[ -d "$p" ] && [ ! -L "$p" ] || exit 1
+[ "$(realpath -e -- "$p")" = "$p" ] || exit 1
+stat -c '%d %i' -- "$p""#;
+
+const REMOVE_IF_UNCHANGED: &str = r#"set -eu
+src=$1; moved=$2; expected="$3 $4 $5 $6 $7"; expected_digest=$8
+parent=$(dirname -- "$src"); name=$(basename -- "$src"); quarantine=$(basename -- "$moved")
+cd -- "$parent" || exit 1
+[ "$(pwd -P)" = "$parent" ] || exit 1
+[ -f "$name" ] && [ ! -L "$name" ] || exit 44
+stamp() { stat -c '%d %i %h %s %Y' -- "$1"; }
+valid() { [ "$(stamp "$1")" = "$expected" ] && [ "$(sha1sum < "$1" | cut -d ' ' -f 1)" = "$expected_digest" ]; }
+valid "$name" || exit 45
+[ ! -e "$quarantine" ] && [ ! -L "$quarantine" ] || exit 45
+mv -n -- "$name" "$quarantine" || exit 1
+[ ! -e "$name" ] && [ -f "$quarantine" ] || exit 45
+if valid "$quarantine" && rm -- "$quarantine"; then exit 0; fi
+if [ ! -e "$name" ] && [ ! -L "$name" ]; then mv -n -- "$quarantine" "$name" || exit 1; fi
+exit 45"#;
+
+const CREATE_IF_ABSENT: &str = r#"set -eu
+umask 077
+target=$1; size=$2; modified=$3; digest=$4
+parent=$(dirname -- "$target"); name=$(basename -- "$target")
+cd -- "$parent" || exit 1
+[ "$(pwd -P)" = "$parent" ] || exit 1
+[ ! -e "$name" ] && [ ! -L "$name" ] || exit 45
+t=$(mktemp .fardock-restore.XXXXXX) || exit 1
+trap 'rm -f -- "$t"' EXIT
+cat > "$t" || exit 1
+[ "$(wc -c < "$t")" = "$size" ] || exit 1
+[ "$(sha1sum < "$t" | cut -d ' ' -f 1)" = "$digest" ] || exit 1
+touch -m -d "@$modified" -- "$t" || exit 1
+mv -n -- "$t" "$name" || exit 1
+[ ! -e "$t" ] || exit 45
+[ -f "$name" ] && [ ! -L "$name" ] && [ "$(wc -c < "$name")" = "$size" ] && [ "$(sha1sum < "$name" | cut -d ' ' -f 1)" = "$digest" ]"#;
+
+fn parse_fingerprint(text: &str) -> io::Result<FileFingerprint> {
+    let mut fields = text.split_whitespace();
+    let device = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let inode = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let links = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let size = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let modified_seconds = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let digest = fields.next().ok_or(io::ErrorKind::InvalidData)?;
+    if fields.next().is_some() || digest.len() != 40 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = [0u8; 20];
+    let (pairs, _) = digest.as_bytes().as_chunks::<2>();
+    for (index, pair) in pairs.iter().enumerate() {
+        let pair = std::str::from_utf8(pair).map_err(|_| io::ErrorKind::InvalidData)?;
+        bytes[index] = u8::from_str_radix(pair, 16).map_err(|_| io::ErrorKind::InvalidData)?;
+    }
+    Ok(FileFingerprint {
+        device,
+        inode,
+        links,
+        size,
+        modified_seconds,
+        digest: bytes,
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 const REPLACE: &str = r#"umask 077
 hash() { sha256sum | cut -d ' ' -f 1; }
@@ -469,7 +726,34 @@ pub(crate) fn run(
     collect(cmd, input, limit, timeout)
 }
 
-fn collect(mut cmd: Command, input: &[u8], limit: usize, timeout: Duration) -> io::Result<Output> {
+fn run_reader<R>(
+    distro: Option<&str>,
+    args: &[&str],
+    reader: R,
+    limit: usize,
+    timeout: Duration,
+) -> io::Result<Output>
+where
+    R: Read + Send + 'static,
+{
+    let mut cmd = command(distro).ok_or(io::ErrorKind::NotFound)?;
+    cmd.arg("--exec").args(args);
+    collect_reader(cmd, reader, limit, timeout)
+}
+
+fn collect(cmd: Command, input: &[u8], limit: usize, timeout: Duration) -> io::Result<Output> {
+    collect_reader(cmd, io::Cursor::new(input.to_vec()), limit, timeout)
+}
+
+fn collect_reader<R>(
+    mut cmd: Command,
+    mut reader: R,
+    limit: usize,
+    timeout: Duration,
+) -> io::Result<Output>
+where
+    R: Read + Send + 'static,
+{
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -479,10 +763,9 @@ fn collect(mut cmd: Command, input: &[u8], limit: usize, timeout: Duration) -> i
         let _ = child.kill();
         return Err(io::ErrorKind::BrokenPipe.into());
     };
-    let data = input.to_vec();
     // 写入和读取分开，避免两端管道同时写满。提前退出的子进程由退出码报告。
     std::thread::spawn(move || {
-        let _ = stdin.write_all(&data);
+        let _ = io::copy(&mut reader, &mut stdin);
     });
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

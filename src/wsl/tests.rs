@@ -273,3 +273,121 @@ fn record_directories_follow_the_distribution_that_wrote_them() {
     let local = Path::new(r"C:\Users\test\a.jsonl");
     assert_eq!(dir(local, "/home/test"), Path::new("/home/test"));
 }
+
+#[cfg(windows)]
+struct WslTemp {
+    place: Place,
+    path: String,
+}
+
+#[cfg(windows)]
+impl WslTemp {
+    fn create(distro: &str) -> Option<Self> {
+        let place = Place {
+            distro: Some(distro.to_owned()),
+            dir: "/tmp".into(),
+        };
+        let output = place
+            .run(
+                &["/usr/bin/mktemp", "-d", "/tmp/fardock-wsl-safety.XXXXXX"],
+                b"",
+                512,
+            )
+            .ok()?;
+        if output.code != Some(0) {
+            return None;
+        }
+        let path = String::from_utf8(output.bytes).ok()?.trim().to_owned();
+        (path.starts_with("/tmp/fardock-wsl-safety.") && !path.contains(char::is_control))
+            .then_some(Self { place, path })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WslTemp {
+    fn drop(&mut self) {
+        let _ = self
+            .place
+            .run(&["/usr/bin/rm", "-rf", "--", &self.path], b"", 64);
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+#[ignore = "requires a registered Linux WSL distribution; run manually on Windows"]
+fn wsl_archive_primitives_stream_restore_without_clobbering_or_following_links()
+-> std::io::Result<()> {
+    use sha1::{Digest, Sha1};
+
+    let distro = crate::settings::native::wsl::list()
+        .into_iter()
+        .find(|name| !name.to_ascii_lowercase().starts_with("docker"))
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    let temp = WslTemp::create(&distro).ok_or(std::io::ErrorKind::NotFound)?;
+    let path = format!("{}/session.jsonl", temp.path);
+    let original = b"original session bytes\n";
+    temp.place.replace(&path, None, original)?;
+    let stamp = temp
+        .place
+        .fingerprint(&path)?
+        .ok_or(std::io::ErrorKind::NotFound)?;
+
+    temp.place.replace(&path, Some(original), b"changed")?;
+    assert!(temp.place.remove_file_if_unchanged(&path, &stamp).is_err());
+    assert_eq!(
+        temp.place.read(&path, 1024)?.as_deref(),
+        Some(b"changed".as_slice())
+    );
+
+    let changed = b"changed";
+    let digest: [u8; 20] = Sha1::digest(changed).into();
+    temp.place
+        .create_file_from_reader(
+            &path,
+            std::io::Cursor::new(changed.to_vec()),
+            changed.len() as u64,
+            stamp.modified_seconds,
+            &digest,
+        )
+        .expect_err("restore must not replace an existing session");
+    assert_eq!(
+        temp.place.read(&path, 1024)?.as_deref(),
+        Some(changed.as_slice())
+    );
+
+    temp.place.remove_file_if_unchanged(
+        &path,
+        &temp
+            .place
+            .fingerprint(&path)?
+            .ok_or(std::io::ErrorKind::NotFound)?,
+    )?;
+    temp.place.create_file_from_reader(
+        &path,
+        std::io::Cursor::new(original.to_vec()),
+        original.len() as u64,
+        stamp.modified_seconds,
+        &stamp.digest,
+    )?;
+    assert_eq!(
+        temp.place.read(&path, 1024)?.as_deref(),
+        Some(original.as_slice())
+    );
+
+    let alias = format!("{}/alias", temp.path);
+    temp.place
+        .run(&["/usr/bin/ln", "-s", &temp.path, &alias], b"", 64)?;
+    let through_link = format!("{alias}/other.jsonl");
+    assert!(
+        temp.place
+            .create_file_from_reader(
+                &through_link,
+                std::io::Cursor::new(Vec::<u8>::new()),
+                0,
+                stamp.modified_seconds,
+                &Sha1::digest([]).into(),
+            )
+            .is_err()
+    );
+    Ok(())
+}

@@ -1,4 +1,4 @@
-//! 写清单后，Windows 使用已校验副本和独占删除；Mac 原件同卷移入受保护目录。
+//! 历史记录先写入可校验的本机备份；WSL 来源只通过发行版内操作归档与恢复。
 use super::super::{
     Sources,
     reader::{self, Entry},
@@ -465,6 +465,18 @@ fn prepare(base: &Path, sources: &Sources, entry: &Entry) -> Result<Prepared, Is
 
 // 同一父链全部预检并保存清单后再提交，持有文件及父目录句柄到提交结束。
 pub(super) fn archive(base: &Path, sources: &Sources, entries: &[Entry]) -> Result<(), Issue> {
+    if entries
+        .iter()
+        .any(|entry| crate::wsl::unc(entry.path()).is_some())
+    {
+        if !entries
+            .iter()
+            .all(|entry| crate::wsl::unc(entry.path()).is_some())
+        {
+            return Err(Issue::Unsafe);
+        }
+        return archive_wsl(base, sources, entries);
+    }
     let _base = lock_root(base)?;
     let mut pending: Vec<Prepared> = Vec::new();
     for entry in entries {
@@ -494,6 +506,209 @@ pub(super) fn archive(base: &Path, sources: &Sources, entries: &[Entry]) -> Resu
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+struct WslPrepared {
+    place: crate::wsl::Place,
+    path: String,
+    stamp: crate::wsl::FileFingerprint,
+    backup: Backup,
+    _copy: Handle,
+    _manifest: Handle,
+}
+
+#[cfg(windows)]
+fn prepare_wsl(base: &Path, sources: &Sources, entry: &Entry) -> Result<WslPrepared, Issue> {
+    let root = &entry.root;
+    let Some((distro, linux_root)) = crate::wsl::unc(root) else {
+        return Err(Issue::Unsafe);
+    };
+    if entry.adapter.is_some()
+        || !reader::ARCHIVE_TOOLS.contains(&entry.tool)
+        || !wsl_source_matches(sources, entry.tool, root)
+    {
+        return Err(Issue::Changed);
+    }
+    let relative = entry.path().strip_prefix(root).map_err(|_| Issue::Unsafe)?;
+    checked_relative(entry.tool, relative)?;
+    let (path_distro, linux_path) = crate::wsl::unc(entry.path()).ok_or(Issue::Unsafe)?;
+    if !path_distro.eq_ignore_ascii_case(&distro) {
+        return Err(Issue::Unsafe);
+    }
+    let place = crate::wsl::Place::of(root).ok_or(Issue::Unsafe)?;
+    let root_id = place
+        .directory_identity(&linux_root)
+        .map_err(|_| Issue::Changed)?;
+    let stamp = place
+        .fingerprint(&linux_path)
+        .map_err(|_| Issue::Occupied)?
+        .ok_or(Issue::Changed)?;
+    if stamp.links != 1 || stamp.size != entry.file.size {
+        return Err(Issue::Unsafe);
+    }
+    let mut file = entry.file.open().map_err(|_| Issue::Occupied)?;
+    if !entry.file.verify(&file).is_ok() || !entry.verify_relation(&mut file) {
+        return Err(Issue::Changed);
+    }
+    let meta = file.metadata()?;
+    let modified = meta.modified()?;
+    let digest = check(&file, identity(&file)?.0, modified, stamp.size)?;
+    if digest != stamp.digest {
+        return Err(Issue::Changed);
+    }
+    file.rewind()?;
+    let record = Record {
+        source: Some(root.clone()),
+        nonce: uuid::Uuid::new_v4().to_string(),
+        tool: entry.tool,
+        relative: relative.to_owned(),
+        root_id,
+        id: (stamp.device, stamp.inode),
+        modified,
+        size: stamp.size,
+        digest,
+        time: SystemTime::now(),
+    };
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|_| Issue::Invalid)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(Issue::Invalid);
+    }
+    let dir = base.join(key(&bytes));
+    create_directory(&dir)?;
+    let copy = match copy_checked(&mut file, &record, &dir.join(DATA)) {
+        Ok(copy) => copy,
+        Err(error) => {
+            let _ = remove_empty(&dir);
+            return Err(error);
+        }
+    };
+    if place
+        .fingerprint(&linux_path)
+        .map_err(|_| Issue::Occupied)?
+        .as_ref()
+        != Some(&stamp)
+    {
+        let _ = dispose(&copy, true);
+        let _ = remove_empty(&dir);
+        return Err(Issue::Changed);
+    }
+    let manifest = match write_new(&dir.join(MANIFEST), &bytes) {
+        Ok(file) => file,
+        Err(error) => {
+            let _ = dispose(&copy, true);
+            let _ = remove_empty(&dir);
+            return Err(error);
+        }
+    };
+    Ok(WslPrepared {
+        place,
+        path: linux_path,
+        stamp,
+        backup: Backup {
+            root: root.clone(),
+            dir,
+            record,
+        },
+        _copy: copy,
+        _manifest: manifest,
+    })
+}
+
+#[cfg(windows)]
+fn discard_wsl_backup(item: WslPrepared) {
+    let _ = dispose(&item._copy, true);
+    let _ = dispose(&item._manifest, true);
+    let _ = remove_empty(&item.backup.dir);
+}
+
+#[cfg(windows)]
+fn restore_wsl_backup(item: &WslPrepared) -> bool {
+    // `_copy` is intentionally kept open with exclusive sharing until the whole
+    // archive batch commits. Reuse that handle; opening the path again would fail
+    // on Windows and make every multi-entry rollback lose its restore attempt.
+    let mut data = match item._copy.try_clone() {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    if verify(&mut data, &item.backup.record).is_err() {
+        return false;
+    }
+    let modified = item
+        .backup
+        .record
+        .modified
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|time| time.as_secs() as i64)
+        .unwrap_or_default();
+    if data.rewind().is_err() {
+        return false;
+    }
+    item.place
+        .create_file_from_reader(
+            &item.path,
+            data,
+            item.backup.record.size,
+            modified,
+            &item.backup.record.digest,
+        )
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn archive_wsl(base: &Path, sources: &Sources, entries: &[Entry]) -> Result<(), Issue> {
+    let _base = lock_root(base)?;
+    let mut pending = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match prepare_wsl(base, sources, entry) {
+            Ok(item) => pending.push(item),
+            Err(error) => {
+                for item in pending {
+                    discard_wsl_backup(item);
+                }
+                return Err(error);
+            }
+        }
+    }
+    for (index, item) in pending.iter().enumerate() {
+        if item
+            .place
+            .remove_file_if_unchanged(&item.path, &item.stamp)
+            .is_err()
+        {
+            let mut discard = vec![false; pending.len()];
+            for prior in (0..index).rev() {
+                discard[prior] = restore_wsl_backup(&pending[prior]);
+            }
+            // A failed WSL command can have removed the original before its
+            // acknowledgement was lost. Discard only after positively confirming
+            // the exact original inode and content are still present.
+            for (position, item) in pending.iter().enumerate().skip(index) {
+                discard[position] =
+                    item.place.fingerprint(&item.path).ok().flatten().as_ref() == Some(&item.stamp);
+            }
+            let rollback_failed = discard[..index].iter().any(|safe| !safe);
+            for (position, item) in pending.into_iter().enumerate() {
+                if discard[position] {
+                    discard_wsl_backup(item);
+                } else {
+                    // Keep the durable manifest and data if the source state is unknown.
+                    drop(item);
+                }
+            }
+            return Err(if rollback_failed {
+                Issue::Io
+            } else {
+                Issue::Changed
+            });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn archive_wsl(_: &Path, _: &Sources, _: &[Entry]) -> Result<(), Issue> {
+    Err(Issue::Unsafe)
 }
 
 #[cfg(target_os = "macos")]
@@ -557,6 +772,33 @@ fn parse_manifest(reader: &File, dir: &Path) -> Result<Record, Issue> {
     Ok(record)
 }
 
+fn source_original_matches(sources: &Sources, item: &Backup) -> bool {
+    let Ok(_source) = pin_source(sources, item) else {
+        return false;
+    };
+    let target = item.root.join(&item.record.relative);
+    let Some((_, linux_path)) = crate::wsl::unc(&target) else {
+        return fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file() && !is_link(&meta));
+    };
+    let Some(place) = crate::wsl::Place::of(&target) else {
+        return false;
+    };
+    place.fingerprint(&linux_path).is_ok_and(|stamp| {
+        stamp.is_some_and(|stamp| {
+            // Restoring a WSL backup creates a new inode. Content, size and the
+            // single-link check—not the pre-archive inode—identify that copy.
+            stamp.links == 1
+                && stamp.size == item.record.size
+                && stamp.digest == item.record.digest
+                && item
+                    .record
+                    .modified
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .is_ok_and(|time| time.as_secs().abs_diff(stamp.modified_seconds as u64) <= 1)
+        })
+    })
+}
+
 fn scan(
     base: &Path,
     sources: &Sources,
@@ -605,6 +847,12 @@ fn scan(
             {
                 root.clone()
             }
+            (None, Some(root))
+                if crate::wsl::unc(root).is_some()
+                    && wsl_source_matches(sources, record.tool, root) =>
+            {
+                root.clone()
+            }
             _ => continue,
         };
         let item = Backup { root, dir, record };
@@ -615,13 +863,7 @@ fn scan(
             continue;
         }
         // 恢复后原件又被移走时，这份副本重新进入可恢复列表。
-        if legacy.is_none()
-            && marker(&item).is_ok()
-            && pin_source(sources, &item).is_ok_and(|_pins| {
-                fs::symlink_metadata(item.root.join(&item.record.relative))
-                    .is_ok_and(|meta| meta.is_file() && !is_link(&meta))
-            })
-        {
+        if legacy.is_none() && marker(&item).is_ok() && source_original_matches(sources, &item) {
             listing.restored.push(item);
         } else {
             listing.protected += 1;
@@ -700,8 +942,32 @@ fn pin_item(base: &Path, item: &Backup) -> Result<Vec<File>, Issue> {
     Ok(pins)
 }
 
+fn wsl_source_matches(sources: &Sources, tool: Tool, root: &Path) -> bool {
+    reader::ARCHIVE_TOOLS.contains(&tool)
+        && crate::wsl::unc(root).is_some()
+        && sources
+            .roots(tool)
+            .iter()
+            .any(|candidate| reader::same_directory(&candidate.path, root))
+}
+
 fn pin_source(sources: &Sources, item: &Backup) -> Result<Vec<File>, Issue> {
     let record = &item.record;
+    if let Some((_, linux_root)) = crate::wsl::unc(&item.root) {
+        if record.tool == Tool::Agy || !wsl_source_matches(sources, record.tool, &item.root) {
+            return Err(Issue::Changed);
+        }
+        checked_relative(record.tool, &record.relative)?;
+        let place = crate::wsl::Place::of(&item.root).ok_or(Issue::Unsafe)?;
+        if place
+            .directory_identity(&linux_root)
+            .map_err(|_| Issue::Changed)?
+            != record.root_id
+        {
+            return Err(Issue::Changed);
+        }
+        return Ok(Vec::new());
+    }
     let source_matches = if record.tool == Tool::Agy {
         sources
             .extra
@@ -741,6 +1007,27 @@ pub(super) fn export(base: &Path, item: &Backup, destination: &Path) -> Result<(
 }
 
 fn reclaim(base: &Path, sources: &Sources, item: &Backup) -> Result<(), Issue> {
+    if crate::wsl::unc(&item.root).is_some() {
+        let _pins = pin_item(base, item)?;
+        let _source = pin_source(sources, item)?;
+        if !source_original_matches(sources, item) {
+            return Err(Issue::Changed);
+        }
+        let restored = marker(item)?;
+        let mut copy = exclusive(&item.dir.join(DATA), true)?;
+        verify(&mut copy, &item.record)?;
+        let mut manifest = exclusive(&item.manifest(), true)?;
+        let mut bytes = Vec::new();
+        let reader: &mut File = &mut manifest;
+        reader.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if item.dir.file_name().and_then(|f| f.to_str()) != Some(&key(&bytes)) {
+            return Err(Issue::Changed);
+        }
+        dispose(&copy, true)?;
+        dispose(&restored, true)?;
+        dispose(&manifest, true)?;
+        return Ok(());
+    }
     let _source = pin_source(sources, item)?;
     let _pins = pin_item(base, item)?;
     let restored = marker(item)?;
@@ -805,6 +1092,37 @@ pub(super) fn restore(
     let _pins = pin_item(base, item)?;
     let _source = pin_source(sources, item)?;
     let target = item.root.join(&record.relative);
+    if let Some((_, linux_path)) = crate::wsl::unc(&target) {
+        let place = crate::wsl::Place::of(&target).ok_or(Issue::Unsafe)?;
+        if place.path_exists(&linux_path).map_err(|_| Issue::Io)? {
+            return Err(Issue::Conflict);
+        }
+        let mut file = exclusive(&item.dir.join(DATA), record.source.is_none())?;
+        verify(&mut file, record)?;
+        if action == Action::Restore {
+            if record.size > MAX_BYTES {
+                return Err(Issue::Invalid);
+            }
+            file.rewind()?;
+            let reader = file.try_clone()?;
+            let modified = record
+                .modified
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|time| time.as_secs() as i64)
+                .unwrap_or_default();
+            place
+                .create_file_from_reader(&linux_path, reader, record.size, modified, &record.digest)
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        Issue::Conflict
+                    } else {
+                        Issue::Io
+                    }
+                })?;
+            let _ = write_new(&item.dir.join(RESTORED), record.nonce.as_bytes());
+        }
+        return Ok(());
+    }
     match fs::symlink_metadata(&target) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         _ => return Err(Issue::Conflict),
@@ -979,5 +1297,100 @@ fn manifest_target_must_be_a_regular_indexed_session_path() {
             Err(Issue::Unsafe),
             "{path}"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod wsl_rollback_tests {
+    use super::*;
+
+    struct Temp {
+        place: crate::wsl::Place,
+        path: String,
+    }
+
+    impl Temp {
+        fn create(distro: &str) -> Option<Self> {
+            let place = crate::wsl::Place {
+                distro: Some(distro.to_owned()),
+                dir: "/tmp".into(),
+            };
+            let output = place
+                .run(
+                    &["/usr/bin/mktemp", "-d", "/tmp/fardock-rollback-test.XXXXXX"],
+                    b"",
+                    512,
+                )
+                .ok()?;
+            if output.code != Some(0) {
+                return None;
+            }
+            let path = String::from_utf8(output.bytes).ok()?.trim().to_owned();
+            (path.starts_with("/tmp/fardock-rollback-test.") && !path.contains(char::is_control))
+                .then_some(Self { place, path })
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = self
+                .place
+                .run(&["/usr/bin/rm", "-rf", "--", &self.path], b"", 64);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a registered Linux WSL distribution; run manually on Windows"]
+    fn rollback_reads_the_already_open_exclusive_backup_handle() -> Result<(), Issue> {
+        let distro = crate::settings::native::wsl::list()
+            .into_iter()
+            .find(|name| !name.to_ascii_lowercase().starts_with("docker"))
+            .ok_or(Issue::Io)?;
+        let temp = Temp::create(&distro).ok_or(Issue::Io)?;
+        let path = format!("{}/session.jsonl", temp.path);
+        let bytes = b"rollback fixture\n";
+        temp.place.replace(&path, None, bytes)?;
+        let stamp = temp.place.fingerprint(&path)?.ok_or(Issue::Changed)?;
+        temp.place.remove_file_if_unchanged(&path, &stamp)?;
+
+        let local = tempfile::tempdir()?;
+        let mut copy = write_new(&local.path().join(DATA), bytes)?;
+        let metadata = copy.metadata()?;
+        let id = identity(&copy)?.0;
+        let modified = metadata.modified()?;
+        copy.rewind()?;
+        let digest = check(&copy, id, modified, metadata.len())?;
+        let record = Record {
+            source: Some(crate::wsl::to_unc(&distro, &temp.path).ok_or(Issue::Unsafe)?),
+            nonce: uuid::Uuid::new_v4().to_string(),
+            tool: Tool::Codex,
+            relative: PathBuf::from("session.jsonl"),
+            size: metadata.len(),
+            time: SystemTime::now(),
+            root_id: temp.place.directory_identity(&temp.path)?,
+            id,
+            modified,
+            digest,
+        };
+        let manifest = write_new(&local.path().join(MANIFEST), b"fixture manifest")?;
+        let item = WslPrepared {
+            place: temp.place.clone(),
+            path,
+            stamp,
+            backup: Backup {
+                root: crate::wsl::to_unc(&distro, &temp.path).ok_or(Issue::Unsafe)?,
+                dir: local.path().to_owned(),
+                record,
+            },
+            _copy: copy,
+            _manifest: manifest,
+        };
+
+        assert!(restore_wsl_backup(&item));
+        assert_eq!(
+            temp.place.read(&item.path, 1024)?.as_deref(),
+            Some(bytes.as_slice())
+        );
+        Ok(())
     }
 }

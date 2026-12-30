@@ -1,3 +1,10 @@
+# Windows + WSL Ubuntu 24.04 · 2026-12-31 · WSL 供应商绑定与会话归档
+
+- Ubuntu 24.04 隔离验证项目绑定链：通过 FarDock 项目绑定分别选公司和 Relay 供应商，经 `LaunchProvider` 生成目标发行版专属 Codex profile；两次启动表名、端点、API key 环境变量都匹配选择，密钥不落入 profile 文件。当前 Codex `0.180.0` 在临时 `CODEX_HOME` 下执行 `codex --profile company exec --help` 成功；未发送模型请求、未读取或改动真实 Codex Home/密钥。
+- WSL 隔离实测 4 项通过：内容变化后拒绝删除且保留文件；有目标时恢复拒绝覆盖；空目标时流式恢复并校验内容；父目录为符号链接时拒绝写入。归档→备份列表→检查→目标冲突→恢复→列表归类为已恢复的集成路径通过。另测备份句柄独占打开时仍能完成归档回滚恢复。
+- 相关 Windows 单元测试：历史恢复 10 通过、2 项 WSL 实测默认忽略；供应商 72 通过、6 项环境/CLI 实测忽略。5 项 WSL 隔离实测在本机 Ubuntu 24.04 手动运行且通过，覆盖项目绑定、历史归档恢复、冲突拒绝、链接边界和回滚。
+- `cargo check --workspace` 通过。工作区全量 rustfmt check 当前会报告多个其他文件的既有格式差异；本轮改动文件已用固定 1.100.1 rustfmt 格式化，`git diff --check` 通过。未构建发行安装包，未安装/重启应用，未触碰真实会话。
+
 # Windows · 2026-12-30 · Tap Code 0.12.3
 
 - 插件独立工作区格式、检查和 Clippy 通过；49 项通过，8 项默认忽略。单独运行其中的 `isolated_first_install_from_index`，用自维护仓库真实发布列表及对应 dev-0.0.7 ZIP 在临时目录校验、安装并确认没有自动启动。市场工具 13 项通过。

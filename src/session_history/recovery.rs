@@ -182,6 +182,30 @@ impl Workspace {
         self.tabs.iter().any(|tab| tab.live() && tab.tool == tool)
     }
 
+    fn active_wsl_cli(&self, entry: &Entry) -> bool {
+        let Some((distro, _)) = crate::wsl::unc(entry.path()) else {
+            return false;
+        };
+        self.tabs
+            .iter()
+            .filter(|tab| tab.live() && tab.tool == entry.tool)
+            .any(|tab| match tab.session() {
+                Some(session) => session.wsl.as_ref().is_some_and(|place| {
+                    place
+                        .distro
+                        .as_deref()
+                        .is_some_and(|active| active.eq_ignore_ascii_case(&distro))
+                }),
+                // A just-starting WSL CLI has not published its Session yet.
+                None => self
+                    .prefs
+                    .project(tab.project)
+                    .and_then(|project| crate::wsl::place(project, tab.tool))
+                    .and_then(|place| place.distro)
+                    .is_some_and(|active| active.eq_ignore_ascii_case(&distro)),
+            })
+    }
+
     fn writing_complete(&mut self, msg: String, cx: &mut Context<Self>) {
         self.sessions.recovery = State::default();
         if self.page == Page::Sessions {
@@ -196,18 +220,10 @@ impl Workspace {
         if entries.is_empty() || self.page != Page::Sessions || self.sessions.recovery.busy() {
             return;
         }
-        if entries.iter().any(|e| crate::wsl::unc(e.path()).is_some()) {
-            self.show(
-                self.t(
-                    "暂不支持删除 WSL 发行版内的历史记录，请在发行版中处理",
-                    "Records inside a WSL distribution cannot be deleted here",
-                ),
-                cx,
-            );
-            return;
-        }
         if entries.iter().any(|e| {
-            self.active_history_record(e) || (cfg!(target_os = "macos") && self.active_cli(e.tool))
+            self.active_history_record(e)
+                || (cfg!(target_os = "macos") && self.active_cli(e.tool))
+                || self.active_wsl_cli(e)
         }) {
             self.show(
                 self.t(
