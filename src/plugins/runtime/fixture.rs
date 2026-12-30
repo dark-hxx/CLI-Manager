@@ -73,8 +73,8 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     for key in [
-        "FARDOCK_AGENT_CHANNEL",
-        "FARDOCK_HOME",
+        "CLI_MANAGER_AGENT_CHANNEL",
+        "CLI_MANAGER_HOME",
         "CARGO_MANIFEST_DIR",
         "GITHUB_TOKEN",
         "OPENAI_API_KEY",

@@ -332,7 +332,7 @@ def mobile_return(core, mobile, root, reader, env, registered):
     if not reader:
         return
     result = subprocess.run([reader, "session_history::resume::handoff_external_fixture",
-                             "--ignored", "--exact"], env=dict(env, FARDOCK_HANDOFF_FIXTURE=native),
+                             "--ignored", "--exact"], env=dict(env, CLI_MANAGER_HANDOFF_FIXTURE=native),
                             cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
                             creationflags=subprocess.CREATE_NO_WINDOW)
     check(result.returncode == 0 and b"1 passed" in result.stdout, result.stdout.decode("utf8", "replace"))
@@ -374,7 +374,7 @@ def preview_archive(rpc, cwd):
 def exercise(core, plugin, job, cwd, env, reader):
     rpc = Bridge(job, plugin, cwd, env)
     manifest = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf8"))
-    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version=manifest["version"])
+    rpc.rpc("initialize", apiVersion=1, id="cli-manager.tap-code", version=manifest["version"])
     check([cmd["id"] for cmd in manifest["contributes"]["commands"]] == ["manage"]
           and all(menu["command"] == "manage" for menu in manifest["contributes"]["menus"])
           and "terminal.provider.v1" not in manifest["requires"], "panel-only manifest")
@@ -602,7 +602,7 @@ def main():
     parser.add_argument("--desktop-test", type=Path, help="Optional trusted cli-manager Rust test binary")
     args = parser.parse_args()
     check(os.name == "nt", "Windows only")
-    with tempfile.TemporaryDirectory(prefix="fardock-tap-qa-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="cli-manager-tap-qa-") as tmp:
         root = Path(tmp)
         job = Job()
         try:

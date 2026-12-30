@@ -1624,7 +1624,7 @@ mod tests {
         assert!(linux_path("//server/share").is_none() && linux_path(r"D:\a").is_none());
         // 盘符挂载目录仍按本机目录检查，不查询发行版。
         assert_eq!(
-            wsl_project_path("/mnt/c/fardock-missing-folder", || panic!("distro")),
+            wsl_project_path("/mnt/c/cli-manager-missing-folder", || panic!("distro")),
             None
         );
         assert!(wsl_project_path("/mnt/c/Windows", || panic!("distro")).is_some());

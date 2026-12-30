@@ -39,18 +39,6 @@ pub(crate) fn test_registration(tool: Tool, exe: &str) -> Vec<u8> {
     .after
 }
 
-// Derive the only supported rename from the running program, never from a command
-// in a user file. Preserve the exact separator used by Windows or wslpath.
-pub(crate) fn previous_hook_program(exe: &str) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let dir = exe.strip_suffix("cli-manager.exe")?;
-    (dir.ends_with(['/', '\\'])
-        && (exe.starts_with('/') || std::path::Path::new(exe).is_absolute()))
-    .then(|| format!("{dir}fardock.exe"))
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Profile {
     Claude(ClaudeStatus),
@@ -147,10 +135,10 @@ pub(super) fn remove_profile(a: &mut Appearance, index: usize) -> bool {
 #[derive(Default)]
 pub(crate) struct Controls {
     distro: Option<String>,
-    names: Vec<String>,
+    pub(crate) names: Vec<String>,
     distros_loaded: bool,
     status_distro_menu: bool,
-    busy: bool,
+    pub(crate) busy: bool,
     review: Option<Review>,
     state: [Option<Result<config::Overview, HookStatus>>; 5],
     last_callbacks: [Option<diagnostic::Snapshot>; 5],
@@ -258,10 +246,10 @@ impl Workspace {
             return Some(base.join(
                 [
                     "config.toml",
-                    "extensions/fardock.ts",
-                    "hooks/fardock.json",
+                    "extensions/cli-manager-hook.ts",
+                    "hooks/cli-manager.json",
                     "config/hooks.json",
-                    "plugins/fardock.js",
+                    "plugins/cli-manager-hook.js",
                 ][i],
             ));
         }
@@ -483,7 +471,7 @@ impl Workspace {
         })
         .detach();
     }
-    fn get_distros(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn get_distros(&mut self, cx: &mut Context<Self>) {
         self.load_distros(true, cx);
     }
     fn load_distros(&mut self, notify_empty: bool, cx: &mut Context<Self>) {
@@ -549,17 +537,10 @@ impl Review {
         }
         details.push_str(&format!("\n{}\n", self.path.display()));
         if let Some(others) = &self.takeover {
-            details.push_str(if self.duplicate {
-                ui.t(
-                    "两个版本各注册了一份。将停用此文件中的重复注册，保留当前程序的注册。\n",
-                    "Both editions are registered. The duplicate in this file will be disabled.\n",
-                )
-            } else {
-                ui.t(
-                    "已注册的回调将改由当前程序接收，其它应用的 Hook 保持不变。\n",
-                    "Registered callbacks will be sent to this program. Other hooks are kept.\n",
-                )
-            });
+            details.push_str(ui.t(
+                "已注册的回调将改由当前程序接收，其它应用的 Hook 保持不变。\n",
+                "Registered callbacks will be sent to this program. Other hooks are kept.\n",
+            ));
             if !others.is_empty() {
                 details.push_str(ui.t(
                     "以下程序将不再收到此 CLI 的状态：\n",

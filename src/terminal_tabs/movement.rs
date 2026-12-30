@@ -90,7 +90,7 @@ impl Workspace {
             self.select_tab(tab, cx);
         }
     }
-    pub(super) fn close_strip_item(&mut self, id: u64, top: bool, cx: &mut Context<Self>) {
+    pub(crate) fn close_strip_item(&mut self, id: u64, top: bool, cx: &mut Context<Self>) {
         if top && let Some(g) = self.desktop.group(id) {
             self.request_strip_close(id, g.tabs(), true, cx);
         } else {

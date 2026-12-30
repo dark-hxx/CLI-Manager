@@ -43,6 +43,7 @@ pub(crate) struct Agents {
     primary_callbacks: [Option<bridge::diagnostic::Snapshot>; 2],
     primary_paths: [bool; 2],
     primary_notes: [bool; 2],
+    primary_distro_menu: Option<usize>,
     bridge_revision: u64,
     checking: bool,
     channels: HashMap<u64, (Tool, bridge::Bridge)>,
@@ -396,6 +397,17 @@ impl Agents {
         {
             pane.check = pane.check.min(Instant::now() + Duration::from_millis(600));
         }
+    }
+
+    pub(crate) fn relink(&mut self, tab: u64) -> bool {
+        let Some(pane) = self.panes.get_mut(&tab) else {
+            return false;
+        };
+        if !pane.linked_manually && pane.source.file.as_os_str().is_empty() {
+            pane.relink();
+            return true;
+        }
+        false
     }
 
     pub(crate) fn shutdown(&mut self) {

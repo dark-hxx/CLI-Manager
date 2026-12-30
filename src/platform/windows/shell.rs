@@ -134,12 +134,6 @@ pub(crate) fn wsl_cli(
         args.extend([flag.to_owned(), value.to_owned()]);
     }
     args.extend(extra.iter().cloned());
-    let mut names: Vec<_> = vars.keys().filter(|k| *k != "WSLENV").cloned().collect();
-    for key in crate::connections::PROXY_KEYS {
-        if names.iter().any(|name| name == key) {
-            names.push(key.to_ascii_lowercase());
-        }
-    }
     shell_env(Tool::Wsl, vars);
     let forwarded = vars.entry("WSLENV".into()).or_default();
     if !forwarded
@@ -150,6 +144,12 @@ pub(crate) fn wsl_cli(
             forwarded.push(':');
         }
         forwarded.push_str("COLORTERM");
+    }
+    let mut names: Vec<_> = vars.keys().cloned().collect();
+    for key in crate::connections::PROXY_KEYS {
+        if names.iter().any(|name| name == key) {
+            names.push(key.to_ascii_lowercase());
+        }
     }
     let mut command = wsl_location(place);
     command.push("--exec".into());

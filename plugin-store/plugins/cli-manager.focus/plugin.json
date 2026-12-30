@@ -1,5 +1,5 @@
 {
-  "id": "fardock.focus",
+  "id": "cli-manager.focus",
   "name": "专注标记 · Focus",
   "version": "1.0.0",
   "type": "declarative",
@@ -9,10 +9,10 @@
   "permissions": [],
   "meta": {
     "category": "productivity",
-    "author": "FarDock",
+    "author": "CLI-Manager",
     "keywords": ["专注", "专心", "focus", "status"],
-    "repository": "https://github.com/GAMPA228/FarDock",
-    "issues": "https://github.com/GAMPA228/FarDock/issues",
+    "repository": "https://github.com/dark-hxx/CLI-Manager",
+    "issues": "https://github.com/dark-hxx/CLI-Manager/issues",
     "minHost": "1.5.4",
     "changelog": "首版：在正常与专注之间切换，重启后保留状态。"
   },

@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'GAMPA228/FarDock'
+    if: github.repository == 'dark-hxx/CLI-Manager'
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -77,7 +77,7 @@ jobs:
 
   review:
     needs: build
-    if: github.repository == 'GAMPA228/FarDock'
+    if: github.repository == 'dark-hxx/CLI-Manager'
     outputs:
       digest: ${{ steps.reviewed.outputs.digest }}
     runs-on: ubuntu-latest
@@ -117,7 +117,7 @@ jobs:
   sign:
     needs: review
     if: >-
-      github.repository == 'GAMPA228/FarDock' && github.ref == 'refs/heads/clim-gpui' &&
+      github.repository == 'dark-hxx/CLI-Manager' && github.ref == 'refs/heads/clim-gpui' &&
       github.event_name == 'workflow_dispatch' && inputs.publish
     environment: plugin-release
     runs-on: ubuntu-latest
@@ -161,7 +161,7 @@ jobs:
     needs: sign
     environment: plugin-publish
     if: >-
-      github.repository == 'GAMPA228/FarDock' && github.ref == 'refs/heads/clim-gpui' &&
+      github.repository == 'dark-hxx/CLI-Manager' && github.ref == 'refs/heads/clim-gpui' &&
       github.event_name == 'workflow_dispatch' && inputs.publish
     permissions:
       contents: write

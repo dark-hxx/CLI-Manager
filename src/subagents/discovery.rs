@@ -109,6 +109,9 @@ fn project_path(path: &Path) -> Option<&Path> {
 
 // `file` 是记录所在的文件；发行版内的记录写的是 Linux 路径，先换算再比较。
 pub(crate) fn same_cwd(raw: &str, file: &Path, expected: &Path) -> bool {
+    let normalized =
+        crate::wsl::unc(expected).and_then(|(_, dir)| crate::wsl::linux_to_drive(&dir));
+    let expected = normalized.as_deref().unwrap_or(expected);
     project_path(&crate::wsl::record_dir(file, raw.into()))
         .zip(project_path(expected))
         .is_some_and(|(a, b)| crate::session_history::same_directory(a, b))
@@ -251,9 +254,27 @@ pub(crate) fn locate(
     }
     require(matches!(tool, Tool::Codex | Tool::Claude) && project_path(cwd).is_some())?;
     require(crate::session_history::valid_id(parent))?;
-    let (mut paths, limited) =
-        candidates(root, 4, |name| parent_name(tool, name, parent), &current)?;
-    require(!limited && paths.len() <= 1)?;
+    let mut paths = if crate::wsl::unc(root).is_some() {
+        let pattern = if tool == Tool::Claude {
+            format!("{parent}.jsonl")
+        } else {
+            format!("*{parent}.jsonl")
+        };
+        let (found, limited) = crate::wsl::find_named_records(root, 5, &pattern)?;
+        check(&current)?;
+        let paths: Vec<_> = found
+            .into_iter()
+            .map(|item| item.path)
+            .filter(|path| stem(path).is_some_and(|name| parent_name(tool, name, parent)))
+            .collect();
+        require(paths.len() == 1 || (!limited && paths.is_empty()))?;
+        paths
+    } else {
+        let (paths, limited) =
+            candidates(root, 4, |name| parent_name(tool, name, parent), &current)?;
+        require(!limited && paths.len() <= 1)?;
+        paths
+    };
     let source = Source {
         tool,
         root: root.to_owned(),
@@ -268,7 +289,13 @@ pub(crate) fn locate(
 
 /// Claude Code 按工作目录命名的项目文件夹：字母数字以外都换成横线。
 fn claude_folder(root: &Path, cwd: &Path) -> Option<PathBuf> {
-    let name = project_path(cwd)?.to_str()?;
+    let name = if crate::wsl::unc(root).is_some() {
+        crate::wsl::unc(cwd)
+            .map(|(_, dir)| dir)
+            .or_else(|| crate::wsl::drive_to_linux(cwd))?
+    } else {
+        project_path(cwd)?.to_str()?.to_owned()
+    };
     let name: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -363,8 +390,31 @@ pub(crate) fn written_since(
         let id = name.get(at..).filter(|id| valid_child(id))?;
         parent_name(tool, name, id).then(|| id.to_owned())
     };
-    let (paths, _) = candidates(&start, depth, |name| id(name).is_some(), current)?;
     let mut found = Vec::new();
+    if crate::wsl::unc(&start).is_some() {
+        let (records, _) = crate::wsl::find_records(&start, depth + 1)?;
+        for item in records {
+            check(current)?;
+            let Some(parent) = stem(&item.path).and_then(id) else {
+                continue;
+            };
+            if item.modified < since {
+                continue;
+            }
+            let source = Source {
+                tool,
+                root: root.to_owned(),
+                cwd: cwd.to_owned(),
+                parent,
+                file: item.path,
+            };
+            if linked_parent(&source).is_ok() {
+                found.push(source);
+            }
+        }
+        return Ok(found);
+    }
+    let (paths, _) = candidates(&start, depth, |name| id(name).is_some(), current)?;
     for file in paths {
         check(current)?;
         if !metadata(&file).is_some_and(|m| m.modified().is_ok_and(|at| at >= since)) {

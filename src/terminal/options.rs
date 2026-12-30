@@ -74,7 +74,7 @@ pub(crate) fn reserved(key: &str) -> bool {
     matches!(
         key,
         "PATH"
-            | "FARDOCK_AGENT_CHANNEL"
+            | "CLI_MANAGER_AGENT_CHANNEL"
             | "PATHEXT"
             | "COMSPEC"
             | "SYSTEMROOT"

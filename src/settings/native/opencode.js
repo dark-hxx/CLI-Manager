@@ -1,4 +1,4 @@
-// FarDock OpenCode bridge: scoped root session signals only. No message text leaves OpenCode.
+// CLI-Manager OpenCode bridge: scoped root session signals only. No message text leaves OpenCode.
 import { spawn } from "node:child_process";
 
 const enabled = __MASK__;
@@ -8,8 +8,8 @@ function idOf(value) {
   return typeof value === "string" && ROOT.test(value.trim()) ? value.trim() : null;
 }
 
-export const FarDockSessionBridge = async () => {
-  if (!process.env.FARDOCK_AGENT_CHANNEL || process.env.FARDOCK_AGENT_CHANNEL === "disabled") {
+export const CliManagerSessionBridge = async () => {
+  if (!process.env.CLI_MANAGER_AGENT_CHANNEL || process.env.CLI_MANAGER_AGENT_CHANNEL === "disabled") {
     return {};
   }
   const children = new Set();

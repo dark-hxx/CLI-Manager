@@ -789,7 +789,7 @@ fn verified_codex_resume_reuses_only_the_thread_id_and_provider_table_key() -> a
     let item = &prefs.providers[0];
     for (id, expected) in [
         (Some("custom"), "custom"),
-        (Some("fardock"), "fardock"),
+        (Some("cli_manager"), "cli_manager"),
         (Some("team_2"), "team_2"),
         (None, "team-1"),
         (Some("bad.key"), ""),
@@ -926,7 +926,7 @@ fn history_native_preview_and_resume_verify_home_and_project() -> anyhow::Result
 fn handoff_external_fixture() -> anyhow::Result<()> {
     use super::reader;
     let home = std::env::current_dir()?;
-    let sid = std::env::var("FARDOCK_HANDOFF_FIXTURE")?;
+    let sid = std::env::var("CLI_MANAGER_HANDOFF_FIXTURE")?;
     let tool = Tool::Codex;
     let mut sources = reader::Sources::default();
     sources.set_home(tool, Some(home.clone()));

@@ -398,7 +398,7 @@ mod tests {
     fn batch_only_shares_chosen_project_rows() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let mut prefs = Settings::default();
-        for (id, name) in [(1, "FarDock"), (2, "私人"), (3, "missing"), (4, "SSH")] {
+        for (id, name) in [(1, "CLI-Manager"), (2, "私人"), (3, "missing"), (4, "SSH")] {
             prefs.projects.push(serde_json::from_value(json!({
                 "id":id, "name":name, "path":tmp.path(), "env":"SECRET", "startup_cmd":"SECRET",
                 "ssh": (id==4).then_some("server")
@@ -420,14 +420,14 @@ mod tests {
         assert!(choices[0].selected && !choices[1].selected);
         select(choices, "私人", Selection::Clear);
         assert!(!choices.iter().any(|c| c.selected));
-        select(choices, "fardock", Selection::Toggle(0));
+        select(choices, "cli-manager", Selection::Toggle(0));
         select(choices, "", Selection::Toggle(2));
         assert!(scope.matches(&prefs, Some(2), "workspace.all"));
         prefs.projects[0].name = "changed".into();
         assert!(!scope.matches(&prefs, Some(2), "workspace.all"));
         assert_eq!(
             scope.into_projects(),
-            json!([{"id":1,"name":"FarDock","path":tmp.path()}])
+            json!([{"id":1,"name":"CLI-Manager","path":tmp.path()}])
         );
         Ok(())
     }

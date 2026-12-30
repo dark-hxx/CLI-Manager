@@ -412,14 +412,14 @@ pub(crate) use crate::platform::paths::default_data_dir;
 
 fn storage_root(custom: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(dir) = custom {
-        ensure!(dir.is_absolute(), "FARDOCK_HOME: expected an absolute path");
+        ensure!(dir.is_absolute(), "CLI_MANAGER_HOME: expected an absolute path");
         return Ok(dir);
     }
     default_data_dir()
 }
 
 pub(crate) fn data_dir() -> Result<PathBuf> {
-    storage_root(std::env::var_os("FARDOCK_HOME").map(PathBuf::from))
+    storage_root(std::env::var_os("CLI_MANAGER_HOME").map(PathBuf::from))
 }
 
 pub fn config_file() -> Result<PathBuf> {

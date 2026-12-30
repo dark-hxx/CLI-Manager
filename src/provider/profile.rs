@@ -90,7 +90,7 @@ impl<'a> Draft<'a> {
         }
         let fingerprint = format!("{:x}", digest.finalize());
         Ok(Self {
-            name: format!("fardock-p-{fingerprint:.40}"),
+            name: format!("cli-manager-p-{fingerprint:.40}"),
             next,
             id,
             lang,

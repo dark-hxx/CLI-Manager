@@ -265,7 +265,7 @@ fn local_daily_rollout_probe() -> anyhow::Result<()> {
     let mut sources = reader::Sources::default();
     sources.set(
         Tool::Codex,
-        Some(std::env::var("FARDOCK_TEST_CODEX_SESSIONS")?.into()),
+        Some(std::env::var("CLI_MANAGER_TEST_CODEX_SESSIONS")?.into()),
     );
     let dir = tempfile::tempdir()?;
     let day = local_day(&jiff::Zoned::now()).unwrap();

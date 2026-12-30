@@ -4,7 +4,10 @@ use super::{
     Cli, Evidence, Recalled,
     log::{Log, Progress, Tone, Usage, task_list},
     picture::{self, Picture},
-    screen::{COMPACTING, Choice, Engine, MARKED, Menu, RULE, Screen, menu},
+    screen::{
+        Asking, Back, COMPACTING, Choice, Engine, MARKED, Menu, RULE, Screen, WriteIn,
+        asking_prompt, menu,
+    },
     step::{Action, MAX_LABEL, Patch, Step, describe, plan},
     text::{clean, millis, string, tagged, tail},
 };
@@ -367,6 +370,16 @@ fn finished(log: &mut Log, at: Option<i64>, task: &str, text: &str) {
     log.mark(at, Tone::Task, &format!("{label}{code}"));
 }
 
+fn is_write_in(label: &str) -> bool {
+    let text = label.trim().trim_end_matches(['.', '…']).trim();
+    text.eq_ignore_ascii_case("write-in")
+        || text.eq_ignore_ascii_case("other")
+        || text.eq_ignore_ascii_case("type something")
+        || text.eq_ignore_ascii_case("type something else")
+        || text.eq_ignore_ascii_case("type your answer")
+        || text.eq_ignore_ascii_case("type your own answer")
+}
+
 /// 审批与提问面板占用输入行，下方写着怎么选。选项的写法与其他 CLI 相同。
 fn options(lines: &[String]) -> Option<Menu> {
     if let Some(menu) = panel(lines) {
@@ -391,12 +404,9 @@ fn options(lines: &[String]) -> Option<Menu> {
         return None;
     }
     for choice in &mut menu.choices {
-        for (mark, on) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
-            if let Some(label) = choice.label.strip_prefix(mark) {
-                choice.checked = Some(on);
-                choice.label = label.to_owned();
-                break;
-            }
+        if is_write_in(&choice.label) {
+            choice.write_in = Some(WriteIn::Enter);
+            choice.checked = None;
         }
     }
     Some(menu)
@@ -439,6 +449,7 @@ fn panel(lines: &[String]) -> Option<Menu> {
             label: label.trim().to_owned(),
             note,
             checked: None,
+            write_in: None,
         });
     }
     let (levels, level) = effort
@@ -469,17 +480,56 @@ fn panel(lines: &[String]) -> Option<Menu> {
 /// 工作途中又收到消息时，Antigravity 的按键提示换成这一句。
 const HELD: &str = "Press up to edit queued messages";
 
+/// 识别 Antigravity 的手动填写界面（如选择 `Write-in...` 后出现的 `Your answer:`）。
+/// 忽略终端底部空白行，避免高窗口里看不到。
+fn asking(lines: &[String], shown: &[&str], boxed: bool) -> Option<Asking> {
+    if boxed {
+        return None;
+    }
+    let is_submit_back = |line: &str| {
+        line.contains("esc Back")
+            && (line.contains("enter Submit")
+                || line.contains("enter Next")
+                || line.contains("enter Confirm")
+                || line.contains("enter Continue"))
+    };
+    let submit_back = shown.iter().take(3).any(|line| is_submit_back(line));
+    let answer_row = lines
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("Your answer:"))
+        .filter(|&row| {
+            !lines[row + 1..].iter().any(|line| {
+                let text = line.trim();
+                RULE.is_match(text) || text.contains("↑/↓ Navigate")
+            })
+        });
+    let anchor = answer_row
+        .or_else(|| submit_back.then(|| lines.iter().rposition(|line| is_submit_back(line)))?)?;
+    let (context, title, has_options) = asking_prompt(lines, anchor);
+    Some(Asking {
+        context,
+        title,
+        back: if submit_back || has_options {
+            Back::Escape
+        } else {
+            Back::Cancel
+        },
+    })
+}
+
 /// 最底下一行：左边是当前能按的键，右边依次是审批模式、模型与强度。
 /// 例：`? for shortcuts        plan · Gemini 4 Neon · high · 1 task(s) · /tasks`。
 fn screen(lines: &[String]) -> Screen {
-    let mut below = lines
+    let shown: Vec<&str> = lines
         .iter()
         .rev()
         .map(|line| line.trim())
-        .filter(|line| !line.is_empty());
-    let last = below.next().unwrap_or_default();
+        .filter(|line| !line.is_empty())
+        .take(16)
+        .collect();
+    let last = shown.first().copied().unwrap_or_default();
     // 上面紧挨着输入框的下边线，说明没有别的面板打开。
-    let boxed = below.next().is_some_and(|line| RULE.is_match(line));
+    let boxed = shown.get(1).is_some_and(|line| RULE.is_match(line));
     let (keys, rest) = ["? for shortcuts", "esc to cancel", HELD]
         .iter()
         .find_map(|keys| Some((*keys, last.strip_prefix(keys)?)))
@@ -495,29 +545,23 @@ fn screen(lines: &[String]) -> Screen {
     });
     // 没有按键提示时，要认得出强度才算这一行，免得把正文当成模型名。
     let known = !keys.is_empty() || effort.is_some();
-    let asking = lines
+    let asking = asking(lines, &shown, boxed);
+    let menu = if asking.is_some() {
+        None
+    } else {
+        options(lines)
+    };
+    let completing = shown
         .iter()
-        .rev()
-        .take(12)
-        .any(|line| line.trim_start().starts_with("Your answer:"));
-    let menu = if asking { None } else { options(lines) };
-    let completing = lines.iter().rev().take(16).any(|line| {
-        line.trim_start()
-            .strip_prefix("> ")
-            .is_some_and(|s| s.starts_with('/'))
-    });
-    let settled = menu.is_none() && !asking;
+        .any(|line| line.strip_prefix("> ").is_some_and(|s| s.starts_with('/')));
+    let settled = menu.is_none() && asking.is_none();
     let ready = settled && keys == "? for shortcuts";
     Screen {
         ready,
         // 输入行里有字时，左边的按键提示会消失。
         idle: ready || (settled && boxed && known && keys.is_empty()),
         busy: settled && !completing && (keys == "esc to cancel" || keys == HELD),
-        compacting: lines
-            .iter()
-            .rev()
-            .take(14)
-            .any(|line| COMPACTING.is_match(line.trim())),
+        compacting: shown.iter().any(|line| COMPACTING.is_match(line)),
         mode: (known && model.is_some()).then(|| {
             match mode {
                 Some("accept-edits") => "accept edits",

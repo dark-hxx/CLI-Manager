@@ -106,7 +106,7 @@ fn check_options(tool: Tool, args: &[String], env: &HashMap<String, String>) -> 
     }
     for key in env.keys() {
         let key = key.to_ascii_uppercase();
-        let blocked = key.starts_with("FARDOCK_PROVIDER_")
+        let blocked = key.starts_with("CLI_MANAGER_PROVIDER_")
             || match tool {
                 Tool::Claude => {
                     key.starts_with("ANTHROPIC_")
@@ -299,7 +299,7 @@ impl LaunchProvider {
                     config.root["env"]["ANTHROPIC_CUSTOM_HEADERS"] = Value::String(String::new());
                 }
                 let mut settings = tempfile::Builder::new()
-                    .prefix("fardock-")
+                    .prefix("cli-manager-")
                     .suffix(".json")
                     .tempfile()?;
                 settings.write_all(config.preview().map_err(anyhow::Error::msg)?.as_bytes())?;

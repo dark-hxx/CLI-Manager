@@ -24,7 +24,7 @@ use std::{
 const RESTORED: &str = "restored";
 const RETENTION: Duration = Duration::from_secs(7 * 86400);
 pub(super) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
-const DIRECTORY: &str = ".fardock-history-backups";
+const DIRECTORY: &str = ".cli-manager-history-backups";
 const DATA: &str = "session.bak";
 const MANIFEST: &str = "manifest.json";
 const LIMIT: u64 = 16 * 1024;
@@ -1142,7 +1142,7 @@ pub(super) fn restore(
     }
     verify(&mut file, record)?;
     if action == Action::Restore {
-        let temp = target.with_file_name(format!(".fardock-restore-{}.tmp", uuid::Uuid::new_v4()));
+        let temp = target.with_file_name(format!(".cli-manager-restore-{}.tmp", uuid::Uuid::new_v4()));
         let staged = copy_checked(&mut file, record, &temp)?;
         #[cfg(target_os = "macos")]
         {
@@ -1280,7 +1280,7 @@ fn manifest_target_must_be_a_regular_indexed_session_path() {
         r"abc:stream.jsonl",
         r"subagents\abc.jsonl",
         r".git\config.jsonl",
-        r".fardock-history-backups\abc.jsonl",
+        r".cli-manager-history-backups\abc.jsonl",
         "SESSION_INDEX.jsonl",
         "history.jsonl",
         "manifest.json",

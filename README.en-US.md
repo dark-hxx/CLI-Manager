@@ -39,7 +39,7 @@ CLI-Manager is a native desktop AI CLI workspace built with **Rust + GPUI**. It 
 ## 📸 Preview
 
 <p align="center">
-  <img src="docs/img/main-workspace.png" alt="FarDock main workspace: Workspan split panes, project groups, and live usage stats" width="96%" />
+  <img src="docs/img/main-workspace.png" alt="CLI-Manager main workspace: Workspan split panes, project groups, and live usage stats" width="96%" />
 </p>
 <p align="center"><sub>Main Workspace: project groups on the left, Workspan split terminals in the center, live session stats, token trends, and context composition on the right</sub></p>
 
@@ -78,7 +78,7 @@ CLI-Manager is a native desktop AI CLI workspace built with **Rust + GPUI**. It 
 <a id="subagents"></a>
 ### 🔔 Hook Bridge, Live Stats & Subagents
 
-- **Hook bridge & subagent splits**: Manage local Hooks, diagnostics, and legacy `fardock.exe` callback repair under **Settings → Hook** for Claude Code, Codex, Kimi Code, Pi, Grok Build, OpenCode, and Antigravity CLI; automatic split views for local Claude Code / Codex subagents. Remove or repair Hooks before moving or uninstalling the app; managed Codex retains `fardock-p-*.config.toml` in the chosen Codex directory.
+- **Hook bridge & subagent splits**: Manage local Hooks, diagnostics, and callback repair under **Settings → Hook** for Claude Code, Codex, Kimi Code, Pi, Grok Build, OpenCode, and Antigravity CLI; automatic split views for local Claude Code / Codex subagents. Remove or repair Hooks before moving or uninstalling the app; managed Codex retains `cli-manager-p-*.config.toml` in the chosen Codex directory.
 - **Live stats & notifications**: Sidebar displays live tokens, context composition, tool calls, and estimated cost; the bottom info bar queries built-in official accounts plus 17 third-party plan/balance APIs; supports desktop notifications and 11 webhook/push targets (DingTalk, Feishu, WeCom, Bark, Telegram, ntfy, etc.).
 
 ### 📜 Session History, Usage Analytics & CLI Status Line
@@ -130,7 +130,7 @@ Download the latest Windows x64 installer or portable ZIP from [GitHub Releases]
 - **macOS (Apple Silicon local preview, unnotarized)**: Requires Rust, Xcode (with Metal toolchain), and Python 3 (plus Node.js 22.6+ for Pi extension verification when packaging):
 
   ```bash
-  FARDOCK_HOME="$(mktemp -d)" cargo run --locked
+  CLI_MANAGER_HOME="$(mktemp -d)" cargo run --locked
   bash scripts/package-macos.sh
   ```
 
@@ -141,7 +141,7 @@ Download the latest Windows x64 installer or portable ZIP from [GitHub Releases]
 <a id="local-data-and-uninstall"></a>
 ## 💾 Local Data and Uninstall
 
-- **Data directory**: Windows stores `data/workspace.json` next to the executable by default; macOS preview uses `~/Library/Application Support/CLI-Manager-GPUI`. Set `FARDOCK_HOME` to an absolute path on either platform to isolate data (Windows DPAPI and macOS Keychain ciphertexts are incompatible—do not share one data directory across OSes).
+- **Data directory**: Windows stores `data/workspace.json` next to the executable by default; macOS preview uses `~/Library/Application Support/CLI-Manager-GPUI`. Set `CLI_MANAGER_HOME` to an absolute path on either platform to isolate data (Windows DPAPI and macOS Keychain ciphertexts are incompatible—do not share one data directory across OSes).
 - **Compatibility & uninstall**: Workspace v11 reads v1–v10 and backs up legacy files before upgrading; uninstalling keeps user data by default unless deletion is checked. On Windows, you can toggle **Windows terminal compatibility fix** in **Settings → Terminal → Terminal behavior** and restart to switch back to the OS default runtime.
 
 ---

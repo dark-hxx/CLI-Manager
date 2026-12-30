@@ -3,7 +3,7 @@
 use super::*;
 use std::io::{Seek, SeekFrom};
 
-const RECORD: &str = ".fardock-core.dpapi";
+const RECORD: &str = ".cli-manager-core.dpapi";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

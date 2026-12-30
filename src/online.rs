@@ -50,7 +50,7 @@ const MARKET_INDEX: &str = "plugin-store-v2/index.json";
 
 pub(crate) const MAX_LOCATION: usize = 16 * 1024;
 pub(crate) const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/GAMPA228/FarDock/releases/latest";
+    "https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReleaseFetchError {
@@ -492,7 +492,7 @@ fn rejects_unsafe_downloads_or_cancelled_requests_before_connecting() {
 fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
     for invalid in [
         "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json",
-        "https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest",
+        "https://api.github.com/repos/dark-hxx/CLI-Manager-plugins/releases/latest",
         "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json?x=1",
         "https://github.bwm.de5.net:443/CLI-Manager/releases/latest/latest.json",
         "https://user@github.bwm.de5.net/CLI-Manager/releases/latest/latest.json",

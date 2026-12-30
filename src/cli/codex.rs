@@ -6,7 +6,7 @@ use super::{
     log::{Log, Progress, Tone, Usage},
     models::{Model, usable},
     picture::{self, Picture, is_picture},
-    screen::{self, Screen, re},
+    screen::{self, Asking, Back, Screen, WriteIn, re},
     step::{self, Diff, MAX_LABEL, Patch, Step, argv, describe, files_label},
     text::{clean, millis, readable, string, tail},
 };
@@ -29,6 +29,37 @@ static ENGINE: LazyLock<Regex> = LazyLock::new(|| {
 /// 例：`<image name=[Image #1] path="…">`，后面跟着图片与 `</image>`。
 static IMAGE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\s*(?:<image(?: name=(\[[^\]\n]{1,40}\]))?[^>\n]*>|</image>)\s*$"));
+/// `request_user_input` 里可直接手动填写的选项。
+static FREEFORM: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?:type your own answer|type your answer|write your own answer|type something(?:\s+else)?(?:\.{1,3}|…)?|write-in(?:\.{1,3}|…)?|other(?:\.{1,3}|…)?|自定义输入|手动输入|手动填写|自己填写|输入其他内容)$",
+    )
+});
+/// 选中后本身就是行内输入的选项（不需要先回车再展开独立框）。
+static INLINE_FREEFORM: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?:type your own answer|type your answer|write your own answer|type something(?:\s+else)?(?:\.{1,3}|…)?)$",
+    )
+});
+static NONE_ABOVE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^none of the above\.?$"));
+static NOTES_HINT: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\b(?:notes?|tab|type|answer)\b"));
+/// Codex `request_user_input` 处于文本输入态时的页脚或输入框占位。
+static SUBMIT_HINT: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)enter\s+(?:to\s+)?(?:submit|continue|confirm|next)|esc\s+to\s+(?:return|go\s+back|clear\s+notes)|tab\s+or\s+esc",
+    )
+});
+static QUESTION_FOOTER: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)enter\s+(?:to\s+)?submit|esc\s+to\s+(?:return|go\s+back|clear\s+notes)|tab\s+(?:to\s+add\s+notes|or\s+esc)",
+    )
+});
+static ANSWER_BOX: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?:type your answer(?:\s*\([^)]*\))?\.?|add notes(?:\s*\([^)]*\))?\.?|your answer:?|write your answer\.?|type your own answer\.?)$",
+    )
+});
+static QUESTION_HEADER: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^question\s+\d+/\d+\b"));
 
 const INJECTED: [&str; 11] = [
     "# AGENTS.md instructions",
@@ -128,8 +159,44 @@ impl Cli for Codex {
     }
 
     fn screen(&self, lines: &[String], cursor: usize) -> Screen {
-        let frame = screen::frame(lines, cursor);
+        let mut frame = screen::frame(lines, cursor);
         let ready = frame.empty(&INPUT, &FOOTER);
+        if !ready {
+            if let Some(asking) = asking(lines, cursor, &frame.shown) {
+                frame.menu = None;
+                frame.asking = Some(asking);
+            } else if let Some(menu) = &mut frame.menu {
+                let notes_footer = frame
+                    .shown
+                    .iter()
+                    .take(3)
+                    .any(|s| NOTES_HINT.is_match(s) || SUBMIT_HINT.is_match(s));
+                let question = QUESTION_HEADER.is_match(&menu.title)
+                    || QUESTION_HEADER.is_match(&menu.context);
+                for choice in &mut menu.choices {
+                    let label = choice.label.trim();
+                    if FREEFORM.is_match(label)
+                        || (NONE_ABOVE.is_match(label)
+                            && (NOTES_HINT.is_match(&choice.note) || notes_footer || question))
+                    {
+                        choice.write_in = Some(WriteIn::Enter);
+                        choice.checked = None;
+                    }
+                }
+                if menu
+                    .choices
+                    .get(menu.selected)
+                    .is_some_and(|choice| INLINE_FREEFORM.is_match(choice.label.trim()))
+                {
+                    let menu = frame.menu.take().expect("menu checked");
+                    frame.asking = Some(Asking {
+                        context: menu.context,
+                        title: menu.title,
+                        back: Back::Move(menu.selected > 0),
+                    });
+                }
+            }
+        }
         let engine = screen::engine(frame.below, &ENGINE);
         Screen {
             known: ready || engine.is_some(),
@@ -201,6 +268,77 @@ impl Cli for Codex {
             pasted: Vec::new(),
         })
     }
+}
+
+/// 识别 Codex `request_user_input` 正停在文本输入框（纯自由问答，或选择 `None of the above` / 按 Tab 展开的补充输入框）。
+fn asking(lines: &[String], cursor: usize, shown: &[&str]) -> Option<Asking> {
+    if shown
+        .iter()
+        .take(4)
+        .any(|s| screen::INPUT_FOOTER.is_match(s) || screen::is_busy(s))
+    {
+        return None;
+    }
+    let hint_row = lines.iter().rposition(|line| {
+        let text = screen::unbox(line).1;
+        SUBMIT_HINT.is_match(text)
+    })?;
+    let tail_non_empty = lines[hint_row + 1..]
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    if tail_non_empty > 2 {
+        return None;
+    }
+    let floor = hint_row.saturating_sub(14);
+    // 1. 明确的输入框占位（如 `Type your answer`、`Add notes`、`Your answer:`）。
+    let placeholder_row = (floor..hint_row).rev().find(|&row| {
+        let text = screen::unbox(&lines[row]).1;
+        let inner = text.trim_start_matches(['›', '»', ' ']);
+        !screen::OPTION.is_match(text) && ANSWER_BOX.is_match(inner)
+    });
+    if let Some(anchor) = placeholder_row {
+        let (context, title, has_options) = screen::asking_prompt(lines, anchor);
+        return Some(Asking {
+            context,
+            title,
+            back: if has_options {
+                Back::Escape
+            } else {
+                Back::Cancel
+            },
+        });
+    }
+    // 2. 选项下方出现输入提示符 `›` 或光标已落进问答输入框（排除普通审批菜单的空行）。
+    let has_question = (hint_row.saturating_sub(24)..hint_row)
+        .any(|row| QUESTION_HEADER.is_match(screen::unbox(&lines[row]).1));
+    let question_hint = QUESTION_FOOTER.is_match(screen::unbox(&lines[hint_row]).1);
+    if let Some((_, last_opt)) = screen::options_above(lines, hint_row) {
+        let between = last_opt + 1..hint_row;
+        let has_prompt = between
+            .clone()
+            .any(|row| screen::unbox(&lines[row]).1.starts_with(['›', '»']));
+        let cursor_in_box = (has_question || question_hint) && between.contains(&cursor);
+        if has_prompt || cursor_in_box {
+            let (context, title, _) = screen::asking_prompt(lines, last_opt + 1);
+            return Some(Asking {
+                context,
+                title,
+                back: Back::Escape,
+            });
+        }
+        return None;
+    }
+    // 3. 无选项的纯自由回答问题（只有 `Question N/M` 与 `enter to submit` / `enter to next`）。
+    if has_question {
+        let (context, title, _) = screen::asking_prompt(lines, hint_row);
+        return Some(Asking {
+            context,
+            title,
+            back: Back::Cancel,
+        });
+    }
+    None
 }
 
 fn read(path: &Path) -> Option<String> {

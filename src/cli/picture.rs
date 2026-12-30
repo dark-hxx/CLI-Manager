@@ -123,7 +123,7 @@ impl Picture {
 
 /// 显示用的文件名。粘贴图片时存的临时文件，名字没有意义。
 pub(super) fn title(name: &str) -> String {
-    if name.starts_with("fardock-clipboard-") {
+    if name.starts_with("cli-manager-clipboard-") {
         String::new()
     } else {
         name.to_owned()

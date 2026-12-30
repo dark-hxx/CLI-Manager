@@ -111,7 +111,11 @@ impl Feed {
         let mut file = self.source.open_log()?;
         let meta = file.metadata()?;
         let stamp = (meta.len(), meta.modified()?);
-        let identity = crate::files::text_buffer::identity(&file)?.0;
+        let identity = if crate::wsl::unc(&self.source.file).is_some() {
+            (0, 0)
+        } else {
+            crate::files::text_buffer::identity(&file)?.0
+        };
         if self.file != Some(identity) || stamp.0 < self.offset {
             self.restart(identity, stamp.0);
         } else if self.stamp == Some(stamp) {

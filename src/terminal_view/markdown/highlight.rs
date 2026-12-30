@@ -62,7 +62,7 @@ thread_local! {
 /// Keep the original text unchanged: all offsets are UTF-8 byte offsets into `text`.
 /// Input limits bound work, not wall time: a single regex or cold syntax load cannot
 /// be interrupted here. A small palette-aware LRU avoids reparsing on every frame.
-pub(super) fn code(text: &str, language: &str, p: Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+pub(crate) fn code(text: &str, language: &str, p: Theme) -> Vec<(Range<usize>, HighlightStyle)> {
     if text.is_empty() || text.len() > MAX_BYTES || language.len() > 64 {
         return Vec::new();
     }

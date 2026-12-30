@@ -147,10 +147,45 @@ fn login_script_restores_launch_values_after_the_user_profile_changes_them() {
         String::from_utf8_lossy(&out.bytes),
         r#"here|launch value|yes|two words|$HOME|q"q r|"#
     );
-    let command = login_command(&[], "fardock-missing-cli", &[]);
+    let command = login_command(&[], "cli-manager-missing-cli", &[]);
     let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
     let out = script(&args, b"", &env, home.path()).unwrap();
     assert_eq!(out.code, Some(127));
+}
+
+#[test]
+fn login_script_preserves_wslenv_and_agent_channel_after_profile_overwrites() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".bash_profile"),
+        "export WSLENV=OTHER CLI_MANAGER_AGENT_CHANNEL=stale\n",
+    )
+    .unwrap();
+    let names = [
+        "WSLENV".to_owned(),
+        "CLI_MANAGER_AGENT_CHANNEL".to_owned(),
+        "COLORTERM".to_owned(),
+    ];
+    let args = [
+        "-c",
+        r#"printf '%s|%s' "$WSLENV" "$CLI_MANAGER_AGENT_CHANNEL""#,
+    ]
+    .map(str::to_owned);
+    let command = login_command(&names, "sh", &args);
+    let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
+    let env = [
+        ("WSLENV", "CLI_MANAGER_AGENT_CHANNEL:COLORTERM"),
+        ("CLI_MANAGER_AGENT_CHANNEL", "cli-manager-agent-test1234"),
+        ("COLORTERM", "truecolor"),
+        ("SHELL", "/usr/bin/bash"),
+    ];
+    let Some(out) = script(&args, b"", &env, home.path()) else {
+        return;
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&out.bytes),
+        "CLI_MANAGER_AGENT_CHANNEL:COLORTERM|cli-manager-agent-test1234"
+    );
 }
 
 #[test]
@@ -200,7 +235,7 @@ fn record_listing_skips_internal_folders_and_keeps_time_order() {
         .unwrap()
         .set_modified(newest)
         .unwrap();
-    let list = |dir: &str| script(&["-c", FIND, "fardock", dir, "5"], b"", &[], tmp.path());
+    let list = |dir: &str| script(&["-c", FIND, "cli-manager", dir, "5"], b"", &[], tmp.path());
     let Some(out) = list("records") else { return };
     let root = to_unc("Ubuntu", "/home/test/records").unwrap();
     let (found, partial) = records(&root, out, 4096).unwrap();
@@ -211,6 +246,13 @@ fn record_listing_skips_internal_folders_and_keeps_time_order() {
         [root.join(r"a\b\two.jsonl"), root.join(r"a\one.jsonl")]
     );
     assert_eq!((found[0].modified, found[0].size), (newest, 13));
+    let named = script(&["-c", FIND, "cli-manager", "records", "5", "*two.jsonl"], b"", &[], tmp.path())
+        .unwrap();
+    let (named_found, _) = records(&root, named, 4096).unwrap();
+    assert_eq!(
+        named_found.iter().map(|i| i.path.clone()).collect::<Vec<_>>(),
+        [root.join(r"a\b\two.jsonl")]
+    );
     // 目录还没有创建不是错误，其他失败不能当作空目录。
     let missing = records(&root, list("missing").unwrap(), 4096).unwrap();
     assert!(missing.0.is_empty() && !missing.1);
@@ -232,7 +274,7 @@ fn folder_listing_keeps_kinds_and_never_reports_failure_as_empty() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("a b/deep")).unwrap();
     std::fs::write(tmp.path().join("a b/文件.txt"), "x").unwrap();
-    let list = |dir: &str| script(&["-c", LIST, "fardock", dir], b"", &[], tmp.path());
+    let list = |dir: &str| script(&["-c", LIST, "cli-manager", dir], b"", &[], tmp.path());
     let Some(out) = list("a b") else { return };
     let (mut items, partial) = listed(out, 4096).unwrap();
     items.sort();

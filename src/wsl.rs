@@ -198,7 +198,7 @@ const LIST: &str =
 pub(crate) fn children(dir: &Path) -> io::Result<(Vec<(bool, String)>, bool)> {
     const LIMIT: usize = 1024 * 1024;
     let (distro, dir) = unc(dir).ok_or(io::ErrorKind::InvalidInput)?;
-    let args = ["/bin/sh", "-c", LIST, "fardock", &dir];
+    let args = ["/bin/sh", "-c", LIST, "cli-manager", &dir];
     listed(run(Some(&distro), &args, b"", LIMIT, TIMEOUT)?, LIMIT)
 }
 
@@ -236,15 +236,31 @@ pub(crate) struct Found {
 
 // 与本机枚举相同的跳过规则。9P 上逐项列目录既慢又可能漏项，因此在发行版内查找。
 const FIND: &str = r#"[ -d "$1" ] || exit 44
-exec find "$1" -mindepth 1 -maxdepth "$2" -type d \( -name '.*' -o -name node_modules -o -name subagents -o -name tool-results \) -prune -o -type f -name '*.jsonl' -printf '%T@/%s/%P\0'"#;
+exec find "$1" -mindepth 1 -maxdepth "$2" -type d \( -name '.*' -o -name node_modules -o -name subagents -o -name tool-results \) -prune -o -type f -name "${3:-*.jsonl}" -printf '%T@/%s/%P\0'"#;
 
 /// 发行版目录下的 `.jsonl` 普通文件，按修改时间倒序。第二项表示结果可能不完整。
 /// 目录尚不存在时返回空列表，不算错误。
 pub(crate) fn find_records(root: &Path, depth: usize) -> io::Result<(Vec<Found>, bool)> {
+    find_named_records(root, depth, "*.jsonl")
+}
+
+/// 发行版目录下按文件名通配符筛选的普通文件，按修改时间倒序。
+pub(crate) fn find_named_records(
+    root: &Path,
+    depth: usize,
+    pattern: &str,
+) -> io::Result<(Vec<Found>, bool)> {
+    if pattern.is_empty()
+        || pattern.contains(['/', '\\'])
+        || pattern.contains("..")
+        || pattern.chars().any(char::is_control)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     const LIMIT: usize = 4 * 1024 * 1024;
     let (distro, dir) = unc(root).ok_or(io::ErrorKind::InvalidInput)?;
     let depth = depth.to_string();
-    let args = ["/bin/sh", "-c", FIND, "fardock", &dir, &depth];
+    let args = ["/bin/sh", "-c", FIND, "cli-manager", &dir, &depth, pattern];
     let out = run(Some(&distro), &args, b"", LIMIT, Duration::from_secs(20))?;
     records(root, out, LIMIT)
 }
@@ -352,7 +368,7 @@ impl Place {
     }
 
     fn physical(&self) -> io::Result<PathBuf> {
-        let args = ["/bin/sh", "-c", PHYSICAL, "fardock", &self.dir];
+        let args = ["/bin/sh", "-c", PHYSICAL, "cli-manager", &self.dir];
         // 首次调用可能要先启动发行版。
         let out = run(
             self.distro.as_deref(),
@@ -373,7 +389,7 @@ impl Place {
     /// 读取普通文件；不存在返回 None，链接目标由发行版解析。
     pub(crate) fn read(&self, path: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
         let out = self.run(
-            &["/bin/sh", "-c", READ, "fardock", path],
+            &["/bin/sh", "-c", READ, "cli-manager", path],
             b"",
             limit.saturating_add(1),
         )?;
@@ -393,7 +409,7 @@ impl Place {
         let before = old.map_or_else(|| "-".to_owned(), sum);
         let after = sum(new);
         let out = self.run(
-            &["/bin/sh", "-c", REPLACE, "fardock", path, &before, &after],
+            &["/bin/sh", "-c", REPLACE, "cli-manager", path, &before, &after],
             new,
             64,
         )?;
@@ -883,21 +899,21 @@ pub(crate) fn quote(arg: &str) -> String {
 // 配置文件可能改写供应商、代理变量或切换目录；进入 CLI 前恢复本次启动的值。
 const LOGIN: &str = r#"i=$1 n=$2
 shift 2
-for k in $n; do eval "export FARDOCK_KEEP_$k=\"\${$k-}\""; done
-export FARDOCK_KEEP_DIR="$PWD"
+for k in $n; do eval "export CLI_MANAGER_KEEP_$k=\"\${$k-}\""; done
+export CLI_MANAGER_KEEP_DIR="$PWD"
 s=${SHELL:-$(getent passwd "$(id -u)" 2>/dev/null | cut -d : -f 7)}
 [ -x "$s" ] || s=/bin/sh
 case ${s##*/} in
-bash|zsh|ksh) exec "$s" -lic 'exec /bin/sh -c "$0" fardock "$@"' "$i" "$n" "$@" ;;
-fish) exec "$s" -lic 'exec /bin/sh -c $argv[1] fardock $argv[2..-1]' -- "$i" "$n" "$@" ;;
-*) exec /bin/sh -c "$i" fardock "$n" "$@" ;;
+bash|zsh|ksh) exec "$s" -lic 'exec /bin/sh -c "$0" cli-manager "$@"' "$i" "$n" "$@" ;;
+fish) exec "$s" -lic 'exec /bin/sh -c $argv[1] cli-manager $argv[2..-1]' -- "$i" "$n" "$@" ;;
+*) exec /bin/sh -c "$i" cli-manager "$n" "$@" ;;
 esac"#;
 
 const ENTER: &str = r#"n=$1
 shift
-for k in $n; do eval "export $k=\"\$FARDOCK_KEEP_$k\"; unset FARDOCK_KEEP_$k"; done
-cd -- "$FARDOCK_KEEP_DIR" || exit 1
-unset FARDOCK_KEEP_DIR
+for k in $n; do eval "export $k=\"\$CLI_MANAGER_KEEP_$k\"; unset CLI_MANAGER_KEEP_$k"; done
+cd -- "$CLI_MANAGER_KEEP_DIR" || exit 1
+unset CLI_MANAGER_KEEP_DIR
 PATH="$PATH:$HOME/.local/bin"
 command -v -- "$1" >/dev/null 2>&1 || {
   printf '%s\n' "WSL 发行版内未找到 $1，请先在其中安装 / $1 is not installed in this WSL distribution" >&2
@@ -922,7 +938,7 @@ pub(crate) fn login_command(names: &[String], program: &str, args: &[String]) ->
         "/bin/sh",
         "-c",
         LOGIN,
-        "fardock",
+        "cli-manager",
         ENTER,
         &names.join(" "),
         program,

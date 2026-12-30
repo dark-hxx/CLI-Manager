@@ -29,8 +29,6 @@ use windows_sys::{
 };
 
 const MARK: *const u16 = w!("CLI-Manager.Explorer.Writer.1");
-// Read the previous marker so an upgraded CLI-Manager can still forward Explorer requests to an older window.
-const LEGACY_MARK: *const u16 = w!("FarDock.Explorer.Writer.1");
 const MAX_BYTES: usize = 128 * 1024;
 const WM_MAINTENANCE_CLOSE: u32 = WM_APP + 0x4d;
 
@@ -104,9 +102,7 @@ fn find_writer(key: usize) -> Option<HWND> {
     unsafe extern "system" fn check(hwnd: HWND, data: isize) -> i32 {
         // SAFETY: EnumWindows invokes this synchronously with the stack-local Search.
         let search = unsafe { &mut *(data as *mut Search) };
-        if unsafe { GetPropW(hwnd, MARK) } as usize == search.key
-            || unsafe { GetPropW(hwnd, LEGACY_MARK) } as usize == search.key
-        {
+        if unsafe { GetPropW(hwnd, MARK) } as usize == search.key {
             search.hwnd = hwnd;
             return 0;
         }

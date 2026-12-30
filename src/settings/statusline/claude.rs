@@ -259,7 +259,7 @@ pub(crate) fn prepare(
         path.replace('\\', "/")
     };
     let command = format!("\"{program}\" --claude-statusline {encoded}");
-    // Only merge FarDock's own disposable settings file, never a user-supplied path.
+    // Only merge CLI-Manager's own disposable settings file, never a user-supplied path.
     let mut config = if let Some(temp) = snapshot {
         temp.rewind()?;
         serde_json::from_reader::<_, Value>(temp)?
@@ -272,7 +272,7 @@ pub(crate) fn prepare(
     );
     config["statusLine"] = json!({"type":"command","command":command,"padding":0});
     let mut file = tempfile::Builder::new()
-        .prefix("fardock-")
+        .prefix("cli-manager-")
         .suffix(".json")
         .tempfile()?;
     serde_json::to_writer(&mut file, &config)?;

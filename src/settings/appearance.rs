@@ -29,6 +29,8 @@ pub struct Preferences {
     pub(crate) hook_toasts: super::integration::HookToasts,
     pub(crate) hook_window: Option<gpui::AnyWindowHandle>,
     pub(crate) project_filter: crate::tree::ProjectFilter,
+    pub(crate) sidebar_mode: crate::tree::SidebarMode,
+    pub(crate) session_scroll: gpui::ScrollHandle,
     pub(crate) stats_beside_git: bool,
     pub(crate) status_search: crate::find::Line,
     pub(crate) searching_status: bool,

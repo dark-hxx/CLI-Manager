@@ -17,8 +17,8 @@ const MAX_FORMULAS: usize = 64;
 
 mod autolinks;
 mod formatted;
-mod highlight;
-mod math;
+pub(crate) mod highlight;
+pub(crate) mod math;
 mod navigation;
 
 #[cfg(test)]

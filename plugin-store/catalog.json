@@ -1,5 +1,5 @@
 {
-  "fardock.tap-code": {
+  "cli-manager.tap-code": {
     "example": "tap-code",
     "targets": ["windows-x64"]
   }

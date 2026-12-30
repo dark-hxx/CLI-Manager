@@ -341,6 +341,13 @@ impl Workspace {
         let (Some(view), Some(cli)) = (self.chat(id), self.chat_cli(id)) else {
             return false;
         };
+        if view.screen.is_asking() {
+            self.show(
+                self.t("请先回答上面的问题", "Answer the question above first"),
+                cx,
+            );
+            return false;
+        }
         if view.booting || view.sending || (view.working && !cli.switches_midway()) {
             self.show(
                 if view.booting {
@@ -500,7 +507,9 @@ impl Workspace {
     ) -> Option<Div> {
         let (engine, effort) = self.chat_using(id, view);
         // 画面与记录里都读不到时照样能切换；CLI 的菜单占着画面时先不显示。
-        if engine.is_none() && (view.booting || view.screen.menu.is_some()) {
+        if engine.is_none()
+            && (view.booting || view.screen.menu.is_some() || view.screen.is_asking())
+        {
             return None;
         }
         let panel = self.chat_cli(id)?.panel();

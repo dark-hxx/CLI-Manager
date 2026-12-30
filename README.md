@@ -39,7 +39,7 @@ CLI-Manager 是一款基于 **Rust + GPUI** 构建的多项目 AI CLI 原生桌�
 ## 📸 界面预览
 
 <p align="center">
-  <img src="docs/img/main-workspace.png" alt="FarDock 主工作区：Workspan 分屏、项目工作区与实时用量统计" width="96%" />
+  <img src="docs/img/main-workspace.png" alt="CLI-Manager 主工作区：Workspan 分屏、项目工作区与实时用量统计" width="96%" />
 </p>
 <p align="center"><sub>主工作区：左侧项目分组，中间 Workspan 多标签分屏终端，右侧实时会话统计、Token 趋势与上下文构成分析</sub></p>
 
@@ -78,7 +78,7 @@ CLI-Manager 是一款基于 **Rust + GPUI** 构建的多项目 AI CLI 原生桌�
 <a id="子代理"></a>
 ### 🔔 Hook 桥接、实时统计与子代理
 
-- **Hook 桥接与子代理分屏**：在「设置 → Hook」管理 Claude Code、Codex、Kimi Code、Pi、Grok Build、OpenCode 与 Antigravity CLI 的本机回调、诊断与旧版 `fardock.exe` 回调备份修复；支持本机 Claude Code / Codex 子代理自动分屏。移动或卸载程序前请先移除或修复指向旧程序的 Hook；托管 Codex 会在所选目录保留 `fardock-p-*.config.toml`。
+- **Hook 桥接与子代理分屏**：在「设置 → Hook」管理 Claude Code、Codex、Kimi Code、Pi、Grok Build、OpenCode 与 Antigravity CLI 的本机回调、诊断与回调备份修复；支持本机 Claude Code / Codex 子代理自动分屏。移动或卸载程序前请先移除或修复指向旧程序的 Hook；托管 Codex 会在所选目录保留 `cli-manager-p-*.config.toml`。
 - **实时统计与通知推送**：右栏显示当前会话 Token、上下文构成、工具调用与估算费用；底栏支持内置官方账号与 17 个第三方套餐/余额查询；支持桌面弹窗及钉钉、飞书、企业微信、Bark、Telegram、ntfy 等 11 种第三方 Hook 通知。
 
 ### 📜 会话历史、用量分析与 CLI 状态栏
@@ -130,7 +130,7 @@ CLI-Manager 是一款基于 **Rust + GPUI** 构建的多项目 AI CLI 原生桌�
 - **macOS（Apple Silicon 本地开发预览，未公证）**：需 Rust、Xcode（含 Metal 工具链）与 Python 3（打包校验 Pi 扩展需 Node.js 22.6+）：
 
   ```bash
-  FARDOCK_HOME="$(mktemp -d)" cargo run --locked
+  CLI_MANAGER_HOME="$(mktemp -d)" cargo run --locked
   bash scripts/package-macos.sh
   ```
 
@@ -141,7 +141,7 @@ CLI-Manager 是一款基于 **Rust + GPUI** 构建的多项目 AI CLI 原生桌�
 <a id="本地数据与卸载"></a>
 ## 💾 本地数据与卸载
 
-- **数据目录**：Windows 默认保存于程序旁 `data/workspace.json`，macOS 预览版为 `~/Library/Application Support/CLI-Manager-GPUI`。两端均可通过环境变量 `FARDOCK_HOME` 指定独立绝对路径（Windows DPAPI 与 macOS 钥匙串密文不互通，请勿共用同一目录）。
+- **数据目录**：Windows 默认保存于程序旁 `data/workspace.json`，macOS 预览版为 `~/Library/Application Support/CLI-Manager-GPUI`。两端均可通过环境变量 `CLI_MANAGER_HOME` 指定独立绝对路径（Windows DPAPI 与 macOS 钥匙串密文不互通，请勿共用同一目录）。
 - **兼容与卸载**：工作区 v11 兼容读取 v1–v10 并自动保存旧版原文件；卸载默认保留数据（勾选删除会同步清除安装目录内的备份）。Windows 如需切回系统默认终端运行时，可在「设置 → 终端 → 终端行为」关闭「Windows 终端兼容修复」并重启应用。
 
 ---

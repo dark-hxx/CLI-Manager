@@ -447,7 +447,7 @@ fn make_window() -> io::Result<HWND> {
             lpfnWndProc: Some(procedure),
             hInstance: GetModuleHandleW(null_mut()),
             hCursor: LoadCursorW(null_mut(), IDC_HAND),
-            lpszClassName: w!("FarDock.Mikan"),
+            lpszClassName: w!("CLI-Manager.Mikan"),
             ..Default::default()
         };
         if RegisterClassW(&class) == 0 {
@@ -486,7 +486,7 @@ pub fn run() -> io::Result<()> {
     // Never block the GUI on stdin. Only integer messages cross the Win32 queue.
     thread::spawn(move || {
         let result = clim_plugin_sdk::serve_with_activity(
-            "fardock.mikan",
+            "cli-manager.mikan",
             env!("CARGO_PKG_VERSION"),
             |cmd, _| {
                 let (reply, wait) = mpsc::channel();

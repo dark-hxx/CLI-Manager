@@ -1,7 +1,7 @@
 //! Inspect exact native registrations. Never infer ownership from an event name alone.
 use crate::subagents::hook_compat;
 mod compatibility;
-use super::{HookModule as M, HookStatus as S, Tool, previous_hook_program};
+use super::{HookModule as M, HookStatus as S, Tool};
 use crate::subagents::setup::Fields;
 use compatibility::Owner;
 use serde_json::{Value, json, value::to_raw_value};
@@ -228,7 +228,7 @@ fn antigravity(
     distro: Option<&str>,
 ) -> Option<Edit> {
     let exe = program.exe;
-    const OWNER: &str = "fardock-antigravity";
+    const OWNER: &str = "cli-manager-antigravity";
     let bytes = if raw.is_empty() {
         b"{}".as_slice()
     } else {
@@ -238,16 +238,7 @@ fn antigravity(
         serde_json::from_slice::<Fields>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
             .ok()?
             .0;
-    let legacy_owner = "cli-manager-antigravity";
-    let owner = if root.contains_key(legacy_owner) {
-        if root.contains_key(OWNER) {
-            return None;
-        }
-        legacy_owner
-    } else {
-        OWNER
-    };
-    let mut group = if let Some(value) = root.get(owner) {
+    let mut group = if let Some(value) = root.get(OWNER) {
         serde_json::from_str::<Fields>(value.get()).ok()?.0
     } else {
         Default::default()
@@ -276,9 +267,8 @@ fn antigravity(
                         == json!([{"type":"command","command":command(program,"agy",event),"timeout":5}])
                         || compatibility::agy_handler(program, event, false, distro).as_ref()
                             == Some(&existing)
-                        || (owner == legacy_owner
-                            && compatibility::agy_handler(program, event, true, distro).as_ref()
-                                == Some(&existing))
+                        || compatibility::agy_handler(program, event, true, distro).as_ref()
+                            == Some(&existing)
                 }) {
                     return None;
                 }
@@ -302,9 +292,9 @@ fn antigravity(
     }
     let next = to_raw_value(&handlers).ok()?;
     if handlers.as_object()?.is_empty() {
-        root.remove(owner);
+        root.remove(OWNER);
     } else {
-        root.insert(owner.into(), &next);
+        root.insert(OWNER.into(), &next);
     }
     let mut after = vec![];
     if raw.starts_with(b"\xef\xbb\xbf") {
@@ -363,7 +353,6 @@ fn grok(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
         }
         serde_json::from_str::<Value>(raw_hooks).ok()?
     };
-    let previous = previous_hook_program(exe);
     let mut renamed = false;
     let mut items = vec![];
     let mut output = json!({});
@@ -410,17 +399,8 @@ fn grok(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
                     let list = entries.as_array_mut()?;
                     let mut old = grok_handler(exe, legacy, "");
                     old["hooks"][0]["timeout"] = json!(5);
-                    let prior = previous.as_ref().map(|p| {
-                        let mut old = grok_handler(p, legacy, "");
-                        old["hooks"][0]["timeout"] = json!(5);
-                        old
-                    });
-                    if let Some(i) = list
-                        .iter()
-                        .position(|v| v == &old || Some(v) == prior.as_ref())
-                    {
+                    if let Some(i) = list.iter().position(|v| v == &old) {
                         let entry = list.remove(i);
-                        outdated |= entry != old;
                         status = S::Partial;
                         if !selection.includes(module) {
                             output[legacy] = json!([entry]);
@@ -499,10 +479,7 @@ fn pi(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
         if let Some(program) = program
             && program != exe
         {
-            if previous_hook_program(exe).as_deref() != Some(&program)
-                && !hook_compat::missing_bundle(&program, exe)
-                && !owner.accept(&program)
-            {
+            if !hook_compat::missing_bundle(&program, exe) && !owner.accept(&program) {
                 return None;
             }
             prior = Some(serde_json::to_string(&program).ok()?);
@@ -546,7 +523,7 @@ fn pi(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
 
 fn opencode(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
     let exe = owner.exe;
-    const EMPTY: &str = "export const FarDockSessionBridge = async () => ({});\n";
+    const EMPTY: &str = "export const CliManagerSessionBridge = async () => ({});\n";
     let literal = serde_json::to_string(exe).ok()?;
     let source = |mask: u8, binary: &str| {
         if mask == 0 {
@@ -566,10 +543,7 @@ fn opencode(raw: &[u8], owner: &Owner, selection: Selection) -> Option<Edit> {
         if let Some(program) = program
             && program != exe
         {
-            if previous_hook_program(exe).as_deref() != Some(&program)
-                && !hook_compat::missing_bundle(&program, exe)
-                && !owner.accept(&program)
-            {
+            if !hook_compat::missing_bundle(&program, exe) && !owner.accept(&program) {
                 return None;
             }
             prior = Some(serde_json::to_string(&program).ok()?);

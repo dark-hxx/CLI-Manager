@@ -222,7 +222,7 @@ trust_level = "trusted"
         .current_dir(&cwd)
         .env("HOME", &root)
         .env("USERPROFILE", &root)
-        .env("FARDOCK_HOME", &root)
+        .env("CLI_MANAGER_HOME", &root)
         .env("CODEX_HOME", &home)
         .env(KEY, bridge.key().unwrap())
         .env("NO_PROXY", "127.0.0.1")
@@ -337,7 +337,7 @@ fn signed_bundle_callbacks_after_move() -> anyhow::Result<()> {
         let mut child = Command::new("/bin/sh")
             .env_clear()
             .current_dir(&root)
-            .env("FARDOCK_HOME", &root)
+            .env("CLI_MANAGER_HOME", &root)
             .env("HOME", &root)
             .env("TMPDIR", &root)
             .env(KEY, bridge.key().unwrap())
@@ -423,7 +423,7 @@ fn codex_tab_channel_roundtrip() -> anyhow::Result<()> {
     let script = home.join("test.ps1");
     fs::write(
         &script,
-        "[IO.File]::AppendAllText((Join-Path $PSScriptRoot 'channels.txt'), $env:FARDOCK_AGENT_CHANNEL + [Environment]::NewLine)",
+        "[IO.File]::AppendAllText((Join-Path $PSScriptRoot 'channels.txt'), $env:CLI_MANAGER_AGENT_CHANNEL + [Environment]::NewLine)",
     )?;
     let command = format!(
         "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",

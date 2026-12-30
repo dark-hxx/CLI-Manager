@@ -325,10 +325,7 @@ impl Endpoint {
             return Ok(self.url.clone());
         }
         let secret = platform::unprotect(&self.sealed)?;
-        if let Some(raw) = secret
-            .strip_prefix("CLI-Manager proxy v1\n")
-            .or_else(|| secret.strip_prefix("FarDock proxy v1\n"))
-        {
+        if let Some(raw) = secret.strip_prefix("CLI-Manager proxy v1\n") {
             let (scheme, authority) = raw
                 .split_once("://")
                 .ok_or_else(|| anyhow::anyhow!("Invalid proxy credentials"))?;

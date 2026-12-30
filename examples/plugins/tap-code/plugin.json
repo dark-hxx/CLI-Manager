@@ -1,5 +1,5 @@
 {
-  "id":"fardock.tap-code",
+  "id":"cli-manager.tap-code",
   "name":"Tap Code · 手机接入",
   "version":"0.12.3",
   "apiVersion":1,
@@ -9,7 +9,7 @@
   "requires":["commands.v2","host.services.v1","ui.panel.v1","ui.panel.live.v1","ui.panel.dashboard.v1","ui.panel.inline.v1","ui.panel.path.v1","workspace.binding.v1","workspace.projects.v1","workspace.selection.v1","runtime.component.v2","component.package.v1"],
   "description":"管理 Tap Code 内核、登记项目目录、配对手机和管理设备访问。",
   "meta":{
-    "author":"FarDock",
+    "author":"CLI-Manager",
     "minHost":"1.5.8",
     "changelog":"首次安装内核时，先检测最新版本，再确认下载安装。新用户默认使用自维护版，已有来源保留。检测失败可重试或手动选包，不再默认安装固定旧版。",
     "category":"development",

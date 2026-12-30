@@ -7,7 +7,7 @@ use super::{
     text::{clean, plain, string, tail},
 };
 use crate::{
-    files::markdown_blocks::{self, Block},
+    conversation::markdown::{self, Block},
     model::Tool,
 };
 use serde_json::Value;
@@ -352,7 +352,7 @@ impl Log {
         if text.is_empty() {
             return;
         }
-        let blocks = markdown_blocks::parse(&text).into();
+        let blocks = markdown::parse(&text).into();
         let by = self.model.as_deref().map(|model| {
             let model = model_label(model);
             match self.effort.as_deref() {

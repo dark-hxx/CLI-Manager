@@ -356,12 +356,12 @@ mod tests {
                 "if not \"%~1\"==\"--model\" exit /b 11\r\n",
                 "if not \"%~2\"==\"alpha beta\" exit /b 12\r\n",
                 "if not \"%~3\"==\"\" exit /b 13\r\n",
-                "if not \"%FARDOCK_TEST_MODE%\"==\"from-project\" exit /b 14\r\n",
+                "if not \"%CLI_MANAGER_TEST_MODE%\"==\"from-project\" exit /b 14\r\n",
                 "exit /b 0\r\n"
             ),
         )?;
         let args = options::parse_args(r#"--model "alpha beta""#, Language::English).unwrap();
-        let vars = options::parse_env(r#"{"FARDOCK_TEST_MODE":"from-project"}"#, Language::English)
+        let vars = options::parse_env(r#"{"CLI_MANAGER_TEST_MODE":"from-project"}"#, Language::English)
             .unwrap();
         let shell = shell_with_path(&project, Tool::Gemini, None, &args, &path)?;
         let (session, _) = Session::start(&project, shell, vars)?;

@@ -87,7 +87,7 @@ pub(super) fn now(place: &Place) -> Result<SystemTime> {
 /// 普通文件的修改时间；不存在返回 None，链接和其他类型拒绝。精度不足时按较晚计算。
 pub(super) fn modified(place: &Place, path: &Path) -> Result<Option<SystemTime>> {
     let path = path.to_str().ok_or(Fault::InvalidPath)?.replace('\\', "/");
-    let out = script(place, &[STATE, "fardock", &place.dir, &path])?;
+    let out = script(place, &[STATE, "cli-manager", &place.dir, &path])?;
     match out.code {
         Some(0) => time(&out.bytes, 999_999_999)
             .map(Some)
@@ -102,7 +102,7 @@ pub(super) fn busy(place: &Place, git_dir: &str, names: &[&str]) -> Result<bool>
     if !git_dir.starts_with('/') {
         return Err(Fault::InvalidPath);
     }
-    let args: Vec<_> = [BUSY, "fardock", git_dir]
+    let args: Vec<_> = [BUSY, "cli-manager", git_dir]
         .iter()
         .chain(names)
         .copied()

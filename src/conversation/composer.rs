@@ -29,6 +29,8 @@ const MAX_FILES: usize = 64;
 const MAX_TEXT: usize = 512 * 1024;
 /// 翻看用的历史与不在正文里的粘贴，最多留这么多。
 const MAX_KEPT: usize = 4 * 1024 * 1024;
+/// 提问卡片行内输入框允许的最大字符数。
+const MAX_ANSWER_CHARS: usize = 8192;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -658,7 +660,7 @@ pub(super) fn paste_label(text: &str, chinese: bool) -> String {
 
 impl Workspace {
     /// 输入目标正是对话视图时返回标签。
-    fn chat_target(&self) -> Option<u64> {
+    pub(super) fn chat_target(&self) -> Option<u64> {
         self.active().filter(|id| self.chat_shown(*id))
     }
 
@@ -666,12 +668,21 @@ impl Workspace {
         let Some(id) = self.chat_target() else {
             return false;
         };
+        if let Some(view) = self.chat_mut(id)
+            && view.card_input_active()
+        {
+            view.selection = None;
+            let text: String = text.chars().filter(|c| !c.is_control()).collect();
+            view.answer.insert(&text, MAX_ANSWER_CHARS);
+            return true;
+        }
         // 回车由按键处理；这里只接收输入法与字符。
         let text: String = text
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
         if let Some(view) = self.chat_mut(id) {
+            view.selection = None;
             view.composer.insert(&text);
         }
         self.chat_mention(id, true, cx);
@@ -679,6 +690,20 @@ impl Workspace {
     }
 
     pub(crate) fn chat_paste_text(&mut self, id: u64, text: &str, cx: &mut Context<Self>) {
+        if let Some(view) = self.chat_mut(id)
+            && view.card_input_active()
+        {
+            view.selection = None;
+            let text: String = text
+                .replace("\r\n", " ")
+                .replace(['\r', '\n'], " ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            view.answer.insert(&text, MAX_ANSWER_CHARS);
+            cx.notify();
+            return;
+        }
         let text: String = text
             .replace("\r\n", "\n")
             .replace('\r', "\n")
@@ -687,6 +712,7 @@ impl Workspace {
             .collect();
         let chinese = self.lang() == crate::model::Language::Chinese;
         let accepted = self.chat_mut(id).is_some_and(|view| {
+            view.selection = None;
             let label = |body: &str| paste_label(body, chinese);
             view.composer.paste(&text, label)
         });
@@ -757,6 +783,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<bool> {
         let action = self.prefs.appearance.shortcut_action(key, true)?;
+        if action == "c" {
+            let has_composer_sel = self
+                .chat(id)
+                .is_some_and(|view| !view.composer.buffer.selection().is_empty());
+            if !has_composer_sel && self.chat_copy_selection(id, cx) {
+                return Some(true);
+            }
+            return None;
+        }
         let view = self.chat_mut(id)?;
         match action {
             "up" | "down" => {
@@ -769,8 +804,6 @@ impl Workspace {
                 view.list.set_follow_mode(FollowMode::Tail);
                 view.list.scroll_to_end();
             }
-            // 复制的是输入框里的选区。
-            "c" => return None,
             _ => return Some(false),
         }
         cx.notify();
@@ -798,10 +831,76 @@ impl Workspace {
         if let Some(handled) = self.chat_shortcut(id, key, cx) {
             return handled;
         }
+        if name == "c"
+            && m.control
+            && !m.shift
+            && !m.alt
+            && self
+                .chat(id)
+                .is_some_and(|view| view.composer.buffer.selection().is_empty())
+            && self.chat_copy_selection(id, cx)
+        {
+            return true;
+        }
         let newline = self.prefs.appearance.newline_with_ctrl();
         let Some(view) = self.chat_mut(id) else {
             return false;
         };
+        // 提问卡片里的行内手动输入框激活时，按键由它接管；普通字符交回输入法/chat_insert。
+        if view.card_input_active() {
+            if m.alt {
+                return false;
+            }
+            let menu_nav = view.screen.menu.as_ref().map(|menu| {
+                let count = menu.choices.len();
+                let at = view.pick.filter(|i| *i < count).unwrap_or(menu.selected);
+                (count, at)
+            });
+            match name {
+                "a" if m.control => view.answer.select_all(),
+                "c" | "x" if m.control => {
+                    let selected = view.answer.selected_text().to_owned();
+                    if !selected.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                        if name == "x" {
+                            view.answer.edit("backspace");
+                        }
+                    }
+                }
+                "backspace" | "delete" | "left" | "right" | "home" | "end" if !m.control => {
+                    view.answer.edit(name);
+                }
+                "up" | "down" if plain => {
+                    if let Some((count, at)) = menu_nav {
+                        view.pick = Some(if name == "up" {
+                            (at + count - 1) % count
+                        } else {
+                            (at + 1) % count
+                        });
+                    }
+                }
+                "enter" if !m.control && !m.shift && !event.is_held => {
+                    self.chat_submit_answer(id, cx);
+                    return true;
+                }
+                "enter" => {}
+                "escape" if !event.is_held => {
+                    if !view.answer.query.is_empty() {
+                        view.answer = crate::find::Line::default();
+                    } else if view.screen.is_asking() {
+                        self.chat_asking_back(id, cx);
+                        return true;
+                    } else {
+                        self.chat_press(id, "escape", cx);
+                        return true;
+                    }
+                }
+                "tab" if !m.control => {}
+                _ => return false,
+            }
+            cx.notify();
+            return true;
+        }
         // 强度菜单画成滑杆时，左右键在各档之间移动。
         if plain
             && view.composer.blank()
@@ -869,7 +968,19 @@ impl Workspace {
                     return true;
                 }
                 _ if let Some(n) = digit.filter(|_| !event.is_held) => {
-                    self.chat_choose(id, n - 1, cx);
+                    let target = n - 1;
+                    let is_write_in = view
+                        .screen
+                        .menu
+                        .as_ref()
+                        .and_then(|menu| menu.choices.get(target))
+                        .is_some_and(|choice| choice.write_in.is_some());
+                    if is_write_in {
+                        view.pick = Some(target);
+                        cx.notify();
+                    } else {
+                        self.chat_choose(id, target, cx);
+                    }
                     return true;
                 }
                 _ => return false,
@@ -908,11 +1019,18 @@ impl Workspace {
             "enter" if !event.is_held => self.chat_submit(id, false, cx),
             "enter" => {}
             "escape" if view.working && !event.is_held => self.chat_interrupt(id, cx),
-            // 正在填写回答，返回选项。
-            "escape" if view.screen.asking && !event.is_held => self.chat_press(id, "escape", cx),
+            // 正在填写回答，返回选项或取消。
+            "escape" if view.screen.is_asking() && !event.is_held => {
+                self.chat_asking_back(id, cx);
+            }
             "escape" => {
+                let had_chat_sel = view.selection.take().is_some();
                 let caret = view.composer.buffer.caret;
                 view.composer.buffer.jump(caret, false);
+                if had_chat_sel {
+                    cx.notify();
+                    return true;
+                }
             }
             "tab" if m.shift && !m.control => self.chat_press(id, "shift-tab", cx),
             "tab" if !m.control => {}
@@ -943,6 +1061,7 @@ impl Workspace {
         let composer = &view.composer;
         let buffer = &composer.buffer;
         let active = self.chat_target() == Some(id)
+            && !view.card_input_active()
             && self.find.is_none()
             && self.menu.is_none()
             && self.viewing.is_none()
@@ -1101,6 +1220,7 @@ impl Workspace {
                     ui.focus_tab(id, cx);
                     ui.preedit.clear();
                     if let Some(view) = ui.chat_mut(id) {
+                        view.selection = None;
                         let composer = &mut view.composer;
                         composer.point(e.position, e.modifiers.shift);
                         match e.click_count {

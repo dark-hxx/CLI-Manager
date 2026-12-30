@@ -237,7 +237,7 @@ impl App {
             "authorize" => {
                 let core = self.detected.take().context("请重新检测本机内核")?;
                 let c = core.connect().map_err(|e| {
-                    anyhow::anyhow!("{e}。请到内核设备列表核对并撤销多余的 FarDock 授权。")
+                    anyhow::anyhow!("{e}。请到内核设备列表核对并撤销多余的 CLI-Manager 授权。")
                 })?;
                 return self.dashboard(&c, None);
             }
@@ -665,7 +665,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     Ok(sdk::serve_plugin(
-        "fardock.tap-code",
+        "cli-manager.tap-code",
         env!("CARGO_PKG_VERSION"),
         App::default(),
     )?)

@@ -260,7 +260,7 @@ impl Workspace {
         let notes = [
                 self.t("使用 KIMI_CODE_HOME 或 ~/.kimi-code/config.toml，不迁移旧版 ~/.kimi。只管理本程序注册的事件，不改变凭据或启动目录。已有会话请执行 /reload。","Uses KIMI_CODE_HOME or ~/.kimi-code/config.toml. Does not migrate ~/.kimi or change credentials. Run /reload in existing sessions."),
                 self.t("在扩展目录注册会话和运行事件。检测到原版 cli-manager-hook.ts 时原位修复。新会话自动加载，已有会话请执行 /reload。","Registers lifecycle events. Repairs a recognized cli-manager-hook.ts in place. Run /reload in existing sessions."),
-                self.t("优先复用原版 hooks/cli-manager.json，否则写入 hooks/fardock.json。将 config.toml 的 compat.claude.hooks 与 compat.cursor.hooks 设为 false，卸载保留这两项。","Reuses hooks/cli-manager.json if present, otherwise installs hooks/fardock.json. Sets compat.claude.hooks and compat.cursor.hooks to false in config.toml. Removal preserves isolation."),
+                self.t("将 Hook 写入 hooks/cli-manager.json，并将 config.toml 的 compat.claude.hooks 与 compat.cursor.hooks 设为 false，卸载保留这两项。","Installs hooks/cli-manager.json and sets compat.claude.hooks and compat.cursor.hooks to false in config.toml. Removal preserves isolation."),
                 self.t("仅管理用户级 hooks.json 中核对过的本程序和原版回调。保留其他应用配置；遇到同名冲突不覆盖。","Only manages verified current and legacy callbacks in user-level hooks.json. Other applications and conflicting entries are protected."),
                 self.t("在 plugins 目录写入托管插件（检测到原版 cli-manager-hook.js 时原位修复），仅上报根会话状态。重启 OpenCode 生效。","Installs a managed plugin in plugins/ (migrating cli-manager-hook.js in place) and reports root session states only. Restart OpenCode to apply."),
             ][i];
@@ -323,6 +323,9 @@ impl Workspace {
             )
         });
         let panel = panel
+            .when(cfg!(windows), |d| {
+                d.child(self.bridge_environment(i, p, cx))
+            })
             .when(
                 (!agy || !cfg!(windows)) && prefs.hook_wsl[i].is_none(),
                 |d| {
@@ -345,10 +348,7 @@ impl Workspace {
                                 ),
                         )
                 },
-            )
-            .when((agy && cfg!(windows)) || prefs.hook_wsl[i].is_some(), |d| {
-                d.child(self.bridge_environment(i, p, cx))
-            });
+            );
         let panel = panel.child(
             row()
                 .gap(px(7.))
@@ -419,8 +419,8 @@ impl Workspace {
                             self.t("请核对配置路径和访问权限。", "Check permissions and path.")
                         }
                         _ => self.t(
-                            "请核对配置路径和访问权限。WSL 需要 Python 3 和互操作支持。",
-                            "Check permissions and path. WSL requires Python 3 and interop.",
+                            "请核对配置路径和访问权限。WSL 需要启用互操作支持。",
+                            "Check permissions and path. WSL requires interop enabled.",
                         ),
                     },
                     12.,

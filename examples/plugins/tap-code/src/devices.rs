@@ -164,7 +164,7 @@ pub(super) fn command(
         let address = target.context(t("请先选择手机连接方式", "Select a connection method"))?;
         state.ensure_destination(&address)?;
         if state.pending.is_none() {
-            let response = client.post("/pairings", json!({"by":"FarDock"}))?;
+            let response = client.post("/pairings", json!({"by":"CLI-Manager"}))?;
             let mut pair = pairing(response, address)?;
             pair.english = english;
             let view = pair.waiting();

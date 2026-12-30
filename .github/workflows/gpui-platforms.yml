@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   desktop:
-    if: github.repository == 'GAMPA228/FarDock'
+    if: github.repository == 'dark-hxx/CLI-Manager'
     strategy:
       fail-fast: false
       matrix:

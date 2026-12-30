@@ -15,14 +15,14 @@ ManifestDPIAware true
 
 !ifdef DEV
   !define APP "CLI-Manager Dev"
-  !define INSTALL_ID "FarDock Dev"
+  !define INSTALL_ID "CLI-Manager Dev"
 !else
   !define APP "CLI-Manager"
-  !define INSTALL_ID "FarDock"
+  !define INSTALL_ID "CLI-Manager"
 !endif
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTALL_ID}"
 !define EXE_NAME "cli-manager.exe"
-!define MARKER ".fardock-install-data"
+!define MARKER ".cli-manager-install-data"
 Var ExistingDir
 !define LINK_DIR "$SMPROGRAMS\${APP} (GPUI)"
 !define LINK "${LINK_DIR}\${APP}.lnk"
@@ -157,12 +157,11 @@ FunctionEnd
 !insertmacro DirectoryChecks "un."
 
 ; $2 is the entry name. Keep the running installer (even if renamed) and
-; versioned FarDock packages. None of these files are installed or removed.
+; versioned CLI-Manager packages. None of these files are installed or removed.
 Function CheckSetupFile
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$2") i.r0'
   IntOp $0 $0 & 0x410
   IntCmp $0 0 +1 reject reject
-  StrCmp $2 "fardock.exe" reject
   StrCmp $2 "${EXE_NAME}" reject
   StrCmp $2 "uninstall.exe" reject
   StrCmp $2 "THIRD-PARTY-NOTICES.txt" reject
@@ -176,8 +175,6 @@ Function CheckSetupFile
   StrCpy $3 $0 "" -2
   StrCmp $3 ".0" 0 reject
   StrCpy $0 $0 -2
-  StrCmp $2 "FarDock_$0_x64-setup.exe" accept
-  StrCmp $2 "FarDock_$0_x64-dev-setup.exe" accept
   StrCmp $2 "CLI-Manager_$0_x64-setup.exe" accept
   StrCmp $2 "CLI-Manager_$0_x64-dev-setup.exe" accept
   reject:
@@ -245,7 +242,6 @@ Section
   Goto data
   upgrade:
   ; Upgrades must not redirect writes through a replaced program or shortcut.
-  !insertmacro CheckPayload "$INSTDIR\fardock.exe"
   !insertmacro CheckPayload "$INSTDIR\${EXE_NAME}"
   !insertmacro CheckPayload "$INSTDIR\uninstall.exe"
   !insertmacro CheckPayload "$INSTDIR\THIRD-PARTY-NOTICES.txt"

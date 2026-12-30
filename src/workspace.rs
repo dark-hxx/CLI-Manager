@@ -70,6 +70,8 @@ pub struct Tab {
     signature: Vec<u8>,
     pub shell_label: String,
     pub title: Option<String>,
+    pub(crate) auto_title: Option<String>,
+    pub(crate) auto_title_session: Option<String>,
     pub project: u64,
     pub provider: Option<String>,
     pub tool: Tool,
@@ -84,6 +86,10 @@ pub struct Tab {
 impl Tab {
     pub(crate) fn is_plugin(&self) -> bool {
         self.session().is_some_and(Session::is_plugin)
+    }
+
+    pub(crate) fn source(&self) -> Option<&crate::subagents::Source> {
+        self.source.as_ref()
     }
 
     pub fn live(&self) -> bool {
@@ -240,6 +246,7 @@ pub struct Workspace {
     pub preedit: String,
     pub(crate) commands: Option<crate::input::Commands>,
     pub(crate) viewing: Option<crate::conversation::Viewing>,
+    pub(crate) mermaid_zoom: Option<crate::conversation::MermaidZoom>,
     pub(crate) held_enter: Option<crate::input::HeldEnter>,
     pub find: Option<crate::find::Find>,
     pub cursor: Option<Bounds<Pixels>>,
@@ -390,6 +397,7 @@ impl Workspace {
             preedit: String::new(),
             commands: None,
             viewing: None,
+            mermaid_zoom: None,
             held_enter: None,
             find: None,
             selecting: None,
@@ -986,6 +994,8 @@ impl Workspace {
             signature: Vec::new(),
             shell_label: String::new(),
             title: None,
+            auto_title: None,
+            auto_title_session: None,
             project,
             provider: None,
             resumed,
@@ -1066,6 +1076,8 @@ impl Workspace {
         self.agents.close(previous);
         self.templates.drop_tab(previous);
         tab.id = id;
+        tab.auto_title = None;
+        tab.auto_title_session = None;
         tab.paste = Default::default();
         tab.preview = Default::default();
         tab.chat = Default::default();
@@ -1287,7 +1299,9 @@ impl Workspace {
                         if reveal {
                             ui.reveal_focused_tab();
                         }
-                        let same_source = agent_root == ui.agent_root(id, tool)
+                        let current_root = ui.agent_root(id, tool);
+                        let same_source = (agent_root == current_root
+                            || (wsl && agent_root.is_none()))
                             && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
                         if let Some(mut channel) = bridge {
                             channel.native_transcript &= same_source;
@@ -1303,7 +1317,10 @@ impl Workspace {
             }) else {
                 return;
             };
-            let _ = this.update(cx, |ui, cx| ui.follow_session(id, rx, cx));
+            let _ = this.update(cx, |ui, cx| {
+                ui.follow_session(id, rx, cx);
+                ui.watch_auto_title(id, cx);
+            });
         })
         .detach();
     }

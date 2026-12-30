@@ -3,6 +3,7 @@ mod flyout;
 mod hook_light;
 pub(crate) mod picker;
 mod pinned;
+mod sessions;
 mod sidebar;
 use crate::{
     find::Line,
@@ -18,7 +19,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 pub(crate) use hook_light::expansion as hook_expansion;
-use sidebar::{RowLayout, TreeMetrics, count_chip};
+use sidebar::{RowLayout, TreeMetrics, count_chip, count_label};
 use std::collections::{HashMap, HashSet};
 
 pub struct TreeEdit {
@@ -26,6 +27,13 @@ pub struct TreeEdit {
     pub(crate) tab: Option<u64>,
     rename: Option<u64>,
     parent: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum SidebarMode {
+    #[default]
+    Projects,
+    Sessions,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -334,6 +342,7 @@ impl Workspace {
     }
 
     pub fn new_folder(&mut self, parent: Option<u64>, cx: &mut Context<Self>) {
+        self.preferences.sidebar_mode = SidebarMode::Projects;
         self.preferences.project_filter = ProjectFilter::All;
         self.reset_input();
         self.prefs.expand_ancestors(parent);
@@ -359,6 +368,7 @@ impl Workspace {
             return;
         };
         self.reset_input();
+        self.preferences.sidebar_mode = SidebarMode::Projects;
         if self.project_filter() != ProjectFilter::Pinned {
             self.prefs.expand_ancestors(parent);
         }
@@ -404,10 +414,12 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            if !name.is_empty()
-                && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
-            {
-                tab.title = Some(name);
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                if name.is_empty() {
+                    tab.title = None;
+                } else if tab.title.is_some() || tab.auto_title.as_deref() != Some(name.as_str()) {
+                    tab.title = Some(name);
+                }
             }
             self.preedit.clear();
             self.cursor = None;
@@ -840,6 +852,11 @@ impl Workspace {
         }
         let filter = self.prefs.appearance.sidebar.filter;
         let current = self.project_filter();
+        let mode = self.preferences.sidebar_mode;
+        let session_count = self.active_session_count();
+        let session_attention = (mode == SidebarMode::Projects)
+            .then(|| self.session_attention_color(p))
+            .flatten();
         let editing = self.tree_edit.as_ref().filter(|e| e.tab.is_none());
         let metrics = TreeMetrics::new(width, dense);
         let tree_drag = DropHint::current(self.tree_drop.as_ref(), cx.has_active_drag());
@@ -896,6 +913,8 @@ impl Workspace {
         let narrow = width < 200.;
         let compact_actions = dense || width < 276.;
         let active_terminal = self.active_terminal_project().is_some();
+        let projects_selected = mode == SidebarMode::Projects;
+        let sessions_selected = mode == SidebarMode::Sessions;
         let heading = row()
             .id("tree-heading")
             .h(px(if dense { 45. } else { 49. }))
@@ -916,11 +935,82 @@ impl Workspace {
             .gap(px(if compact_actions { 2. } else { 4. }))
             .when(!dragging, |el| {
                 el.child(
-                    text(self.t("项目", "Projects"), 12., p.accent)
-                        .font_weight(FontWeight::SEMIBOLD)
+                    row()
                         .flex_1()
                         .min_w_0()
-                        .truncate(),
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            row()
+                                .id("sidebar-mode-projects")
+                                .h(px(26.))
+                                .px(px(7.))
+                                .rounded(px(7.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .when(projects_selected, |el| el.bg(rgb(p.active)))
+                                .when(!projects_selected, |el| {
+                                    el.hover(move |s| s.bg(rgb(p.hover)))
+                                })
+                                .active(move |s| s.bg(rgb(p.pressed)))
+                                .child(
+                                    text(
+                                        self.t("项目", "Projects"),
+                                        12.,
+                                        if projects_selected { p.accent } else { p.muted },
+                                    )
+                                    .font_weight(if projects_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .whitespace_nowrap(),
+                                )
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    ui.set_sidebar_mode(SidebarMode::Projects, cx);
+                                })),
+                        )
+                        .child(
+                            row()
+                                .id("sidebar-mode-sessions")
+                                .h(px(26.))
+                                .px(px(7.))
+                                .gap(px(4.))
+                                .rounded(px(7.))
+                                .flex_none()
+                                .cursor_pointer()
+                                .when(sessions_selected, |el| el.bg(rgb(p.active)))
+                                .when(!sessions_selected, |el| {
+                                    el.hover(move |s| s.bg(rgb(p.hover)))
+                                })
+                                .active(move |s| s.bg(rgb(p.pressed)))
+                                .child(
+                                    text(
+                                        self.t("会话", "Sessions"),
+                                        12.,
+                                        if sessions_selected { p.accent } else { p.muted },
+                                    )
+                                    .font_weight(if sessions_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .whitespace_nowrap(),
+                                )
+                                .when(session_count > 0, |el| {
+                                    el.child(text(
+                                        count_label(session_count),
+                                        10.5,
+                                        if sessions_selected { p.accent } else { p.sub },
+                                    ))
+                                })
+                                .when_some(session_attention, |el, color| {
+                                    el.child(dot(color).size(px(5.)))
+                                })
+                                .on_click(cx.listener(|ui, _, _, cx| {
+                                    ui.set_sidebar_mode(SidebarMode::Sessions, cx);
+                                })),
+                        ),
                 )
                 .child(
                     p.icon_button(
@@ -939,34 +1029,36 @@ impl Workspace {
                         ui.collapse_projects(true, window, cx);
                     })),
                 )
-                .child(
-                    row()
-                        .id("locate-project")
-                        .h(px(28.))
-                        .w(px(if compact_actions { 28. } else { 32. }))
-                        .flex_none()
-                        .justify_center()
-                        .bg(rgb(p.raised))
-                        .rounded(px(10.))
-                        .when(active_terminal, |el| {
-                            el.cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.hover)))
-                                .active(move |style| style.bg(rgb(p.pressed)))
-                                .on_click(cx.listener(|ui, _, _, cx| {
-                                    ui.locate_active_terminal(cx);
+                .when(projects_selected && width >= 208., |header| {
+                    header.child(
+                        row()
+                            .id("locate-project")
+                            .h(px(28.))
+                            .w(px(if compact_actions { 28. } else { 32. }))
+                            .flex_none()
+                            .justify_center()
+                            .bg(rgb(p.raised))
+                            .rounded(px(10.))
+                            .when(active_terminal, |el| {
+                                el.cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(p.hover)))
+                                    .active(move |style| style.bg(rgb(p.pressed)))
+                                    .on_click(cx.listener(|ui, _, _, cx| {
+                                        ui.locate_active_terminal(cx);
+                                    }))
+                            })
+                            .when(!active_terminal, |el| el.opacity(0.45))
+                            .when(editing.is_none(), |el| {
+                                el.tooltip(p.tip(if active_terminal {
+                                    self.t("定位当前终端目录", "Locate current terminal folder")
+                                } else {
+                                    self.t("当前没有活动终端", "No active terminal")
                                 }))
-                        })
-                        .when(!active_terminal, |el| el.opacity(0.45))
-                        .when(editing.is_none(), |el| {
-                            el.tooltip(p.tip(if active_terminal {
-                                self.t("定位当前终端目录", "Locate current terminal folder")
-                            } else {
-                                self.t("当前没有活动终端", "No active terminal")
-                            }))
-                        })
-                        .child(p.symbol(symbols::LOCATE, 16.)),
-                )
-                .when(!narrow, |header| {
+                            })
+                            .child(p.symbol(symbols::LOCATE, 16.)),
+                    )
+                })
+                .when(projects_selected && width >= 236., |header| {
                     header.child(
                         row()
                             .id("new-folder")
@@ -986,17 +1078,42 @@ impl Workspace {
                             .on_click(cx.listener(|ui, _, _, cx| ui.new_folder(None, cx))),
                     )
                 })
-                .child(
-                    p.primary("create-project")
-                        .px(px(if narrow { 6. } else { 10. }))
-                        .gap(px(1.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(gpui::rems(12. / 16.))
-                        .child(p.tree_icon(ADD, 11., p.on_primary))
-                        .child(self.t("新建", "New"))
-                        .tooltip(p.tip(self.t("新建项目", "New project")))
-                        .on_click(cx.listener(|ui, _, _, cx| ui.new_project(None, cx))),
-                )
+                .when(projects_selected, |header| {
+                    let icon_only = width < 268.;
+                    header.child(
+                        p.primary("create-project")
+                            .when(icon_only, |btn| btn.w(px(28.)).px_0())
+                            .when(!icon_only, |btn| {
+                                btn.px(px(10.))
+                                    .gap(px(1.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(gpui::rems(12. / 16.))
+                            })
+                            .child(p.tree_icon(ADD, 11., p.on_primary))
+                            .when(!icon_only, |btn| btn.child(self.t("新建", "New")))
+                            .tooltip(p.tip(self.t("新建项目", "New project")))
+                            .on_click(cx.listener(|ui, _, _, cx| ui.new_project(None, cx))),
+                    )
+                })
+                .when(sessions_selected, |header| {
+                    let icon_only = width < 240.;
+                    header.child(
+                        p.primary("session-launch")
+                            .when(icon_only, |btn| btn.w(px(28.)).px_0())
+                            .when(!icon_only, |btn| {
+                                btn.px(px(10.))
+                                    .gap(px(1.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(gpui::rems(12. / 16.))
+                            })
+                            .child(p.tree_icon(ADD, 11., p.on_primary))
+                            .when(!icon_only, |btn| btn.child(self.t("启动", "Start")))
+                            .tooltip(p.tip(self.t("新建终端", "New terminal")))
+                            .on_click(cx.listener(|ui, e: &ClickEvent, _, cx| {
+                                ui.launch_menu(e.position(), cx);
+                            })),
+                    )
+                })
             })
             .when(dragging, |el| {
                 el.justify_center()
@@ -1047,6 +1164,12 @@ impl Workspace {
             )
             .on_drag_move(cx.listener(Self::tree_drag_move))
             .on_drop(cx.listener(Self::tree_drop));
+        if mode == SidebarMode::Sessions && !dragging {
+            return frame
+                .child(heading)
+                .child(self.sessions_panel(metrics.inset, dense, p, cx))
+                .child(footer);
+        }
         frame
             .child(heading)
             .when(filter && editing.is_none(), |el| {

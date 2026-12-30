@@ -259,6 +259,14 @@ fn busy_needs_fresh_evidence_from_this_run() {
         level: 0,
     });
     assert!(!view.busy(millis(START), None));
+    // 等待手动填写回答时也不算忙，即便日志仍停在工具调用中。
+    view.screen.menu = None;
+    view.screen.asking = Some(crate::cli::screen::Asking {
+        context: String::new(),
+        title: "用哪个？".into(),
+        back: crate::cli::screen::Back::Escape,
+    });
+    assert!(!view.busy(millis(START), None));
     // Antigravity 中断后不写记录，以画面为准。
     view.screen = Screen {
         idle: true,
@@ -395,4 +403,36 @@ fn switching_sessions_drops_the_old_content_but_keeps_the_draft() {
     assert!(view.source.is_none() && view.found.is_none() && view.snapshot.is_none());
     assert_eq!(view.left, ["b"]);
     assert!(anew("/clear ") && !anew("/compact") && !anew("clear"));
+}
+
+#[test]
+fn card_inline_input_activates_on_write_in_option_or_asking_state() {
+    let mut view = View::new();
+    let claude = adapter(Tool::Claude).unwrap();
+    let menu_lines: Vec<String> = "你希望我接下来优先做什么?\n\n❯ 1. 修复问题\n  2. Type something else\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n"
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    view.screen = claude.screen(&menu_lines, 2);
+    assert!(view.screen.menu.is_some());
+    assert!(view.menu_write_in().is_none());
+    assert!(!view.card_input_active());
+    // 选项移到 `Type something else` 后，卡片内输入框立刻激活。
+    view.pick = Some(1);
+    assert_eq!(view.menu_write_in(), Some((1, WriteIn::Inline)));
+    assert!(view.card_input_active());
+    // 切回普通选项后关闭卡片输入框，草稿在同题内仍保留。
+    view.answer.insert("先补测试", 100);
+    view.pick = Some(0);
+    assert!(!view.card_input_active());
+    view.pick = Some(1);
+    assert_eq!(view.answer.query, "先补测试");
+    // 终端处于独立 asking 态时同样激活卡片内输入框。
+    view.screen.menu = None;
+    view.screen.asking = Some(crate::cli::screen::Asking {
+        context: String::new(),
+        title: "用哪个？".into(),
+        back: Back::Escape,
+    });
+    assert!(view.card_input_active());
 }

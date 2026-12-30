@@ -324,3 +324,50 @@ fn locates_extra_live_cli_sessions_within_their_roots() -> io::Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn wsl_claude_folder_and_same_cwd_handle_mnt_and_unc_paths() {
+    let wsl_projects = Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\alice\.claude\projects");
+    let wsl_log =
+        Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\alice\.codex\sessions\2026\01\01\r.jsonl");
+
+    assert_eq!(
+        claude_folder(wsl_projects, Path::new(r"E:\Projects\Src\op-server")),
+        Some(wsl_projects.join("-mnt-e-Projects-Src-op-server"))
+    );
+    assert_eq!(
+        claude_folder(
+            wsl_projects,
+            Path::new(r"\\wsl.localhost\Ubuntu-24.04\mnt\e\Projects\Src\op-server")
+        ),
+        Some(wsl_projects.join("-mnt-e-Projects-Src-op-server"))
+    );
+    assert_eq!(
+        claude_folder(
+            wsl_projects,
+            Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\alice\repo")
+        ),
+        Some(wsl_projects.join("-home-alice-repo"))
+    );
+
+    assert!(same_cwd(
+        "/mnt/e/Projects/Src/op-server",
+        wsl_log,
+        Path::new(r"\\wsl.localhost\Ubuntu-24.04\mnt\e\Projects\Src\op-server")
+    ));
+    assert!(same_cwd(
+        "/mnt/e/Projects/Src/op-server",
+        wsl_log,
+        Path::new(r"E:\Projects\Src\op-server")
+    ));
+    assert!(same_cwd(
+        "/home/alice/repo",
+        wsl_log,
+        Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\alice\repo")
+    ));
+    assert!(!same_cwd(
+        "/home/alice/other",
+        wsl_log,
+        Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\alice\repo")
+    ));
+}

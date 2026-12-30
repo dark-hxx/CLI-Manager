@@ -59,8 +59,6 @@ Function ${PREFIX}RequestClose
 FunctionEnd
 
 Function ${PREFIX}EnsureClosed
-  StrCpy $BusyExe "$INSTDIR\fardock.exe"
-  Call ${PREFIX}CheckBusy
   StrCpy $BusyExe "$INSTDIR\${EXE_NAME}"
   Call ${PREFIX}CheckBusy
 FunctionEnd
@@ -127,7 +125,6 @@ FunctionEnd
   StrCpy $1 '"$INSTDIR\${EXE_NAME}" --open-terminal "${ARG}\."'
   ReadRegStr $0 HKCU "${KEY}\command" ""
   ${If} $0 != $1
-  ${AndIf} $0 != '"$INSTDIR\fardock.exe" --open-terminal "${ARG}\."'
     StrCmp $0 "" 0 failed
     ; Do not repurpose an existing verb owned by another program.
     EnumRegKey $2 HKCU "${KEY}" 0
