@@ -1300,6 +1300,13 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
         .rows;
     assert!(left_rows[0].copy, "local IP:Port row should be copyable");
     assert!(left_rows[1].copy, "password row should be copyable");
+    assert!(
+        left_rows[1]
+            .copy_value
+            .as_deref()
+            .is_some_and(|v| !v.is_empty()),
+        "password row should provide copy_value"
+    );
 
     // 2b. Verify hot port rebind + fixed password mode + temp refresh via panelAction.
     let rebind_probe = TcpListener::bind("127.0.0.1:0")?;
@@ -1317,7 +1324,7 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
         Default::default(),
     )?;
     if let Effect::Panel(spec) = rebound {
-        let ep = &spec
+        let row0 = &spec
             .live
             .as_ref()
             .unwrap()
@@ -1328,14 +1335,45 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
             .details
             .as_ref()
             .unwrap()
-            .rows[0]
-            .value;
+            .rows[0];
+        let ep = row0.copy_value.as_deref().unwrap_or(&row0.value);
         assert!(
             ep.ends_with(&format!(":{rebind_port}")),
             "hot rebind did not update displayed endpoint: {ep}"
         );
     } else {
         panic!("expected LivePanel after host.port");
+    }
+    let toggled = host.dispatch(
+        super::host::Invocation::Panel {
+            plugin: plugin_id.clone(),
+            version: version.clone(),
+            action: "host.toggle_pw".into(),
+            text: None,
+        },
+        true,
+        None,
+        Default::default(),
+    )?;
+    if let Effect::Panel(spec) = toggled {
+        let row1 = &spec
+            .live
+            .as_ref()
+            .unwrap()
+            .dashboard
+            .as_ref()
+            .unwrap()
+            .sections[0]
+            .details
+            .as_ref()
+            .unwrap()
+            .rows[1];
+        assert!(
+            row1.copy && row1.copy_value.as_deref().is_some_and(|v| !v.is_empty()),
+            "hidden password row should remain copyable via copy_value"
+        );
+    } else {
+        panic!("expected LivePanel after host.toggle_pw");
     }
     let _ = host.dispatch(
         super::host::Invocation::Panel {

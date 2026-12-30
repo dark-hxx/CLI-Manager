@@ -67,6 +67,8 @@ impl View {
             value: value.into(),
             copy,
             action: None,
+            copy_value: None,
+            inline: Vec::new(),
         });
     }
 
@@ -243,6 +245,7 @@ impl App {
                         label: a.label.clone(),
                         confirm: true,
                         paste: false,
+                        icon: None,
                     });
                 }
                 false

@@ -225,6 +225,7 @@ impl Workspace {
                     label: label.clone(),
                     confirm: false,
                     paste: false,
+                    icon: None,
                 };
                 let owner = popup.owner.clone();
                 if popup.dashboard.is_some() {
@@ -239,35 +240,48 @@ impl Workspace {
                 self.choose_panel_path(popup, index, cx);
                 return;
             }
-            Control::Input { id, label, .. } => {
+            Control::Input {
+                id, label, value, ..
+            } => {
                 if let Some((i, line)) = &popup.live.editor
                     && *i == index
                 {
-                    if !line.query.trim().is_empty()
-                        && self.preedit.is_empty()
-                        && let Some(item) = self
-                            .plugins
-                            .items
-                            .iter()
-                            .find(|it| popup.matches(it) && it.active())
-                    {
-                        let mut confirm = Popup::confirm(
-                            item,
-                            popup.project,
-                            self.t("发送输入内容给插件？", "Send input to plugin?"),
-                            format!("{} · {}\n{}", popup.owner.0, label, line.query),
-                            self.t("仅发送一次", "Send once"),
-                            CHECK,
-                            Pick::Input {
-                                id: id.clone(),
-                                text: line.query.clone(),
-                            },
-                        );
-                        confirm.previous = Some(Box::new(popup));
-                        self.plugins.popup = Some(confirm);
-                        return;
+                    if self.preedit.is_empty() {
+                        if popup.dashboard.is_some() {
+                            let id = id.clone();
+                            let owner = popup.owner.clone();
+                            let text = line.query.trim().to_owned();
+                            popup.collapse_fields();
+                            self.plugins.popup = Some(popup);
+                            self.invoke_panel_action(owner.0, owner.1, id, Some(text), cx);
+                            return;
+                        }
+                        if !line.query.trim().is_empty()
+                            && let Some(item) = self
+                                .plugins
+                                .items
+                                .iter()
+                                .find(|it| popup.matches(it) && it.active())
+                        {
+                            let mut confirm = Popup::confirm(
+                                item,
+                                popup.project,
+                                self.t("发送输入内容给插件？", "Send input to plugin?"),
+                                format!("{} · {}\n{}", popup.owner.0, label, line.query),
+                                self.t("仅发送一次", "Send once"),
+                                CHECK,
+                                Pick::Input {
+                                    id: id.clone(),
+                                    text: line.query.clone(),
+                                },
+                            );
+                            confirm.previous = Some(Box::new(popup));
+                            self.plugins.popup = Some(confirm);
+                            return;
+                        }
                     }
                 } else {
+                    let initial = value.clone();
                     let i = index
                         - popup
                             .rows
@@ -277,7 +291,12 @@ impl Workspace {
                             .count();
                     popup.collapse_fields();
                     popup.cursor = i;
-                    popup.live.editor = Some((i, Line::default()));
+                    let mut line = Line::default();
+                    if !initial.is_empty() {
+                        line.insert(&initial, 1024);
+                        line.select_all();
+                    }
+                    popup.live.editor = Some((i, line));
                     popup.reveal_cursor();
                 }
             }
@@ -453,10 +472,135 @@ impl Workspace {
                     .into_any_element()
             }
             Control::Input {
-                label, placeholder, ..
+                label,
+                placeholder,
+                value,
+                note,
+                beside,
+                masked,
+                ..
             } => {
-                if let Some((_, line)) = model.live.editor.as_ref().filter(|(index, _)| *index == i)
-                {
+                let editing = model
+                    .live
+                    .editor
+                    .as_ref()
+                    .filter(|(index, _)| *index == i)
+                    .map(|(_, line)| line);
+                if model.dashboard.is_some() {
+                    let beside_toggle = beside.as_deref().and_then(|tid| {
+                        model
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .find_map(|(ti, r)| match &r.pick {
+                                Pick::Field(Control::Toggle { id, label, on }) if id == tid => {
+                                    Some((ti, label.clone(), *on))
+                                }
+                                _ => None,
+                            })
+                    });
+                    let header = row()
+                        .flex_none()
+                        .w_full()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_h(px(22.))
+                        .child(
+                            text(label, 12.5, p.sub)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .min_w_0()
+                                .truncate(),
+                        )
+                        .child(row().flex_1())
+                        .when_some(beside_toggle, |r, (ti, tlabel, on)| {
+                            r.child(
+                                row()
+                                    .id(("plugin-beside-toggle", ti))
+                                    .flex_none()
+                                    .gap(px(7.))
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .child(text(&tlabel, 12., p.sub))
+                                    .child(self.switch_view(("plugin-live-switch", ti), on, p))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        cx.stop_propagation();
+                                        ui.pick_plugin_row(ti, cx);
+                                    })),
+                            )
+                        });
+                    let box_view = if let Some(line) = editing {
+                        row()
+                            .flex_none()
+                            .w_full()
+                            .h(px(42.))
+                            .px(px(10.))
+                            .gap(px(8.))
+                            .items_center()
+                            .rounded(px(10.))
+                            .bg(rgb(p.panel))
+                            .border_1()
+                            .border_color(rgb(p.blue))
+                            .child(self.line_field(line, placeholder, p, cx))
+                            .child(
+                                p.primary(("plugin-submit", i))
+                                    .h(px(28.))
+                                    .px(px(11.))
+                                    .rounded(px(7.))
+                                    .child(self.t("确定", "OK"))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        cx.stop_propagation();
+                                        ui.pick_plugin_row(i, cx);
+                                    })),
+                            )
+                            .into_any_element()
+                    } else {
+                        let shown = if value.is_empty() {
+                            placeholder.clone()
+                        } else if *masked {
+                            "••••••••".into()
+                        } else {
+                            value.clone()
+                        };
+                        let shown_color = if value.is_empty() { p.muted } else { p.text };
+                        let shown_size = if !value.is_empty() && *masked {
+                            14.
+                        } else if value.is_empty() {
+                            13.
+                        } else {
+                            13.5
+                        };
+                        row()
+                            .id(("plugin-control", i))
+                            .flex_none()
+                            .w_full()
+                            .h(px(42.))
+                            .px(px(12.))
+                            .items_center()
+                            .rounded(px(10.))
+                            .bg(rgb(p.raised))
+                            .border_1()
+                            .border_color(rgb(if current { p.blue } else { p.line }))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)))
+                            .child(text(shown, shown_size, shown_color).min_w_0().truncate())
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                cx.stop_propagation();
+                                ui.pick_plugin_row(i, cx);
+                            }))
+                            .into_any_element()
+                    };
+                    return col()
+                        .flex_none()
+                        .w_full()
+                        .gap(px(6.))
+                        .child(header)
+                        .child(box_view)
+                        .when(!note.is_empty(), |c| {
+                            c.child(text(note, 11.5, p.muted).whitespace_normal())
+                        })
+                        .into_any_element();
+                }
+                if let Some(line) = editing {
                     return row()
                         .flex_none()
                         .mx(px(12.))
@@ -471,20 +615,6 @@ impl Workspace {
                                     ui.pick_plugin_row(i, cx);
                                 })),
                         )
-                        .into_any_element();
-                }
-                if model.dashboard.is_some() {
-                    return clickable
-                        .h(px(36.))
-                        .px(px(10.))
-                        .rounded(px(7.))
-                        .bg(rgb(p.raised))
-                        .border_1()
-                        .border_color(rgb(if current { p.accent } else { p.line }))
-                        .child(title(label))
-                        .child(row().flex_1())
-                        .child(text(placeholder, 12., p.muted).min_w_0().truncate())
-                        .child(icon(CHEVRON, 13., p.sub))
                         .into_any_element();
                 }
                 clickable

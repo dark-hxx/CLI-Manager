@@ -84,6 +84,11 @@ impl View {
             id: id.into(),
             label: label.into(),
             placeholder: placeholder.into(),
+            value: String::new(),
+            note: String::new(),
+            icon: None,
+            beside: None,
+            masked: false,
         });
         self
     }
@@ -107,6 +112,7 @@ impl View {
             label: label.into(),
             confirm,
             paste,
+            icon: None,
         });
         self
     }

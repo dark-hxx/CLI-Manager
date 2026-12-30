@@ -27,6 +27,7 @@ impl App {
                     label: self.t("启动内核", "Start Core").into(),
                     confirm: true,
                     paste: false,
+                    icon: None,
                 },
             );
         }

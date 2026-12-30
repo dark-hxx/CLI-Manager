@@ -143,6 +143,10 @@ pub struct DashboardRow {
     pub value: String,
     pub action: Option<String>,
     pub copy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline: Vec<String>,
 }
 #[derive(serde::Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
@@ -197,6 +201,16 @@ pub enum Control {
         id: String,
         label: String,
         placeholder: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        value: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        beside: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        masked: bool,
     },
 }
 
@@ -222,6 +236,8 @@ pub struct PanelAction {
     pub label: String,
     pub confirm: bool,
     pub paste: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// A single reply to a user-invoked command. Services never accept paths or foreign plugin IDs.
@@ -1033,5 +1049,20 @@ fn live_wire_extends_legacy_panel_without_altering_it() {
         result.as_object_mut().unwrap().remove("live").unwrap(),
         json!({"poll":"tick","expiresAt":1000,"controls":[{"type":"toggle","label":"On","id":"enabled","on":true}]})
     );
+    // Optional inline/beside/copyValue/icon fields are omitted when empty and emitted when set.
+    let rich_row = serde_json::to_value(DashboardRow {
+        label: String::new(),
+        value: "••••••".into(),
+        action: None,
+        copy: true,
+        copy_value: Some("123456".into()),
+        inline: vec!["mode".into()],
+    })
+    .unwrap();
+    assert_eq!(rich_row["copy_value"], json!("123456"));
+    assert_eq!(rich_row["inline"], json!(["mode"]));
+    let plain_row = serde_json::to_value(DashboardRow::default()).unwrap();
+    assert!(plain_row.get("copy_value").is_none());
+    assert!(plain_row.get("inline").is_none());
     assert_eq!(result, Reply::Panel(panel()).wire().unwrap());
 }

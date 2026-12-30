@@ -1,3 +1,22 @@
+# Windows · 2026-12-30 · 双卡控制面板视觉与交互打磨（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`。向后兼容扩展 `ui.panel.rows.v1`（全部新字段 `#[serde(default, skip_serializing_if = ...)]`）：`DashboardRow` 新增 `copy_value` / `inline`（最多 4 项同区控件，允许内联行省略 `label`）；`PanelAction` 与 `Control::Input` 新增安全白名单 `icon`（`eye`/`eye-off`/`refresh`/`edit`/`folder`/`copy`）；`Control::Input` 新增 `value`、`note`、`beside`（同区右侧并列开关）、`masked`。同步更新 `examples/plugins/tap-code` 6 处字面量保持默认行为零变化。面板视觉对齐极简远程桌面风格：去左侧竖条、标题与说明置于卡片顶部、复制框内联 `切换 IP` / `修改端口` / `临时密码 ▾` / 眼睛 / 刷新 / 编辑图标、右侧 `仅观看` 并列于 `远端 IP 或域名` 标签行、底部通栏主「连接」按钮、已配对主机独立列于右侧下方；双卡 `Control::Input` 支持预填与回车/「确定」直接提交（不再弹重复确认框，按钮 `confirm`/`paste` 与项目选择授权不变）。
+- **自动化验证（已通过）**：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo check --workspace`：通过（0 warning）
+  - `cargo test --workspace`：**1107 通过、0 失败、26 忽略**（0 warning；新增 `inline_and_beside_fields_validate_allowlists_and_uniqueness` 校验测试）
+  - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -- -D warnings`：**16 通过**、0 warning
+  - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -- -D warnings`：**27 通过**、0 warning
+  - `cargo check --locked --manifest-path examples/plugins/tap-code/Cargo.toml`：通过（0 warning）
+  - `python plugin-sdk/plugin.py check/smoke/pack examples/plugins/clim-remote --output target/dist`：通过（`initialize / hostContext / ping / executeCommand / shutdown OK`）
+  - 真实 3 进程跨进程 E2E（`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored --nocapture`）：**2.76s 通过**（含 `copy_value` 热重绑校验与隐藏密码后仍可复制）
+  - 宿主中立性扫描：`src/**/*.rs`、`src/*.rs`、`plugin-sdk/src/*.rs` 搜索 `"clim-remote"` 为 **0 命中**
+- **发行产物（`target/dist/`）**：
+  - `fardock.clim-remote-0.1.0-windows-x64.fdplug`（`2163322` bytes）：`SHA256=F731FBED9814E79F131D406B4E04F84579A07594081CEF5F7E59135AEDF14A36`
+  - `CLI-Manager_1.5.13_x64-setup.exe`（`13970277` bytes）：`SHA256=DFA3173C0C6E4035D0CBEC639BBC4E79C7440AA5CDBBFF1392832EA4648B2E70`
+  - `CLI-Manager-V1.5.13-Windows-x64-portable.zip`（`20334662` bytes）：`SHA256=542B570C96924D96416D49C49595A776FF9A823EDB71C827F5276CAC1465CCE5`
+- **未验项**：新版双卡面板的实窗视觉截图（浅/深主题、窄窗、下拉展开位置、内联输入编辑态）、真实双机局域网联调与 macOS/Linux 实跑。
+
 # Windows · 2026-12-30 · 局域网远程双卡直连与内嵌自启 Agent（TEMP）
 
 - **范围**：分支 `feat/lan-remote-plugin`。将 `clim-remote` 与通用面板（插件中立）改造为类似远程桌面的零门槛双卡体验：启动即自动拉起内置 TLS 1.3 监听（优先私有局域网 IPv4、默认 `7420`，回退 `127.0.0.1:7420`，绝不隐式绑定 `0.0.0.0` / `::`）；左卡「本桌面」展示高对比度 `IP:端口` 与密码复制框、网卡 IP 下拉切换、热修改端口（不断开既有 PTY）、临时随机 8 位 / 固定自定义密码切换与刷新、隐藏/显示/复制密码、可选配对二维码及原生 `workspace.all` 多选共享项目；右卡「远程桌面」支持 `IP[:端口]`（兼容 `clim-remote://pair/v1?...` URI）+ 连接密码（已配对可留空）+「仅观看」开关（`read_only` 只读挂载）+ 通栏主「连接」按钮及已配对主机状态列表。宿主仅做通用视觉增强（`dashboard.rs` 复制框与单主按钮通栏、`live.rs` 面板输入框描边背景、`TerminalOpenReq.read_only`）。

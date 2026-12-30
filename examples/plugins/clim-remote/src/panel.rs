@@ -89,7 +89,7 @@ impl RemotePanel {
             )
         };
 
-        let mut actions = vec![
+        let actions = vec![
             PanelAction {
                 id: "host.toggle_pw".into(),
                 label: if self.show_password {
@@ -99,18 +99,21 @@ impl RemotePanel {
                 },
                 confirm: false,
                 paste: false,
+                icon: Some(if self.show_password { "eye-off" } else { "eye" }.into()),
             },
             PanelAction {
                 id: "host.refresh_pw".into(),
                 label: self.t("刷新密码", "Refresh").into(),
                 confirm: false,
                 paste: false,
+                icon: Some("refresh".into()),
             },
             PanelAction {
                 id: "workspace.all".into(),
-                label: self.t("共享项目", "Share Projects").into(),
+                label: self.t("选择共享项目", "Share Projects").into(),
                 confirm: true,
                 paste: false,
+                icon: None,
             },
             PanelAction {
                 id: if st.running {
@@ -125,6 +128,7 @@ impl RemotePanel {
                 },
                 confirm: false,
                 paste: false,
+                icon: None,
             },
             PanelAction {
                 id: "host.qr".into(),
@@ -135,27 +139,35 @@ impl RemotePanel {
                 },
                 confirm: false,
                 paste: false,
+                icon: None,
             },
             PanelAction {
                 id: "host.refresh_if".into(),
                 label: self.t("刷新本机网卡", "Refresh Interfaces").into(),
                 confirm: false,
                 paste: false,
+                icon: None,
             },
             PanelAction {
                 id: "client.connect".into(),
                 label: self.t("连接", "Connect").into(),
                 confirm: false,
                 paste: false,
+                icon: None,
             },
             PanelAction {
                 id: "client.refresh".into(),
                 label: self.t("刷新状态", "Refresh").into(),
                 confirm: false,
                 paste: false,
+                icon: None,
             },
         ];
 
+        let endpoint_display = match st.bind_ip {
+            IpAddr::V4(v4) => format!("{v4} : {}", st.port),
+            IpAddr::V6(_) => st.endpoint.clone(),
+        };
         let pw_display = if self.show_password {
             if st.password.is_empty() {
                 "—".into()
@@ -165,42 +177,41 @@ impl RemotePanel {
         } else {
             "••••••••".into()
         };
-        let pw_label = match st.password_mode {
-            PasswordMode::Temp => self.t("临时密码", "Temporary Password"),
-            PasswordMode::Fixed => self.t("固定密码", "Fixed Password"),
-        };
-        let mut left_rows = vec![
+        let left_rows = vec![
             DashboardRow {
                 label: self.t("本机 IP / 端口", "Local IP / Port").into(),
-                value: st.endpoint.clone(),
+                value: endpoint_display,
                 action: None,
                 copy: true,
+                copy_value: Some(st.endpoint.clone()),
+                inline: vec!["host.ip".into(), "host.port".into()],
             },
             DashboardRow {
-                label: pw_label.into(),
+                label: String::new(),
                 value: pw_display,
                 action: None,
-                copy: self.show_password && !st.password.is_empty(),
+                copy: !st.password.is_empty(),
+                copy_value: (!st.password.is_empty()).then(|| st.password.clone()),
+                inline: vec![
+                    "host.pw_mode".into(),
+                    "host.toggle_pw".into(),
+                    "host.refresh_pw".into(),
+                    "host.fixed_pw".into(),
+                ],
             },
             DashboardRow {
                 label: self.t("共享项目", "Shared Projects").into(),
                 value: if st.project_count == 0 {
-                    self.t("暂未共享（点击下方按钮选择）", "None yet").into()
+                    self.t("暂未共享", "None yet").into()
                 } else {
                     format!("{} {}", st.project_count, self.t("个已授权", "authorized"))
                 },
                 action: None,
                 copy: false,
+                copy_value: None,
+                inline: vec!["workspace.all".into()],
             },
         ];
-        if !self.show_password && !st.password.is_empty() {
-            actions.push(PanelAction {
-                id: "host.copy_pw".into(),
-                label: self.t("复制密码", "Copy Password").into(),
-                confirm: false,
-                paste: false,
-            });
-        }
 
         let ip_options: Vec<Choice> = if self.addrs.is_empty() {
             vec![Choice {
@@ -225,7 +236,7 @@ impl RemotePanel {
             PasswordMode::Fixed => "fixed",
         };
 
-        let mut controls = vec![
+        let controls = vec![
             Control::Choice {
                 id: "host.ip".into(),
                 label: self.t("切换 IP", "Switch IP").into(),
@@ -236,10 +247,15 @@ impl RemotePanel {
                 id: "host.port".into(),
                 label: self.t("修改端口", "Change Port").into(),
                 placeholder: format!("{}", st.port),
+                value: format!("{}", st.port),
+                note: String::new(),
+                icon: None,
+                beside: None,
+                masked: false,
             },
             Control::Choice {
                 id: "host.pw_mode".into(),
-                label: self.t("密码模式", "Password Mode").into(),
+                label: String::new(),
                 selected: selected_pw_mode.into(),
                 options: vec![
                     Choice {
@@ -254,23 +270,54 @@ impl RemotePanel {
                     },
                 ],
             },
-        ];
-
-        let mut left_items = vec!["host.ip".into(), "host.port".into(), "host.pw_mode".into()];
-        if st.password_mode == PasswordMode::Fixed {
-            controls.push(Control::Input {
+            Control::Input {
                 id: "host.fixed_pw".into(),
                 label: self.t("设置固定密码", "Set Fixed Password").into(),
                 placeholder: self.t("4–64 位字符", "4–64 characters").into(),
-            });
-            left_items.push("host.fixed_pw".into());
-        }
-        left_items.push("host.toggle_pw".into());
-        if !self.show_password && !st.password.is_empty() {
-            left_items.push("host.copy_pw".into());
-        }
-        left_items.push("host.refresh_pw".into());
-        left_items.push("workspace.all".into());
+                value: if st.password_mode == PasswordMode::Fixed {
+                    st.password.clone()
+                } else {
+                    String::new()
+                },
+                note: String::new(),
+                icon: Some("edit".into()),
+                beside: None,
+                masked: false,
+            },
+            Control::Input {
+                id: "remote.addr".into(),
+                label: self.t("远端 IP 或域名", "Remote IP or Host").into(),
+                placeholder: format!("192.168.1.20:{}", crate::agent::embedded::DEFAULT_PORT),
+                value: clamp_body(self.remote_addr_draft.clone(), 240),
+                note: self
+                    .t(
+                        "不填端口时，默认使用 7420",
+                        "Defaults to port 7420 if omitted",
+                    )
+                    .into(),
+                icon: None,
+                beside: Some("remote.readonly".into()),
+                masked: false,
+            },
+            Control::Input {
+                id: "remote.password".into(),
+                label: self.t("连接密码", "Password").into(),
+                placeholder: self
+                    .t("8 位密码（已配对可留空）", "Password (blank if paired)")
+                    .into(),
+                value: clamp_body(self.remote_password_draft.clone(), 120),
+                note: String::new(),
+                icon: None,
+                beside: None,
+                masked: true,
+            },
+            Control::Toggle {
+                id: "remote.readonly".into(),
+                label: self.t("仅观看", "View Only").into(),
+                on: self.remote_read_only,
+            },
+        ];
+
         let left_menu = vec![
             if st.running {
                 "host.stop".into()
@@ -280,32 +327,16 @@ impl RemotePanel {
             "host.qr".into(),
             "host.refresh_if".into(),
         ];
+        let mut left_items = vec![
+            "host.ip".into(),
+            "host.port".into(),
+            "host.pw_mode".into(),
+            "host.fixed_pw".into(),
+            "host.toggle_pw".into(),
+            "host.refresh_pw".into(),
+            "workspace.all".into(),
+        ];
         left_items.extend(left_menu.clone());
-
-        controls.push(Control::Input {
-            id: "remote.addr".into(),
-            label: self.t("远端 IP 或域名", "Remote IP or Host").into(),
-            placeholder: if self.remote_addr_draft.is_empty() {
-                format!("192.168.1.20:{}", crate::agent::embedded::DEFAULT_PORT)
-            } else {
-                clamp_body(self.remote_addr_draft.clone(), 116)
-            },
-        });
-        controls.push(Control::Input {
-            id: "remote.password".into(),
-            label: self.t("连接密码", "Password").into(),
-            placeholder: if self.remote_password_draft.is_empty() {
-                self.t("8 位密码（已配对可留空）", "Password (blank if paired)")
-                    .into()
-            } else {
-                "••••••••".into()
-            },
-        });
-        controls.push(Control::Toggle {
-            id: "remote.readonly".into(),
-            label: self.t("仅观看", "View Only").into(),
-            on: self.remote_read_only,
-        });
 
         let hosts = self.engine.saved_hosts_detailed();
         let right_rows: Vec<DashboardRow> = hosts
@@ -339,18 +370,17 @@ impl RemotePanel {
                     value: format!("{} · {state}{mode}", h.endpoint_hint),
                     action: None,
                     copy: false,
+                    copy_value: None,
+                    inline: Vec::new(),
                 }
             })
             .collect();
         let right_body = self
             .t(
-                "输入对方 IP 或域名，不填端口默认使用 7420",
-                "Enter target IP or host; defaults to port 7420",
+                "输入 IP 或域名，可指定端口",
+                "Enter IP or host, optional port",
             )
             .to_owned();
-        if right_rows.is_empty() {
-            left_rows.shrink_to_fit();
-        }
 
         let right_menu = vec!["client.refresh".into()];
         let right_items = vec![
@@ -369,47 +399,62 @@ impl RemotePanel {
             actions,
         };
 
+        let mut sections = vec![
+            DashboardSection {
+                side: Side::Left,
+                title: self.t("本桌面", "This Desktop").into(),
+                body: self
+                    .t(
+                        "将 IP 和密码分享给连接方",
+                        "Share IP and password with the connecting peer",
+                    )
+                    .into(),
+                items: left_items,
+                qr: qr_payload.is_some(),
+                details: Some(DashboardDetails {
+                    rows: left_rows,
+                    menu: left_menu,
+                    primary: None,
+                    project: false,
+                }),
+            },
+            DashboardSection {
+                side: Side::Right,
+                title: self.t("远程桌面", "Remote Connect").into(),
+                body: right_body,
+                items: right_items,
+                qr: false,
+                details: Some(DashboardDetails {
+                    rows: Vec::new(),
+                    menu: right_menu,
+                    primary: Some("client.connect".into()),
+                    project: false,
+                }),
+            },
+        ];
+        if !right_rows.is_empty() {
+            sections.push(DashboardSection {
+                side: Side::Right,
+                title: self.t("已配对主机", "Paired Hosts").into(),
+                body: String::new(),
+                items: Vec::new(),
+                qr: false,
+                details: Some(DashboardDetails {
+                    rows: right_rows,
+                    menu: Vec::new(),
+                    primary: None,
+                    project: false,
+                }),
+            });
+        }
+
         let live = Live {
             bound_projects: Vec::new(),
             busy: false,
             poll: Some("poll".into()),
             expires_at: self.show_qr.then_some(self.pair_expires_ms).flatten(),
             controls,
-            dashboard: Some(Dashboard {
-                sections: vec![
-                    DashboardSection {
-                        side: Side::Left,
-                        title: self.t("本桌面", "This Desktop").into(),
-                        body: self
-                            .t(
-                                "将本机 IP 和密码分享给连接方",
-                                "Share this IP and password to allow remote access",
-                            )
-                            .into(),
-                        items: left_items,
-                        qr: qr_payload.is_some(),
-                        details: Some(DashboardDetails {
-                            rows: left_rows,
-                            menu: left_menu,
-                            primary: None,
-                            project: false,
-                        }),
-                    },
-                    DashboardSection {
-                        side: Side::Right,
-                        title: self.t("远程桌面", "Remote Connect").into(),
-                        body: right_body,
-                        items: right_items,
-                        qr: false,
-                        details: Some(DashboardDetails {
-                            rows: right_rows,
-                            menu: right_menu,
-                            primary: Some("client.connect".into()),
-                            project: false,
-                        }),
-                    },
-                ],
-            }),
+            dashboard: Some(Dashboard { sections }),
         };
         Reply::LivePanel(panel, live)
     }

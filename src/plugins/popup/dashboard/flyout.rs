@@ -69,7 +69,7 @@ impl Workspace {
                 d.tooltip(p.tip(self.t("更多操作", "More actions")))
             })
             .when(open, |d| {
-                d.child(self.menu_actions(model, i, p, reveal, cx))
+                d.child(self.menu_actions(model, i, p, reveal, false, cx))
             })
             .on_click(cx.listener(move |ui, _, _, cx| {
                 cx.stop_propagation();
@@ -83,6 +83,7 @@ impl Workspace {
         anchor: usize,
         p: Theme,
         reveal: Option<usize>,
+        left_align: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let scroll = &model
@@ -152,14 +153,29 @@ impl Workspace {
                             }))
                     }),
             );
-        let height = if choice { 40. } else { 24. };
+        let height = if choice && !left_align { 40. } else { 24. };
         let target = gpui::Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(0.), px(height)));
-        div().absolute().top_0().right_0().child(
+        let anchor_corner = if left_align {
+            gpui::Anchor::TopLeft
+        } else {
+            gpui::Anchor::TopRight
+        };
+        let attach_corner = if left_align {
+            gpui::Anchor::BottomLeft
+        } else {
+            gpui::Anchor::BottomRight
+        };
+        let holder = if left_align {
+            div().absolute().top_0().left_0()
+        } else {
+            div().absolute().top_0().right_0()
+        };
+        holder.child(
             deferred(
                 gpui::anchored()
                     .position_mode(gpui::AnchoredPositionMode::Local)
-                    .anchor(gpui::Anchor::TopRight)
-                    .attach(target, gpui::Anchor::BottomRight)
+                    .anchor(anchor_corner)
+                    .attach(target, attach_corner)
                     .offset(gpui::point(px(0.), px(4.)))
                     .snap_to_window_with_margin(px(8.))
                     .child(menu),
