@@ -397,6 +397,22 @@ def exercise(core, plugin, job, cwd, env, reader):
         check(any(a["id"] == "component.start" and a["label"] == "启动内核" and a["confirm"]
                   for a in initial["actions"]), "short Start button with consent")
         check(any(r["label"] == "监听地址" for r in maintenance["details"]["rows"]), "separate Start listener")
+    if "start.adapter" in maintenance["items"]:
+        picker = next(c for c in initial["live"]["controls"] if c["id"] == "start.adapter")
+        options = [o["value"] for o in picker["options"]]
+        check("127.0.0.1" in options and picker["selected"] in options, "local-only always available")
+        for ip in dict.fromkeys([options[-1], "127.0.0.1"]):
+            rpc.panel("start.adapter", text=ip)
+            preview = rpc.panel("start.refresh")
+            card = preview["live"]["dashboard"]["sections"][0]
+            check(any(r["label"] == "监听地址" and r["value"].startswith(ip + ":")
+                      for r in card["details"]["rows"]), "refresh preserves the chosen adapter")
+            check(any(a["id"] in ("component.start", "component.listen") and a["confirm"]
+                      for a in preview["actions"]), "start always requires confirmation")
+        reopened = rpc.rpc("executeCommand", command="manage", settings={}, binding=1)
+        check(picker == next(c for c in reopened["live"]["controls"] if c["id"] == "start.adapter"),
+              "closing discards unconfirmed adapter selection")
+        print("Stopped Core: adapter preview, refresh and cancel OK")
     check(not (cwd / "connection.dpapi").exists(), "discovery must not log in")
     check(any(a["id"] == "manual" for a in initial["actions"]), "manual fallback")
     check(all(a["confirm"] for a in initial["actions"] if a["id"] == "authorize"), "explicit grant")

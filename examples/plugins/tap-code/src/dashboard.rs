@@ -227,29 +227,19 @@ impl App {
     pub fn disconnected_board(&mut self, mut view: View) -> View {
         let mut board = View::new("Tap Code", self.t("未连接", "Not connected"));
         #[cfg(windows)]
-        let (version, running, listener) = (
-            local::installation(),
-            local::discover().is_some(),
-            self.start_address,
-        );
+        let (version, running, listener) = {
+            let version = local::installation();
+            let running = local::discover().is_some();
+            self.management(version.is_some() && !running);
+            (version, running, self.start.as_ref().map(|s| s.target))
+        };
         #[cfg(not(windows))]
         let (version, running, listener) = (None::<String>, false, None);
         let mut maintenance = self.core_card(version.as_deref(), running, listener);
-        view.0.actions.retain(|a| {
-            if a.id.starts_with("component.") {
-                if !running || a.id != "component.start" {
-                    maintenance.0.actions.push(sdk::PanelAction {
-                        id: a.id.clone(),
-                        label: a.label.clone(),
-                        confirm: true,
-                        paste: false,
-                    });
-                }
-                false
-            } else {
-                true
-            }
-        });
+        #[cfg(windows)]
+        if let Some(start) = &self.start {
+            maintenance = start.controls(maintenance, self.english);
+        }
         #[cfg(windows)]
         let mut detail = None;
         #[cfg(windows)]
@@ -272,10 +262,15 @@ impl App {
             view = view.action("home", self.t("刷新", "Refresh"));
         }
         view.arrange("authorize", &["logout"]);
-        let primary = ["component.start", "component.install", "component.check"]
-            .into_iter()
-            .find(|id| maintenance.0.actions.iter().any(|a| a.id == *id))
-            .unwrap_or_default();
+        let primary = [
+            "component.start",
+            "component.listen",
+            "component.install",
+            "component.check",
+        ]
+        .into_iter()
+        .find(|id| maintenance.0.actions.iter().any(|a| a.id == *id))
+        .unwrap_or_default();
         maintenance.arrange(
             primary,
             &[

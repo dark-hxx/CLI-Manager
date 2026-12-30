@@ -82,7 +82,7 @@ fn describe(core: LocalCore, info: &Value) -> Local {
     }
 }
 
-fn ordered_adapters(
+pub(crate) fn ordered_adapters(
     mut adapters: Vec<(Ipv4Addr, String)>,
     active: Option<Ipv4Addr>,
     info: &Value,

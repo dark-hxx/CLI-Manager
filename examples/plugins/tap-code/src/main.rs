@@ -163,7 +163,7 @@ struct App {
     network: lan::Network,
     sync: sync::Sync,
     #[cfg(windows)]
-    start_address: Option<std::net::SocketAddrV4>,
+    start: Option<management::Start>,
     project: Option<u64>,
     folder_preview: Option<(String, String)>,
     choices: projects::Choices,
@@ -221,6 +221,18 @@ impl App {
         }
         let saved = Client::load()
             .context("无法读取本机连接；请核对 Windows 账户，或清除记录后重新连接。")?;
+        #[cfg(windows)]
+        let id = match id {
+            "start.adapter" => {
+                self.start
+                    .as_mut()
+                    .context("请刷新 / Refresh")?
+                    .select(text.as_deref().context("请选择网卡 / Select adapter")?)?;
+                "home"
+            }
+            "start.refresh" => "home",
+            _ => id,
+        };
         match id {
             "detect" => return Ok(self.detect()),
             "manual" => return Ok(self.manual()),
@@ -396,8 +408,12 @@ impl App {
             v
         });
         if view.1.dashboard.is_none() {
-            self.management(&mut view);
             view = self.disconnected_board(view);
+        } else {
+            #[cfg(windows)]
+            {
+                self.start = None;
+            }
         }
         if !self.rows
             && let Some(board) = &mut view.1.dashboard
@@ -440,6 +456,7 @@ impl App {
         self.project = binding;
         #[cfg(windows)]
         {
+            self.start = None;
             self.sources = sources::Sources::load();
             self.updates = updates::Updates::load(&self.sources.active);
         }
