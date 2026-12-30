@@ -1,4 +1,4 @@
-//! 原生文档不是启动参数列表。只约束凭据、启动边界和 FarDock 实际消费的字段。
+//! 原生文档不是启动参数列表。只约束凭据、启动边界和 CLI-Manager 实际消费的字段。
 use super::{Language, Tool, codex, config::model_name, documents::protected, platform};
 use serde_json::Value;
 

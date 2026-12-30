@@ -1,8 +1,8 @@
-# FarDock 插件目录：审核、签名与发布
+# CLI-Manager 插件目录：审核、签名与发布
 
 > **兼容性**：1.5.8 起使用独立目录 plugin-store-v2（索引封套仍是 schema 1）。旧版 plugin-store-v1 不更新、不覆盖。新版首次发布对照旧版签名快照，序号必须递增且保留所有撤销记录；后续对照新版目录。现有工作流的 bootstrap 输入仅用于首次部署目标目录；本机签名流程中 Actions 的 publish、bootstrap 均保持关闭。
 
-个人仓库 `GAMPA228/FarDock` 的 `clim-gpui` 分支负责源码审核和工作流。插件市场通过单独指定的 GitHub 仓库发布 Releases，不需要后台服务，也不在上游或目标仓库运行工作流。修改桌面端市场来源不会更改发布目标。
+仓库 `dark-hxx/CLI-Manager` 的 `clim-gpui` 分支负责源码审核和工作流。插件市场通过单独指定的 GitHub 仓库发布 Releases，不需要后台服务，也不在上游或目标仓库运行工作流。修改桌面端市场来源不会更改发布目标。
 
 ## 发布目标与迁移
 
@@ -14,7 +14,7 @@
 
 ## 当前发布方式（2026-12-26 确认）
 
-个人仓库首发仅包含 Tap Code 0.8.0 / Windows x64。市场使用**本机签名**，不往 GitHub 上传签名私钥。Windows 当前用户 DPAPI 保护的专用密钥在仓库外 `%LOCALAPPDATA%\FarDock\plugin-signing\GAMPA228-FarDock-v1.dpapi`，同目录 `market.pub` 与发布变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY`、桌面构建的 [market.pub](../packaging/market.pub) 一致。该变量只供插件发布工具使用，不再用于桌面构建。DPAPI 文件不能当作可跨机器或跨账户恢复的备份。不得在缺失密钥时自动替换信任根。
+个人仓库首发仅包含 Tap Code 0.8.0 / Windows x64。市场使用**本机签名**，不往 GitHub 上传签名私钥。Windows 当前用户 DPAPI 保护的专用密钥在仓库外 `%LOCALAPPDATA%\CLI-Manager\plugin-signing\CLI-Manager-v1.dpapi`，同目录 `market.pub` 与发布变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY`、桌面构建的 [market.pub](../packaging/market.pub) 一致。该变量只供插件发布工具使用，不再用于桌面构建。DPAPI 文件不能当作可跨机器或跨账户恢复的备份。不得在缺失密钥时自动替换信任根。
 
 操作时核对远端 `clim-gpui` 的发布源码、平台清单与本地输入一致。个人仓库 Actions 仅做构建和审核，关闭 publish 和 bootstrap。独立核验本地未签名包及程序摘要后，在受信任环境中使用 DPAPI 当前用户解密、核对公钥并调用 `store.sign`，私钥不写入明文文件、日志或命令行。按对应审核运行的编号、尝试次数与递增序号命名。使用桌面加载器验证签名产物后，通过 `publish.publish` 上传并回读。首发后必须使用非 bootstrap 模式，对比上一个签名索引；下方 Environment 方案仅供将来另行批准切换，不是当前部署。
 
@@ -36,7 +36,7 @@ $env:PLUGIN_DEMO_DIR = (Resolve-Path target/store-demo).Path
 cargo test --locked verify_publisher_output_with_desktop_loader -- --ignored
 ```
 
-当前仅列出 Windows x64 的 [Tap Code](../examples/plugins/tap-code/README.md)。它依赖 Windows DPAPI，不能把未适配的 Mac 构建作为可用插件发布。[专注标记](plugins/fardock.focus/plugin.json) 只作示例。新增目标后需分别在对应平台构建并把声明的完整产物汇入同一输入目录。演练使用一次性密钥，输出 `demo.pub`、`index.json` 和签名包，仅用于隔离验收，不能作为正式市场信任根。
+当前仅列出 Windows x64 的 [Tap Code](../examples/plugins/tap-code/README.md)。它依赖 Windows DPAPI，不能把未适配的 Mac 构建作为可用插件发布。[专注标记](plugins/cli-manager.focus/plugin.json) 只作示例。新增目标后需分别在对应平台构建并把声明的完整产物汇入同一输入目录。演练使用一次性密钥，输出 `demo.pub`、`index.json` 和签名包，仅用于隔离验收，不能作为正式市场信任根。
 
 ## 可选的 GitHub 托管签名方案（未启用）
 
@@ -52,5 +52,5 @@ cargo test --locked verify_publisher_output_with_desktop_loader -- --ignored
 - 构建阶段没有签名密钥和写权限。审批后的签名阶段在新执行器比对审批前后的完整包摘要清单并重新验证未签名输入，不执行原生插件。签名只覆盖原始 manifest.json 字节，清单内列出每个文件摘要。
 - 发布阶段验证签名及分支最新提交，先创建独立预发布 `plugins-<run_id>-<attempt>`，保留包及索引快照。逐文件下载比对后，再将固定预发布 `plugin-store-v2` 的 `index.json` 指向新快照并回读。两种 Release 都不设为 Latest。固定地址：`https://github.com/<owner>/<name>/releases/download/plugin-store-v2/index.json`。
 - 目录封套用标准 Base64 编码 payload 和它的 Ed25519 signature。schema=1，serial=`run_number × 1000 + run_attempt`。最多 256 个目标包，索引最多 4 MiB。保护工作流文件身份和递增序号，旧序号或签名不对会拒绝发布。失败后应从最新分支 **重新运行全部 jobs**，而非仅重跑最后一个 job。
-- 撤销时向 [revoked.json](revoked.json) **追加** `{"id":"fardock.focus","version":"1.0.0"}` 这样的对象，并移除该版本源码或换为修复版，重新走审核发布。不要删除历史撤销记录。普通回滚以更高版本号重发已核验的源码，不回填低序号索引。
+- 撤销时向 [revoked.json](revoked.json) **追加** `{"id":"cli-manager.focus","version":"1.0.0"}` 这样的对象，并移除该版本源码或换为修复版，重新走审核发布。不要删除历史撤销记录。普通回滚以更高版本号重发已核验的源码，不回填低序号索引。
 - 快照上传或回读异常不会推进索引。固定索引替换不是原子操作，上传失败时仅在空槽尝试补回旧索引。若状态不明，先比对稳定索引和独立快照签名及序号，必要时在固定 Release 中人工恢复最近核验通过的索引，再以更高序号发布。不要用 bootstrap 强制覆盖现有索引，也不要删除历史快照。密钥泄露时立即停用发布和旧密钥，先制定宿主公钥更换与可信索引迁移方案；本流程不自动轮换密钥。

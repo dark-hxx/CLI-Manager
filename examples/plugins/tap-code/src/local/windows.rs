@@ -353,7 +353,7 @@ impl LocalCore {
             .arg("--data-dir")
             .arg(instance.root.join("data"))
             .args([
-                "token", "create", "--label", "FarDock", "--days", "7", "--plain",
+                "token", "create", "--label", "CLI-Manager", "--days", "7", "--plain",
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
@@ -374,7 +374,7 @@ impl LocalCore {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    bail!("本机授权未完成，请在 Core 检查 FarDock 设备");
+                    bail!("本机授权未完成，请在 Core 检查 CLI-Manager 设备");
                 }
             }
         }

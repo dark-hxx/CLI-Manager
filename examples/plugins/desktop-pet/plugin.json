@@ -1,5 +1,5 @@
 {
-  "id": "fardock.mikan",
+  "id": "cli-manager.mikan",
   "name": "桌面宠物 · Mikan",
   "version": "0.2.0",
   "apiVersion": 1,
@@ -10,7 +10,7 @@
     "category": "appearance",
     "minHost": "1.5.4",
     "keywords": ["桌宠", "猫", "pixel", "cat", "pet"],
-    "author": "FarDock"
+    "author": "CLI-Manager"
   },
   "contributes": {
     "settings": [{"key":"host.agentActivity","title":"跟随智能体状态（需新版宿主） / Follow agent activity","default":false}],

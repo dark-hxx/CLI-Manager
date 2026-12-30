@@ -10,7 +10,7 @@
 
 **2026-12-28 · 面板调整（[0.11.0 Windows x64 已上架](https://github.com/dark-hxx/CLI-Manager-plugins/releases/tag/plugins-52247950602-1)）**：内核卡保持在左侧，监听地址与启动按钮分开，安装来源、回退与卸载收进更多菜单；项目区主入口为导入桌面项目，保留绑定管理。宿主提供[通用浮动菜单与操作确认](本地插件.md)，旧宿主按能力回退，未变更 Core、手机端或绑定格式。
 
-**2026-12-26 用户确认 · 插件职责精简（[0.8.0 Windows x64 已上架](本地插件.md)）**：Tap Code 插件只管理 Core、项目目录登记与本地绑定、手机配对、设备授权和访问地址。桌面用 FarDock 原生历史；手机直接向 Core 查询历史、续聊和处理审批。两端通过同一项目与 CLI 原生日志接续，不经插件转存，不要求 FarDock 常驻。面板不请求历史、不操作会话；仅汇总运行数量和重启风险。停止、重启、更新切换和监听变更仍须复核会话，状态未知或会中断会话时拒绝。见[使用说明](../examples/plugins/tap-code/README.md#使用)和[验收](../verification.md)。
+**2026-12-26 用户确认 · 插件职责精简（[0.8.0 Windows x64 已上架](本地插件.md)）**：Tap Code 插件只管理 Core、项目目录登记与本地绑定、手机配对、设备授权和访问地址。桌面用 CLI-Manager 原生历史；手机直接向 Core 查询历史、续聊和处理审批。两端通过同一项目与 CLI 原生日志接续，不经插件转存，不要求 CLI-Manager 常驻。面板不请求历史、不操作会话；仅汇总运行数量和重启风险。停止、重启、更新切换和监听变更仍须复核会话，状态未知或会中断会话时拒绝。见[使用说明](../examples/plugins/tap-code/README.md#使用)和[验收](../verification.md)。
 
 ## 历史版本记录
 
@@ -18,11 +18,11 @@
 
 **2026-12-26 · 插件 0.6.0**：在已有路径控件的 1.5.7 上只升级插件。内核更新频道与安装来源分离，支持 GitHub 检查、版本选择、运行中暂存、确认重启切换和回退。GitHub 联网沿用宿主确认与代理；自动提示只读本机 Core 的同频道缓存，不新增后台任务。兼容版需在 fork 发布带摘要的标准 Windows x64 Release，未发布时不替换为官方版。详见[插件操作说明](../examples/plugins/tap-code/README.md#使用)。以下为分阶段记录。
 
-**使用方式与优先级（2026-12-25 用户明确）**：平时在 FarDock 工作，不用桌面客户端时再切到手机，插件主线是项目与会话历史接续。电脑和 Core 需保持在线，不要求 FarDock 常驻。优先验证「桌面结束本地会话 → 手机找到原对话并续聊 → 桌面回来能看到并继续最新内容」。区分历史续聊与连接仍在运行的 Core 会话，不做双端同时操作或接管普通本地终端。
+**使用方式与优先级（2026-12-25 用户明确）**：平时在 CLI-Manager 工作，不用桌面客户端时再切到手机，插件主线是项目与会话历史接续。电脑和 Core 需保持在线，不要求 CLI-Manager 常驻。优先验证「桌面结束本地会话 → 手机找到原对话并续聊 → 桌面回来能看到并继续最新内容」。区分历史续聊与连接仍在运行的 Core 会话，不做双端同时操作或接管普通本地终端。
 
 **第一轮 · 供应商精简（开发源码）**：移除导入、供应商继承、宿主专属信任目录与交付协议。新建、续聊由 Core 自行选择配置；保留旧数据，更新须配套。以下原构建状态仅作历史记录。
 
-**第二轮 · 历史接续（开发源码，未安装）**：已绑定项目默认打开「会话历史」。插件按项目展示 Core 返回的摘要，支持工具筛选、标题/首条消息/ID 搜索、分页及刷新；FarDock 原生历史仍负责本地来源、全文检索和桌面续聊。两端按项目、工具和原生会话 ID 核对，不把临时终端 ID 当对话 ID。桌面历史缓存升至 v2。独立 Core 本地提交 `82a5e71` 修正长前置、旧格式、排序截断和缓存归属；未替换用户服务，新编译内核需手动连接。隔离 Codex 往返通过，不等于手机真机和真实模型已验收。两端须能读取同一原生日志目录。[验收与回退](../verification.md#tap-code-独立插件)
+**第二轮 · 历史接续（开发源码，未安装）**：已绑定项目默认打开「会话历史」。插件按项目展示 Core 返回的摘要，支持工具筛选、标题/首条消息/ID 搜索、分页及刷新；CLI-Manager 原生历史仍负责本地来源、全文检索和桌面续聊。两端按项目、工具和原生会话 ID 核对，不把临时终端 ID 当对话 ID。桌面历史缓存升至 v2。独立 Core 本地提交 `82a5e71` 修正长前置、旧格式、排序截断和缓存归属；未替换用户服务，新编译内核需手动连接。隔离 Codex 往返通过，不等于手机真机和真实模型已验收。两端须能读取同一原生日志目录。[验收与回退](../verification.md#tap-code-独立插件)
 
 **第三轮 · 版本与来源（开发源码）**：已将仓库、版本、HTTPS ZIP 和摘要放进插件面板。GitHub 传输沿用市场代理；非 GitHub 直链由插件直连。兼容自编译 ZIP 用独立版本、用户核验的 SHA-256 和本机安装记录，限定配套管理脚本，不放开设备签发。第二轮新 EXE 若未按此方式安装，仍需手动连接。未切换用户服务。[操作与限制](../examples/plugins/tap-code/README.md#使用)
 
@@ -30,9 +30,9 @@
 
 **第五轮及面板修复 · 本机候选包**：1.5.7 新构建配合插件 0.5.1，Core 仍为 `pre-0.0.4-fardock.82a5e71`。使用系统文件选择器选择本机 ZIP，读取版本并预览摘要。Windows 测试 Job 禁止会话保管程序独立运行，严格保活用例未通过；已验证程序拒绝中断有风险的会话，以及空闲重启与失败恢复。手机真机、真实模型与 GPUI 实窗仍待验收，详见[验收记录](../verification.md#tap-code-独立插件)。
 
-**内核下载与版本（2026-12-25 用户明确）**：由 Tap Code 插件管理内核版本和下载来源。安装或更新时，用户可在插件内自行填写版本号和下载地址，不是把固定值从宿主搬到插件。更换版本或地址不应要求修改、重编或发布 FarDock。允许下载不等于授权该内核接收供应商密钥。
+**内核下载与版本（2026-12-25 用户明确）**：由 Tap Code 插件管理内核版本和下载来源。安装或更新时，用户可在插件内自行填写版本号和下载地址，不是把固定值从宿主搬到插件。更换版本或地址不应要求修改、重编或发布 CLI-Manager。允许下载不等于授权该内核接收供应商密钥。
 
-**Core 仓库（2026-12-25 用户确认）**：Tap Code 内核在独立仓库开发，后续获准推送时使用个人 fork [GAMPA228/tapcode](https://github.com/GAMPA228/tapcode)（`origin`），[tapaixx/tapcode](https://github.com/tapaixx/tapcode)（`upstream`）只作上游参照。与 FarDock 宿主和插件的推送目标区分；不代表已发布或已切换安装来源。
+**Core 仓库（2026-12-25 用户确认）**：Tap Code 内核在独立仓库开发，后续获准推送时使用个人 fork [GAMPA228/tapcode](https://github.com/GAMPA228/tapcode)（`origin`），[tapaixx/tapcode](https://github.com/tapaixx/tapcode)（`upstream`）只作上游参照。与 CLI-Manager 宿主和插件的推送目标区分；不代表已发布或已切换安装来源。
 
 **解耦第 5 轮（2026-12-25）**：已按 1.5.7 / 0.5.0 同版本重打 Windows x64 本地包。隔离验证发行包、服务重启、失败恢复、双供应商切换及历史复用。先更新宿主；已有 0.5.0 时只卸载旧插件再装，不卸载 Core。[更新与回退](../examples/plugins/tap-code/README.md#使用) · [验收与限制](../verification.md#tap-code-独立插件)。下一步用测试账号、真实网卡、手机和桌面界面核对配对及续聊，尚未远程发布。
 
@@ -44,7 +44,7 @@
 
 **解耦第 1 轮（当时仅源码）**：安装决策归插件。Tap Code 插件管理版本目录、发布源与散列，处理安装、停服升级、切换失败回退与保留数据卸载。为保留代理且不交付代理密码，提前实现最小 [GitHub 发布文件传输](../plugin-sdk/README.md#确认式项目交换与受管组件)。宿主不再下载指定版本或部署 Core；官方 pre-0.0.4 仍是本轮插件核验目标。当时规划后续依次处理服务生命周期、通用 SDK、供应商授权、清理回归；动态继承供应商不在本轮。[验证](../verification.md#tap-code-独立插件)
 
-**2026-12-24 用户认可方向，通用接口已开始实施。** 桌面只用 FarDock 的 GPUI；主程序补通用、按需授权的终端接口；独立插件适配 Tap Code Core；移动端复用官方 Android / iOS 客户端。不是再装一套 Windows 桌面端，不引入 Flutter 桌面运行时或 WebView，不自研手机 App。Web 客户端不在首版范围。
+**2026-12-24 用户认可方向，通用接口已开始实施。** 桌面只用 CLI-Manager 的 GPUI；主程序补通用、按需授权的终端接口；独立插件适配 Tap Code Core；移动端复用官方 Android / iOS 客户端。不是再装一套 Windows 桌面端，不引入 Flutter 桌面运行时或 WebView，不自研手机 App。Web 客户端不在首版范围。
 
 **2026-12-24 进展**：用户要求第 2、3 轮先行，随后推进其余部分。现有 Core 路线已接入[独立 Windows 插件](../examples/plugins/tap-code/README.md)，[隔离验收](../verification.md#tap-code-独立插件)覆盖真实 CMD、会话接力及配对协议。用户已安装 Core，已下载官方桌面端和移动端；未访问真实凭据、改配置、接入已有会话或开放外网端口。官方桌面端只作对照，不是运行依赖。
 
@@ -89,6 +89,6 @@
 
 - 终端：`terminal.provider.v1` 统一协商本轮必需的字节流、只读控制与生命周期，不再为不可单独使用的部分声明三个独立能力。逐次确认后新建独立通道，不复用单请求 JSON-RPC。入口有插件命令、当前项目右键和新建终端菜单。远端回放、输入回执与控制仲裁由插件和 Core 负责。
 - 业务：`agent.session.v1`、`agent.approvals.v1`、`provider.profiles.v1`。已有脱敏 Hook 事件不是审批通道。
-- 服务：`credentials.v1`、`ui.qrcode.v1`、`network.download.v1`。首选轻量适配器与独立 Core，不把完整官方包塞进市场。Windows 官方受管实例沿用其 AppData 目录；FarDock 插件自己的连接数据仍在宿主数据目录中。
+- 服务：`credentials.v1`、`ui.qrcode.v1`、`network.download.v1`。首选轻量适配器与独立 Core，不把完整官方包塞进市场。Windows 官方受管实例沿用其 AppData 目录；CLI-Manager 插件自己的连接数据仍在宿主数据目录中。
 
 **静态审查依据**（不是运行通过）：[独立构建](https://github.com/tapaixx/tapcode/blob/e26ecf6/.github/workflows/release-core.yml#L192-L220)、[无网页资源时的服务端](https://github.com/tapaixx/tapcode/blob/e26ecf6/server/src/main.rs#L1274-L1349)、[Windows Job 降级](https://github.com/tapaixx/tapcode/blob/e26ecf6/server/src/main.rs#L1375-L1398)与[宿主插件回收](../src/platform/windows/plugin_process.rs)、[会话重接](https://github.com/tapaixx/tapcode/blob/e26ecf6/server/src/sessions.rs#L3999-L4020)、[移动端流协议](https://github.com/tapaixx/tapcode/blob/e26ecf6/app/lib/api/stream.dart)、[配对](https://github.com/tapaixx/tapcode/blob/e26ecf6/server/src/pairing.rs)。上游仍处预览期，联调需记录内核和客户端版本；再分发前复核 LICENSE、NOTICE 及第三方素材。

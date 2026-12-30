@@ -37,8 +37,6 @@ pub(crate) struct Review {
     pub(super) module: Option<M>,
     /// Confirmed replacement of another installation's callbacks.
     pub(super) takeover: Option<Vec<String>>,
-    /// Disable the duplicate original-edition file, keep the current one.
-    pub(super) duplicate: bool,
     isolation: Option<Isolation>,
     before: Option<Zeroizing<Vec<u8>>>,
     after: Zeroizing<Vec<u8>>,
@@ -118,7 +116,6 @@ fn block(raw: &[u8], key: &str, wanted: Value, status: bool, remove: bool) -> Ch
 fn codex(raw: &[u8], fields: &[(usize, bool)], remove: bool) -> Change {
     let mut doc = std::str::from_utf8(raw).ok()?.parse::<DocumentMut>().ok()?;
     let marker = "# CLI-Manager · tui.status_line";
-    let legacy_marker = "# FarDock · tui.status_line";
     let mut array = toml_edit::Array::new();
     for &(id, on) in fields {
         if on {
@@ -133,7 +130,7 @@ fn codex(raw: &[u8], fields: &[(usize, bool)], remove: bool) -> Change {
     if let Some(old) = tui.get("status_line") {
         let arr = old.as_array()?;
         let suffix = arr.decor().suffix()?.as_str()?.trim();
-        if suffix != marker && suffix != legacy_marker {
+        if suffix != marker {
             return None;
         }
         if remove {
@@ -206,43 +203,15 @@ fn local_snapshot(path: &Path, create_parent: bool) -> Result<Option<Vec<u8>>, S
 
 fn managed_parent(tool: Tool, path: &Path) -> bool {
     match tool {
-        Tool::Pi => {
-            path.ends_with("extensions/fardock.ts")
-                || path.ends_with("extensions/cli-manager-hook.ts")
-        }
-        Tool::Grok => {
-            path.ends_with("hooks/fardock.json") || path.ends_with("hooks/cli-manager.json")
-        }
+        Tool::Pi => path.ends_with("extensions/cli-manager-hook.ts"),
+        Tool::Grok => path.ends_with("hooks/cli-manager.json"),
         Tool::Agy => path.ends_with("config/hooks.json"),
-        Tool::OpenCode => {
-            path.ends_with("plugins/fardock.js") || path.ends_with("plugins/cli-manager-hook.js")
-        }
+        Tool::OpenCode => path.ends_with("plugins/cli-manager-hook.js"),
         _ => false,
     }
 }
 
-// Reuse the original file in place. Never leave two active extensions/sets of hooks.
-fn alternate(tool: Tool) -> Option<(&'static str, &'static str)> {
-    match tool {
-        Tool::Pi => Some((
-            "cli-manager-hook.ts",
-            ".pi/agent/extensions/cli-manager-hook.ts",
-        )),
-        Tool::Grok => Some(("cli-manager.json", ".grok/hooks/cli-manager.json")),
-        Tool::OpenCode => Some((
-            "cli-manager-hook.js",
-            ".config/opencode/plugins/cli-manager-hook.js",
-        )),
-        _ => None,
-    }
-}
-
-fn target_for(tool: Tool, path: &Path) -> Option<&'static str> {
-    if let Some((name, target)) = alternate(tool)
-        && path.ends_with(name)
-    {
-        return Some(target);
-    }
+fn target_for(tool: Tool, _path: &Path) -> Option<&'static str> {
     wsl::hook_target(tool)
 }
 
@@ -250,7 +219,7 @@ fn write(path: &Path, original: Option<&[u8]>, after: &[u8]) -> bool {
     let Ok(stamp) = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH) else {
         return false;
     };
-    let backup = path.with_added_extension(format!("fardock-{}.bak", stamp.as_nanos()));
+    let backup = path.with_added_extension(format!("cli-manager-{}.bak", stamp.as_nanos()));
     apply_cli_config(path, original, after, &backup).is_ok()
 }
 
@@ -307,7 +276,6 @@ impl Review {
             layout: Some(layout),
             module: None,
             takeover: None,
-            duplicate: false,
             isolation: None,
         })
     }
@@ -377,58 +345,7 @@ impl Review {
             }
         };
         let requested = path.clone();
-        let mut path = path;
-        let (mut original, exe) = snapshot(&path)?;
-        let mut retire = None;
-        if let Some((name, _)) = alternate(tool)
-            && !path.ends_with(name)
-        {
-            let other = path.with_file_name(name);
-            let (legacy, program) = snapshot(&other)?;
-            if program != exe {
-                return Err(S::Conflict);
-            }
-            let inactive = |bytes: &[u8]| {
-                matches!(
-                    (tool, bytes),
-                    (Tool::Pi, b"export default function () {}\n") | (Tool::Grok, b"{}")
-                )
-            };
-            if let Some(other_bytes) = legacy {
-                if original.as_deref().is_none_or(inactive) {
-                    path = other;
-                    original = Some(other_bytes);
-                } else if !inactive(&other_bytes) {
-                    if !takeover {
-                        return Err(S::Conflict);
-                    }
-                    // Keep the current file only if it is ours, then retire the duplicate.
-                    let plan = |raw: &[u8], remove, takeover| {
-                        let selection = Selection {
-                            module: None,
-                            remove,
-                        };
-                        registration::plan_for(
-                            tool,
-                            raw,
-                            &exe,
-                            selection,
-                            distro.as_deref(),
-                            takeover,
-                        )
-                        .ok_or(S::Conflict)
-                    };
-                    plan(original.as_deref().unwrap_or_default(), false, false)?;
-                    let edit = plan(&other_bytes, true, true)?;
-                    if !inactive(&edit.after) {
-                        return Err(S::Conflict);
-                    }
-                    path = other;
-                    original = Some(other_bytes);
-                    retire = Some(edit);
-                }
-            }
-        }
+        let (original, exe) = snapshot(&path)?;
         if !safe_exe(&exe) {
             return Err(S::Unsupported);
         }
@@ -436,19 +353,15 @@ impl Review {
             return Err(S::Conflict);
         }
         let before = original.map(Zeroizing::new);
-        let duplicate = retire.is_some();
-        let edit = retire
-            .or_else(|| {
-                registration::plan_for(
-                    tool,
-                    bytes(&before).unwrap_or_default(),
-                    &exe,
-                    selection,
-                    distro.as_deref(),
-                    takeover,
-                )
-            })
-            .ok_or(S::Conflict)?;
+        let edit = registration::plan_for(
+            tool,
+            bytes(&before).unwrap_or_default(),
+            &exe,
+            selection,
+            distro.as_deref(),
+            takeover,
+        )
+        .ok_or(S::Conflict)?;
         let summary = edit.summary();
         let mut overview = Overview {
             path: path.clone(),
@@ -497,9 +410,7 @@ impl Review {
         } else {
             overview.status
         };
-        let action = if duplicate {
-            Action::Update
-        } else if selection.remove {
+        let action = if selection.remove {
             if selected == S::Absent {
                 Action::Same
             } else {
@@ -526,7 +437,6 @@ impl Review {
                 after: Zeroizing::new(edit.after),
                 module: selection.module,
                 takeover: takeover.then_some(edit.others),
-                duplicate,
                 isolation,
             },
         ))
@@ -655,10 +565,10 @@ mod tests {
         assert_eq!(shlex::split(&quoted_program(binary)).unwrap(), [binary]);
         for (tool, relative) in EXTRA.into_iter().zip([
             "config.toml",
-            "extensions/fardock.ts",
-            "hooks/fardock.json",
+            "extensions/cli-manager-hook.ts",
+            "hooks/cli-manager.json",
             "config/hooks.json",
-            "plugins/fardock.js",
+            "plugins/cli-manager-hook.js",
         ]) {
             let base = root.path().join(tool.command());
             std::fs::create_dir(&base)?;
@@ -721,7 +631,7 @@ mod tests {
         assert!(inspect(true).apply());
         let restored = std::fs::read_to_string(&file)?;
         assert!(restored.contains("12345678901234567890"));
-        assert!(!restored.contains("fardock-antigravity"));
+        assert!(!restored.contains("cli-manager-antigravity"));
         Ok(())
     }
     #[test]
@@ -752,7 +662,7 @@ mod tests {
                 registration::plan(
                     tool,
                     raw,
-                    "C:/Far Dock/test.exe",
+                    "C:/CLI-Manager/test.exe",
                     Selection {
                         module: None,
                         remove,
@@ -781,7 +691,7 @@ mod tests {
                 let partial = registration::plan(
                     tool,
                     &installed.after,
-                    "C:/Far Dock/test.exe",
+                    "C:/CLI-Manager/test.exe",
                     Selection {
                         module: Some(*module),
                         remove: true,
@@ -797,48 +707,22 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn renamed_hook_matches_only_previous_sibling_and_exact_templates() {
+    fn legacy_fardock_binary_is_rejected_and_other_installs_require_takeover() {
         for tool in EXTRA {
-            let plan = |raw: &[u8], exe, module, remove| {
-                registration::plan(tool, raw, exe, Selection { module, remove })
+            let plan = |raw: &[u8], exe, module, remove, takeover| {
+                registration::plan_for(tool, raw, exe, Selection { module, remove }, None, takeover)
             };
             let exe = "C:/My CLI/cli-manager.exe";
-            let old = plan(b"", "C:/My CLI/fardock.exe", None, false).unwrap();
-            let fresh = plan(b"", exe, None, false).unwrap();
-            let one = plan(&old.after, exe, Some(M::Start), false).unwrap();
-            assert!(one.renamed && one.summary() == S::Partial);
-            let rest = plan(&one.after, exe, None, false).unwrap();
-            assert!(rest.items.contains(&(M::Start, S::Installed)));
-            if !matches!(tool, Tool::Pi | Tool::OpenCode) {
-                assert!(rest.items.contains(&(M::Stop, S::Partial)));
-            }
-            let fixed = plan(&rest.after, exe, None, false).unwrap();
-            assert!(!fixed.renamed);
-            assert_eq!(fixed.summary(), S::Installed);
-            let expected = plan(&fresh.after, exe, None, false).unwrap();
-            assert_eq!(fixed.after, expected.after);
-            let removed = plan(&old.after, exe, None, true).unwrap();
-            assert_eq!(
-                plan(&removed.after, exe, None, false).unwrap().summary(),
-                S::Absent
-            );
-            let modified = if tool == Tool::Agy {
-                // The special-path launcher encodes the executable rather than interpolating it.
-                std::str::from_utf8(&old.after).unwrap().replacen(
-                    "-EncodedCommand ",
-                    "-EncodedCommand X",
-                    1,
-                )
-            } else {
-                std::str::from_utf8(&old.after)
-                    .unwrap()
-                    .replacen("fardock.exe", "different.exe", 1)
-            };
-            assert_ne!(modified.as_bytes(), old.after);
+            let old = plan(b"", "C:/My CLI/fardock.exe", None, false, false).unwrap();
+            let fresh = plan(b"", exe, None, false, false).unwrap();
             for remove in [false, true] {
-                assert!(plan(&old.after, "C:/Other/cli-manager.exe", None, remove).is_none());
-                assert!(plan(modified.as_bytes(), exe, None, remove).is_none());
+                assert!(plan(&old.after, exe, None, remove, false).is_none());
+                assert!(plan(&old.after, exe, None, remove, true).is_none());
+                assert!(plan(&fresh.after, "C:/Other/cli-manager.exe", None, remove, false).is_none());
             }
+            let taken = plan(&fresh.after, "C:/Other/cli-manager.exe", None, false, true).unwrap();
+            assert!(taken.renamed);
+            assert_eq!(taken.others, [exe]);
         }
     }
     #[test]
@@ -850,14 +734,14 @@ command = "user --source other"
 
 [[hooks]]
 event = "PermissionRequest"
-command = '"fd.exe" --subagent-hook kimi PermissionRequest'
+command = '"cli-manager.exe" --subagent-hook kimi PermissionRequest'
 timeout = 5
 "#;
         let selection = Selection {
             module: Some(M::Attention),
             remove: false,
         };
-        let repair = registration::plan(Tool::Kimi, initial, "fd.exe", selection).unwrap();
+        let repair = registration::plan(Tool::Kimi, initial, "cli-manager.exe", selection).unwrap();
         assert!(repair.items.contains(&(M::Attention, S::Partial)));
         let text = std::str::from_utf8(&repair.after).unwrap();
         assert!(text.contains("user --source other"));
@@ -866,7 +750,7 @@ timeout = 5
         let remove = registration::plan(
             Tool::Kimi,
             &repair.after,
-            "fd.exe",
+            "cli-manager.exe",
             Selection {
                 remove: true,
                 ..selection
@@ -881,16 +765,16 @@ timeout = 5
     #[test]
     fn agy_conflicting_owner_and_ambiguous_json_are_never_changed() {
         for raw in [
-            r#"{"fardock-antigravity":{"Stop":[{"command":"other"}]}}"#,
-            r#"{"fardock-antigravity":{},"fardock-antigravity":{}}"#,
-            r#"{"fardock-antigravity":{"Other":[]}}"#,
+            r#"{"cli-manager-antigravity":{"Stop":[{"command":"other"}]}}"#,
+            r#"{"cli-manager-antigravity":{},"cli-manager-antigravity":{}}"#,
+            r#"{"cli-manager-antigravity":{"Other":[]}}"#,
         ] {
             for remove in [true, false] {
                 assert!(
                     registration::plan(
                         Tool::Agy,
                         raw.as_bytes(),
-                        "fd.exe",
+                        "cli-manager.exe",
                         Selection {
                             module: None,
                             remove
@@ -904,12 +788,11 @@ timeout = 5
     #[test]
     fn original_filenames_are_previewed_rechecked_and_backed_up_in_place() -> anyhow::Result<()> {
         for (tool, name) in [
-            (Tool::Pi, "extensions/fardock.ts"),
-            (Tool::Grok, "hooks/fardock.json"),
+            (Tool::Pi, "extensions/cli-manager-hook.ts"),
+            (Tool::Grok, "hooks/cli-manager.json"),
         ] {
             let root = tempfile::tempdir()?;
-            let requested = root.path().join(name);
-            let file = requested.with_file_name(alternate(tool).unwrap().0);
+            let file = root.path().join(name);
             std::fs::create_dir(file.parent().unwrap())?;
             let exe = local_program(&std::env::current_exe()?).unwrap();
             let content = if tool == Tool::Pi {
@@ -922,7 +805,7 @@ timeout = 5
             let inspect = |remove| {
                 Review::hook(
                     tool,
-                    requested.clone(),
+                    file.clone(),
                     None,
                     Selection {
                         module: None,
@@ -931,15 +814,14 @@ timeout = 5
                 )
             };
             let (info, stale) = inspect(false).unwrap();
-            assert!(info.renamed && info.path == file && !requested.exists());
+            assert!(info.renamed && info.path == file);
             assert_eq!(std::fs::read_to_string(&file)?, content);
-            std::fs::write(&requested, "foreign")?;
+            std::fs::write(&file, "foreign")?;
             assert!(!stale.apply());
             assert!(matches!(inspect(false), Err(S::Conflict)));
-            assert_eq!(std::fs::read_to_string(&requested)?, "foreign");
-            std::fs::remove_file(&requested)?;
+            assert_eq!(std::fs::read_to_string(&file)?, "foreign");
+            std::fs::write(&file, &content)?;
             assert!(inspect(false).unwrap().1.apply());
-            assert!(!requested.exists());
             assert_eq!(inspect(false).unwrap().0.status, S::Installed);
             let backup = std::fs::read_dir(file.parent().unwrap())?
                 .flatten()
@@ -980,18 +862,15 @@ timeout = 5
             ),
             (Tool::Grok, "hooks/cli-manager.json", grok.into_bytes(), ""),
             (Tool::Kimi, "config.toml", fresh(Tool::Kimi), ""),
-            (Tool::Grok, "hooks/fardock.json", fresh(Tool::Grok), ""),
-            (Tool::Pi, "extensions/fardock.ts", fresh(Tool::Pi), ""),
+            (Tool::Grok, "hooks/cli-manager.json", fresh(Tool::Grok), ""),
+            (Tool::Pi, "extensions/cli-manager-hook.ts", fresh(Tool::Pi), ""),
             (Tool::Agy, "config/hooks.json", fresh(Tool::Agy), ""),
         ] {
             let root = tempfile::tempdir()?;
             let file = root.path().join(name);
             std::fs::create_dir_all(file.parent().unwrap())?;
             std::fs::write(&file, &content)?;
-            let requested = match tool {
-                Tool::Grok => file.with_file_name("fardock.json"),
-                _ => file.clone(),
-            };
+            let requested = file.clone();
             let strict = |remove| {
                 let selection = Selection {
                     module: None,
@@ -1058,39 +937,6 @@ timeout = 5
         assert_eq!(text.matches("event = \"Stop\"").count(), 1);
         assert!(!text.contains("__hook"));
 
-        // Pi and Grok keep them in two files. The current one must stay untouched.
-        for (tool, name) in [
-            (Tool::Pi, "extensions/fardock.ts"),
-            (Tool::Grok, "hooks/fardock.json"),
-        ] {
-            let root = tempfile::tempdir()?;
-            let file = root.path().join(name);
-            let other = file.with_file_name(alternate(tool).unwrap().0);
-            std::fs::create_dir(file.parent().unwrap())?;
-            let current = super::super::test_registration(tool, &exe);
-            std::fs::write(&file, &current)?;
-            std::fs::write(
-                &other,
-                super::super::test_registration(tool, "D:/Old/cli-manager.exe"),
-            )?;
-            if tool == Tool::Grok {
-                std::fs::write(root.path().join("config.toml"), "")?;
-            }
-            let info = Review::inspect(tool, file.clone(), None).unwrap();
-            assert!(info.repair.is_some());
-            let plan = Review::take_over(tool, file.clone(), None).unwrap().1;
-            assert!(plan.duplicate && plan.path == other);
-            assert!(plan.apply());
-            assert_eq!(std::fs::read(&file)?, current);
-            let info = Review::inspect(tool, file.clone(), None).unwrap();
-            assert_eq!((info.status, info.path), (S::Installed, file.clone()));
-            std::fs::write(&other, "foreign")?;
-            assert!(matches!(
-                Review::inspect(tool, file.clone(), None),
-                Err(S::Conflict)
-            ));
-        }
-
         // Another program, extra arguments, relative or network paths are not ours.
         for cmd in [
             original_command(r"D:\Old\other.exe", "kimi", "Stop"),
@@ -1113,7 +959,7 @@ timeout = 5
     #[test]
     fn grok_isolation_snapshot_and_preservation() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let hooks = dir.path().join("hooks/fardock.json");
+        let hooks = dir.path().join("hooks/cli-manager.json");
         let config = dir.path().join("config.toml");
         let inspect = |remove| {
             Review::hook(

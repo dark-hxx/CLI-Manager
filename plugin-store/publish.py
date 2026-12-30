@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from store import INDEX_BOUND, PACKAGE_BOUND, digest, loads, regular, require, revocations, sources
 
-SOURCE_REPOSITORY = "GAMPA228/FarDock"
+SOURCE_REPOSITORY = "dark-hxx/CLI-Manager"
 STABLE = "plugin-store-v2"
 LEGACY = "plugin-store-v1"
 

@@ -336,7 +336,7 @@ fn execute(
     let stage = (!mode.removes_source())
         .then(|| {
             tempfile::Builder::new()
-                .prefix(".fardock-copy-")
+                .prefix(".cli-manager-copy-")
                 .tempdir_in(&dir)
         })
         .transpose()

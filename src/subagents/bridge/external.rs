@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::HashMap;
 const RELAY: &str = ".external-hook";
-const EXTERNAL: &str = "fardock-external-";
+const EXTERNAL: &str = "cli-manager-external-";
 
 fn supported(tool: Tool) -> bool {
     matches!(tool, Tool::Claude | Tool::Codex | Tool::Kimi | Tool::Grok)
@@ -197,7 +197,7 @@ fn mac_hook_binary_roundtrip() -> anyhow::Result<()> {
         let mut cmd = Command::new("/bin/sh");
         cmd.env_clear()
             .current_dir(root)
-            .env("FARDOCK_HOME", root)
+            .env("CLI_MANAGER_HOME", root)
             .env("HOME", root)
             .env("TMPDIR", root);
         if let Some(key) = key {
@@ -268,7 +268,7 @@ fn mac_hook_binary_roundtrip_codex_protocols() -> anyhow::Result<()> {
         }
         let mut child = command
             .current_dir(root.path())
-            .env("FARDOCK_HOME", root.path())
+            .env("CLI_MANAGER_HOME", root.path())
             .env("CODEX_HOME", root.path())
             .env(KEY, channel.key().unwrap())
             .args(args)

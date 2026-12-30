@@ -1,21 +1,21 @@
-// FarDock Pi bridge: scoped, ordered lifecycle signals only. No message text leaves Pi.
+// CLI-Manager Pi bridge: scoped, ordered lifecycle signals only. No message text leaves Pi.
 import { spawn } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const enabled = __MASK__;
 export default function (pi: ExtensionAPI) {
-  if (!process.env.FARDOCK_AGENT_CHANNEL || process.env.FARDOCK_AGENT_CHANNEL === "disabled") return;
-  const host = globalThis as typeof globalThis & { farDockLease?: symbol };
-  if (host.farDockLease || (process.env.FARDOCK_PI_PID && process.env.FARDOCK_PI_PID !== String(process.pid))) return;
-  process.env.FARDOCK_PI_PID = String(process.pid);
-  const owner = host.farDockLease = Symbol();
+  if (!process.env.CLI_MANAGER_AGENT_CHANNEL || process.env.CLI_MANAGER_AGENT_CHANNEL === "disabled") return;
+  const host = globalThis as typeof globalThis & { cliManagerLease?: symbol };
+  if (host.cliManagerLease || (process.env.CLI_MANAGER_PI_PID && process.env.CLI_MANAGER_PI_PID !== String(process.pid))) return;
+  process.env.CLI_MANAGER_PI_PID = String(process.pid);
+  const owner = host.cliManagerLease = Symbol();
   let session = "", turn = 0, active = false, failure = "";
   let reported = false, settle: ReturnType<typeof setTimeout> | undefined;
   let queue = Promise.resolve();
   const send = (name: string) => {
     const id = session;
     queue = queue.then(() => new Promise<void>(done => {
-      if (host.farDockLease !== owner || id !== session) return done();
+      if (host.cliManagerLease !== owner || id !== session) return done();
       const child = spawn(__BINARY__, ["--subagent-hook", "pi", name], {
         timeout: 2500, windowsHide: true, stdio: ["pipe", "ignore", "ignore"]
       });
@@ -25,9 +25,9 @@ export default function (pi: ExtensionAPI) {
       child.stdin.end(JSON.stringify({sessionId:id}));
     })).catch(() => {});
   };
-  const owns = (id: string) => host.farDockLease === owner && id === session;
+  const owns = (id: string) => host.cliManagerLease === owner && id === session;
   pi.on("session_start", (_, ctx) => {
-    if (host.farDockLease !== owner) return;
+    if (host.cliManagerLease !== owner) return;
     session = ctx.sessionManager.getSessionId();
     clearTimeout(settle);
     ++turn;
@@ -39,7 +39,7 @@ export default function (pi: ExtensionAPI) {
     clearTimeout(settle);
     ++turn;
     active = false;
-    if (!event.reason || event.reason === "reload" || event.reason === "quit") delete host.farDockLease;
+    if (!event.reason || event.reason === "reload" || event.reason === "quit") delete host.cliManagerLease;
   });
   const begin = () => {
     clearTimeout(settle);

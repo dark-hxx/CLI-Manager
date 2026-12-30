@@ -37,6 +37,8 @@ pub(crate) struct Plan {
     dir: PathBuf,
     remove: bool,
     module: Option<M>,
+    takeover: bool,
+    others: Vec<String>,
     changes: Vec<FileChange>,
     repair_source: Option<Bytes>,
     renamed: bool,
@@ -52,6 +54,8 @@ pub(super) struct Report {
     pub renamed: bool,
     pub repeated: usize,
     pub duplicates: bool,
+    pub repair: Option<Vec<String>>,
+    pub(super) others: Vec<String>,
 }
 
 // 只解开需要改动的两层对象，保留其余 JSON 值（包括精度、嵌套顺序）。重复键拒绝覆写。
@@ -90,16 +94,15 @@ struct Target {
     exe: PathBuf,
 }
 impl Target {
-    fn new(tool: Tool, dir: &Path) -> Result<Self, Issue> {
+    fn new(_tool: Tool, dir: &Path) -> Result<Self, Issue> {
         let exe = std::env::current_exe()?;
         if let Some((distro, path)) = wsl_dir(dir) {
-            let home = wsl::home(&distro).ok_or(Issue::Io)?;
-            let folder = if tool == Tool::Codex {
-                ".codex"
-            } else {
-                ".claude"
-            };
-            if path != format!("{home}/{folder}") {
+            if !wsl::valid(&distro)
+                || !path.starts_with('/')
+                || path.len() <= 1
+                || path.starts_with("//")
+                || path.chars().any(char::is_control)
+            {
                 return Err(Issue::Unsafe);
             }
             return Ok(Self {
@@ -112,18 +115,22 @@ impl Target {
         }
         Ok(Self { wsl: None, exe })
     }
-    fn relative(file: &Path) -> Result<&'static str, Issue> {
-        match file.file_name().and_then(|s| s.to_str()) {
-            Some("hooks.json") => Ok(".codex/hooks.json"),
-            Some("settings.json") => Ok(".claude/settings.json"),
-            Some("config.toml") => Ok(".codex/config.toml"),
-            _ => Err(Issue::Unsafe),
-        }
+    fn wsl_file(file: &Path) -> Result<&str, Issue> {
+        let name = file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or(Issue::Unsafe)?;
+        (matches!(name, "hooks.json" | "settings.json" | "config.toml")
+            || (name.ends_with(".config.toml")
+                && !name.contains(['/', '\\'])
+                && !name.chars().any(char::is_control)))
+        .then_some(name)
+        .ok_or(Issue::Unsafe)
     }
     fn read(&self, file: &Path) -> Result<(Option<Bytes>, PathBuf), Issue> {
-        if let Some((name, _)) = &self.wsl {
+        if let Some((name, base_dir)) = &self.wsl {
             let (before, exe) =
-                wsl::read(name, Self::relative(file)?, &self.exe).ok_or(Issue::Io)?;
+                wsl::read_in(name, base_dir, Self::wsl_file(file)?, &self.exe).ok_or(Issue::Io)?;
             return Ok((before.map(Zeroizing::new), exe.into()));
         }
         Ok((
@@ -195,6 +202,17 @@ impl Plan {
         module: Option<M>,
         remove: bool,
     ) -> Result<(Report, Self), Issue> {
+        Self::prepare_with(tool, dir, profile, module, remove, false)
+    }
+
+    fn prepare_with(
+        tool: Tool,
+        dir: PathBuf,
+        profile: Option<PathBuf>,
+        module: Option<M>,
+        remove: bool,
+        takeover: bool,
+    ) -> Result<(Report, Self), Issue> {
         if !matches!(tool, Tool::Claude | Tool::Codex) {
             return Err(Issue::Unsafe);
         }
@@ -258,7 +276,7 @@ impl Plan {
                 scope = Some(path);
             }
         }
-        let result = hooks::analyze(
+        let result = hooks::analyze_with_takeover(
             tool,
             &exe,
             identity,
@@ -266,6 +284,7 @@ impl Plan {
             &config,
             module,
             remove,
+            takeover,
         )?;
         let mut changes = Vec::new();
         let install_needed = result.items.iter().any(|&(key, state)| {
@@ -332,6 +351,8 @@ impl Plan {
             renamed: result.renamed && !duplicates,
             repeated: result.repeated,
             duplicates,
+            repair: None,
+            others: result.others.clone(),
         };
         Ok((
             report,
@@ -340,6 +361,8 @@ impl Plan {
                 dir,
                 module,
                 remove,
+                takeover,
+                others: result.others,
                 changes,
                 repair_source,
                 renamed: result.renamed,
@@ -378,14 +401,19 @@ impl Plan {
                 if !self.remove && hooks::legacy::transient(&program) {
                     return Err(Issue::Unsafe);
                 }
-                let fresh = hooks::analyze(
+                let identity = target
+                    .wsl
+                    .as_ref()
+                    .map(|(_, path)| PathBuf::from(format!("{path}/{}", file_name(self.tool))));
+                let fresh = hooks::analyze_with_takeover(
                     self.tool,
                     &program,
-                    &change.file,
+                    identity.as_ref().unwrap_or(&change.file),
                     before.as_deref().map_or(b"{}".as_slice(), Vec::as_slice),
                     &toml::Table::new(),
                     self.module,
                     self.remove,
+                    self.takeover,
                 )?;
                 if fresh.after != change.after {
                     return Err(Issue::Changed);
@@ -400,10 +428,11 @@ impl Plan {
             .map_err(|_| Issue::Io)?
             .as_nanos();
         for (index, c) in self.changes.iter().enumerate() {
-            if let Some((distro, _)) = &target.wsl {
-                if !wsl::apply(
+            if let Some((distro, base_dir)) = &target.wsl {
+                if !wsl::apply_in(
                     distro,
-                    Target::relative(&c.file)?,
+                    base_dir,
+                    Target::wsl_file(&c.file)?,
                     c.before.as_ref().map(|b| b.as_slice()),
                     &c.after,
                 ) {
@@ -417,7 +446,7 @@ impl Plan {
                 .ok_or(Issue::Unsafe)?
                 .to_str()
                 .ok_or(Issue::Unsafe)?;
-            let backup = self.dir.join(format!("{name}.fardock-{stamp}.bak"));
+            let backup = self.dir.join(format!("{name}.cli-manager-{stamp}.bak"));
             apply_cli_config(
                 &c.file,
                 c.before.as_ref().map(|v| v.as_slice()),
@@ -447,6 +476,7 @@ impl Plan {
                 ui.t("修复", "Repair"),
             );
         }
+        let take_over = self.takeover && !self.others.is_empty();
         let title = if self.remove && self.renamed {
             ui.t(
                 "移除 Hook（含已识别的旧版命令）？",
@@ -454,6 +484,8 @@ impl Plan {
             )
         } else if self.remove {
             ui.t("移除 Hook？", "Remove hooks?")
+        } else if take_over {
+            ui.t("修复 Hook 冲突并接管配置？", "Repair hook conflict and take over?")
         } else if self.renamed {
             ui.t(
                 "将旧版 Hook 迁至当前 CLI-Manager？",
@@ -464,6 +496,8 @@ impl Plan {
         };
         let action = if self.remove {
             ui.t("移除", "Remove")
+        } else if take_over {
+            ui.t("修复冲突", "Repair conflict")
         } else if self.renamed {
             ui.t("修复", "Repair")
         } else {
@@ -506,18 +540,30 @@ impl Plan {
                 "Your CLI will invoke this CLI-Manager executable. Trust is not granted.",
             )
         };
-        let migration = if self.renamed && self.tool == Tool::Claude && !self.remove {
+        let migration: String = if take_over {
+            let list = self.others.join(", ");
+            format!(
+                "{}{list}{}",
+                ui.t(
+                    "将接管并替换为当前 CLI-Manager（原安装：",
+                    "Take over hooks from another installation (",
+                ),
+                ui.t("），超时设为 15 秒。\n", ") with a 15-second timeout.\n")
+            )
+        } else if self.renamed && self.tool == Tool::Claude && !self.remove {
             ui.t(
                 "将匹配的旧命令更新为当前程序，超时设为 15 秒。\n",
                 "Update matching callbacks to this executable with a 15-second timeout.\n",
             )
+            .to_owned()
         } else if self.renamed && self.tool == Tool::Codex && !self.remove {
             ui.t(
                 "将匹配的旧命令更新为当前程序，合并重复注册，超时设为 15 秒。请在 Codex /hooks 中重新核对。\n",
                 "Update matching callbacks to this executable, merge duplicates and set a 15-second timeout. Review in Codex /hooks.\n",
             )
+            .to_owned()
         } else {
-            ""
+            String::new()
         };
         let backup = ui.t(
             "原文件先备份至同目录，可能含敏感信息。",
@@ -551,6 +597,8 @@ impl Report {
             renamed: false,
             repeated: 0,
             duplicates: false,
+            repair: None,
+            others: Vec::new(),
         }
     }
 }
@@ -595,9 +643,25 @@ impl Workspace {
                 .spawn(async move {
                     let reports = dirs.map(|(tool, dir)| {
                         dir.map(|path| {
-                            Plan::prepare(tool, path, profile.clone(), None, false)
-                                .map(|(report, _)| report)
-                                .unwrap_or_else(|issue| Report::failed(tool, issue))
+                            match Plan::prepare(tool, path.clone(), profile.clone(), None, false) {
+                                Ok((report, _)) => report,
+                                Err(Issue::Changed) => {
+                                    let mut report = Report::failed(tool, Issue::Changed);
+                                    if let Ok((taken, _)) = Plan::prepare_with(
+                                        tool,
+                                        path,
+                                        profile.clone(),
+                                        None,
+                                        false,
+                                        true,
+                                    ) && !taken.others.is_empty()
+                                    {
+                                        report.repair = Some(taken.others);
+                                    }
+                                    report
+                                }
+                                Err(issue) => Report::failed(tool, issue),
+                            }
                         })
                     });
                     (
@@ -644,11 +708,24 @@ impl Workspace {
             self.review_primary(tool, Some(module), *status == S::Installed, cx);
         }
     }
+    pub(crate) fn review_primary_takeover(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.review_primary_with(tool, None, false, true, cx);
+    }
     pub(super) fn review_primary(
         &mut self,
         tool: Tool,
         module: Option<M>,
         remove: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.review_primary_with(tool, module, remove, false, cx);
+    }
+    fn review_primary_with(
+        &mut self,
+        tool: Tool,
+        module: Option<M>,
+        remove: bool,
+        takeover: bool,
         cx: &mut Context<Self>,
     ) {
         if self.agents.setup_busy || self.agents.checking || !self.provider_writable(cx) {
@@ -681,7 +758,7 @@ impl Workspace {
             let selected = dir.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { Plan::prepare(tool, dir, profile, module, remove) })
+                .spawn(async move { Plan::prepare_with(tool, dir, profile, module, remove, takeover) })
                 .await;
             let _ = view.update(cx, |ui, cx| {
                 ui.agents.setup_busy = false;
@@ -1117,6 +1194,43 @@ mod tests {
             std::fs::write(&path, bad)?;
             assert!(matches!(inspect(false), Err(Issue::Format)));
         }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conflict_requires_explicit_takeover_and_lists_other_installs() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let other_dir = tempfile::tempdir()?;
+        let other_exe = other_dir.path().join("cli-manager.exe");
+        std::fs::write(&other_exe, b"other")?;
+
+        let cmd = format!(
+            "powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"& '{}' --subagent-hook codex\"",
+            other_exe.to_str().unwrap().replace('\'', "''")
+        );
+        let conflict = serde_json::json!({
+            "hooks": {
+                "Stop": [{"hooks": [{"type": "command", "command": cmd, "timeout": 15}]}]
+            }
+        });
+        std::fs::write(dir.path().join("hooks.json"), serde_json::to_vec(&conflict)?)?;
+
+        assert!(matches!(
+            Plan::prepare(Tool::Codex, dir.path().to_owned(), None, None, false),
+            Err(Issue::Changed)
+        ));
+        let (report, plan) =
+            Plan::prepare_with(Tool::Codex, dir.path().to_owned(), None, None, false, true)
+                .unwrap();
+        assert_eq!(
+            report.others,
+            vec![other_exe.to_str().unwrap().to_owned()]
+        );
+        assert!(report.renamed);
+        assert!(!plan.apply().unwrap());
+        let (clean, _) = Plan::prepare(Tool::Codex, dir.path().to_owned(), None, None, false).unwrap();
+        assert_eq!(clean.status, S::Pending);
         Ok(())
     }
 }

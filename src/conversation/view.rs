@@ -305,10 +305,10 @@ impl Workspace {
             && !view.failed
             && view.source.is_none()
             && !self.chat_linking(id)
-            && self
-                .tab(id)
-                .and_then(|tab| tab.session())
-                .is_some_and(|session| session.wsl.is_some());
+            && self.tab(id).is_some_and(|tab| {
+                tab.session().is_some_and(|session| session.wsl.is_some())
+                    && self.agent_root(id, tab.tool).is_none()
+            });
         let title = if view.failed {
             self.t("无法读取会话记录", "Cannot read the session log")
         } else if lost {

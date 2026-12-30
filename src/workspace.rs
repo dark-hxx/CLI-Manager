@@ -1299,7 +1299,9 @@ impl Workspace {
                         if reveal {
                             ui.reveal_focused_tab();
                         }
-                        let same_source = agent_root == ui.agent_root(id, tool)
+                        let current_root = ui.agent_root(id, tool);
+                        let same_source = (agent_root == current_root
+                            || (wsl && agent_root.is_none()))
                             && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
                         if let Some(mut channel) = bridge {
                             channel.native_transcript &= same_source;

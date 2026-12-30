@@ -502,3 +502,30 @@ fn a_late_first_prompt_retries_an_expired_lookup() -> std::io::Result<()> {
     assert_eq!(pane.revision, revision);
     Ok(())
 }
+
+#[test]
+fn agents_relink_reopens_only_unlocated_managed_panes() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut agents = Agents::default();
+    let mut unlocated = fixture(dir.path())?;
+    unlocated.until = Instant::now();
+    unlocated.source.file = PathBuf::new();
+
+    let mut manual = fixture(dir.path())?;
+    manual.linked_manually = true;
+    manual.source.file = PathBuf::new();
+
+    let mut located = fixture(dir.path())?;
+    assert!(scan(&mut located));
+
+    agents.panes.insert(1, unlocated);
+    agents.panes.insert(2, manual);
+    agents.panes.insert(3, located);
+
+    assert!(agents.relink(1));
+    assert!(agents.panes[&1].wants_scan(Instant::now(), false, true));
+    assert!(!agents.relink(2));
+    assert!(!agents.relink(3));
+    assert!(!agents.relink(99));
+    Ok(())
+}

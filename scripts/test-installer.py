@@ -24,7 +24,7 @@ NSIS = shutil.which("makensis.exe") or next(
 class Sandbox:
     def __init__(self, root):
         self.root = root.resolve()
-        self.base = "Software\\FarDockQA_" + uuid.uuid4().hex
+        self.base = "Software\\CLI-ManagerQA_" + uuid.uuid4().hex
         self.key = self.base + r"\Uninstall"
         self.start = root / "Start" / "CLI-Manager.lnk"
         self.desktop = root / "Desktop.lnk"
@@ -79,9 +79,9 @@ class Sandbox:
             assert self.read("InstallLocation") == str(self.target)
             assert self.read("MarketPayload") == 1
             assert (self.target / MARKET.name).read_bytes() == MARKET.read_bytes()
-            assert (self.target / "data/.fardock-install-data").read_bytes() == b"FarDock"
+            assert (self.target / "data/.cli-manager-install-data").read_bytes() == b"CLI-Manager"
             for path, arg in [(r"\shell", "%1"), (r"\Background\shell", "%V")]:
-                value = self.read("", r"\Explorer" + path + r"\FarDock\command")
+                value = self.read("", r"\Explorer" + path + r"\CLI-Manager\command")
                 assert value == f'"{self.target}\\cli-manager.exe" --open-terminal "{arg}\\."', value
 
     def uninstall(self):
@@ -92,7 +92,7 @@ class Sandbox:
         assert not self.read("InstallLocation") and not (self.target / "cli-manager.exe").exists()
         assert not (self.target / MARKET.name).exists()
         for path in (r"\shell", r"\Background\shell"):
-            assert not self.read("", r"\Explorer" + path + r"\FarDock\command")
+            assert not self.read("", r"\Explorer" + path + r"\CLI-Manager\command")
 
     def cleanup(self):
         # Delete empty QA parents only, never application keys.

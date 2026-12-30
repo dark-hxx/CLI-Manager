@@ -15,7 +15,7 @@ use std::sync::{
 const REPOSITORY_URL: &str = "https://github.com/dark-hxx/CLI-Manager";
 const MANUAL_URL: &str = "https://github.com/dark-hxx/CLI-Manager/blob/master/docs/%E5%8A%9F%E8%83%BD%E6%B8%85%E5%8D%95.md";
 const AUTHOR_URL: &str = "https://github.com/dark-hxx";
-const RELEASES_URL: &str = "https://github.com/GAMPA228/FarDock/releases";
+const RELEASES_URL: &str = "https://github.com/dark-hxx/CLI-Manager/releases";
 const MAX_RELEASE_NOTES_CHARS: usize = 1200;
 const MAX_RELEASE_BYTES: usize = 512 * 1024;
 
@@ -884,7 +884,7 @@ mod tests {
         assert_eq!(info.version, "1.5.5");
         assert_eq!(
             info.release_url,
-            "https://github.com/GAMPA228/FarDock/releases/tag/V1.5.5"
+            "https://github.com/dark-hxx/CLI-Manager/releases/tag/V1.5.5"
         );
         assert_eq!(info.notes_blocks.len(), 2);
 
@@ -904,15 +904,15 @@ mod tests {
         .unwrap();
         assert_eq!(
             untrusted.release_url,
-            "https://github.com/GAMPA228/FarDock/releases/tag/V1.5.5"
+            "https://github.com/dark-hxx/CLI-Manager/releases/tag/V1.5.5"
         );
         let trusted = parse_github_release(
-            br#"{"tag_name":"v1.5.5","html_url":"https://github.com/GAMPA228/FarDock/releases/tag/v1.5.5"}"#,
+            br#"{"tag_name":"v1.5.5","html_url":"https://github.com/dark-hxx/CLI-Manager/releases/tag/v1.5.5"}"#,
         )
         .unwrap();
         assert_eq!(
             trusted.release_url,
-            "https://github.com/GAMPA228/FarDock/releases/tag/v1.5.5"
+            "https://github.com/dark-hxx/CLI-Manager/releases/tag/v1.5.5"
         );
     }
 
@@ -928,7 +928,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             calls,
-            ["https://api.github.com/repos/GAMPA228/FarDock/releases/latest"]
+            ["https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest"]
         );
         assert_eq!(found.version, "1.5.6");
         for (failure, expected) in [

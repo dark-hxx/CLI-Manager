@@ -142,7 +142,7 @@ fn git(dir: &Path) -> Result<Command> {
     } else {
         let root = dir.canonicalize().map_err(|_| Fault::InvalidPath)?;
         let mut cmd = crate::platform::git_command(&root).ok_or(Fault::MissingGit)?;
-        // A shell that launched FarDock may have inherited another repository's index/config.
+        // A shell that launched CLI-Manager may have inherited another repository's index/config.
         for (key, _) in env::vars_os() {
             if key
                 .to_string_lossy()
@@ -878,7 +878,7 @@ mod tests {
             .unwrap()
             .args([
                 "-c",
-                "user.name=FarDock test",
+                "user.name=CLI-Manager test",
                 "-c",
                 "user.email=fixture@example.invalid",
                 "-c",
@@ -1056,7 +1056,7 @@ mod tests {
         assert!(!data.clipped);
         assert_eq!(data.commits.len(), 2);
         assert_eq!(data.commits[0].subject, "next | 本地提交");
-        assert_eq!(data.commits[0].author, "FarDock test");
+        assert_eq!(data.commits[0].author, "CLI-Manager test");
         assert_eq!(data.commits[0].date.len(), 19);
         assert_eq!(&data.commits[0].date[4..5], "/");
         assert_eq!(&data.commits[0].date[13..14], ":");

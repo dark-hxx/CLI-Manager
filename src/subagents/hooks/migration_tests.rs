@@ -226,3 +226,80 @@ fn original_claude_and_five_second_callbacks_upgrade_without_claiming_foreign_gr
         next.after
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn wsl_and_claude_relocate_missing_cli_manager_and_offer_takeover_for_other_install() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing_cli_mgr = temp.path().join("Old Install").join("cli-manager.exe");
+    let wsl_old = crate::wsl::drive_to_linux(&missing_cli_mgr).unwrap();
+    let wsl_current = "/mnt/z/Current/cli-manager.exe";
+    let existing_other = temp.path().join("Other Install").join("cli-manager.exe");
+    std::fs::create_dir_all(existing_other.parent().unwrap()).unwrap();
+    std::fs::write(&existing_other, b"installed").unwrap();
+    let wsl_other = crate::wsl::drive_to_linux(&existing_other).unwrap();
+
+    for tool in [Tool::Codex, Tool::Claude] {
+        let mut old_doc = json!({"hooks":{}});
+        let defs = if tool == Tool::Claude {
+            legacy::CLAUDE
+        } else {
+            legacy::CALLBACKS
+        };
+        for &(event, matcher, callback) in defs {
+            let cmd = legacy::original_command(&wsl_old, tool.command(), callback);
+            let group =
+                json!({"matcher":matcher,"hooks":[{"type":"command","command":cmd,"timeout":15}]});
+            old_doc["hooks"]
+                .as_object_mut()
+                .unwrap()
+                .entry(event)
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap()
+                .push(group);
+        }
+        let raw = serde_json::to_vec(&old_doc).unwrap();
+        let relocated = analyze(
+            tool,
+            Path::new(wsl_current),
+            Path::new("/home/u/.config/hooks.json"),
+            &raw,
+            &toml::Table::new(),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(relocated.renamed);
+        assert!(relocated.others.is_empty());
+
+        let conflict_doc =
+            analyze(tool, Path::new(&wsl_other), Path::new("/home/u/.config/hooks.json"), b"{}", &toml::Table::new(), None, false)
+                .unwrap();
+        assert!(matches!(
+            analyze(
+                tool,
+                Path::new(wsl_current),
+                Path::new("/home/u/.config/hooks.json"),
+                &conflict_doc.after,
+                &toml::Table::new(),
+                None,
+                false,
+            ),
+            Err(Issue::Changed)
+        ));
+        let taken = analyze_with_takeover(
+            tool,
+            Path::new(wsl_current),
+            Path::new("/home/u/.config/hooks.json"),
+            &conflict_doc.after,
+            &toml::Table::new(),
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(taken.renamed);
+        assert_eq!(taken.others, vec![wsl_other.clone()]);
+    }
+}

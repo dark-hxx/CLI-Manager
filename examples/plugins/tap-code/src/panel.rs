@@ -69,16 +69,16 @@ impl App {
                     "{}\n{}",
                     core.base,
                     self.t(
-                        "确认后将创建有效期为 7 天的 FarDock 设备，允许查看和操作此内核的所有项目和会话。可在 Tap Code 撤销授权。",
-                        "Creates a 7-day FarDock device with access to read and control all projects and sessions on this Core. Revoke it in Tap Code.",
+                        "确认后将创建有效期为 7 天的 CLI-Manager 设备，允许查看和操作此内核的所有项目和会话。可在 Tap Code 撤销授权。",
+                        "Creates a 7-day CLI-Manager device with access to read and control all projects and sessions on this Core. Revoke it in Tap Code.",
                     )
                 ),
             )
             .confirm(
                 "authorize",
                 self.t(
-                    "授权 FarDock 访问整个内核（7 天）",
-                    "Grant FarDock access to the entire Core for 7 days",
+                    "授权 CLI-Manager 访问整个内核（7 天）",
+                    "Grant CLI-Manager access to the entire Core for 7 days",
                 ),
             )
         } else {
@@ -110,7 +110,7 @@ impl App {
             View::new(
                 self.t("使用设备令牌连接", "Connect with a device token"),
                 format!(
-                    "{base}\n{}\ntap-code token create --label FarDock --days 7 --plain\n{}",
+                    "{base}\n{}\ntap-code token create --label CLI-Manager --days 7 --plain\n{}",
                     self.t(
                         "在内核主机用官方工具创建设备令牌，或运行：",
                         "Create a device token on the Core host, or run:"

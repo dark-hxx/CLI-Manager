@@ -131,7 +131,7 @@ fn archive_check_restore_only_selected_and_preserve_contents() {
         entry.file.modified
     );
     assert!(item.dir.starts_with(base));
-    assert!(!tmp.path().join(".fardock-history-backups").exists());
+    assert!(!tmp.path().join(".cli-manager-history-backups").exists());
     assert!(item.dir.join("session.bak").exists());
     let dest = tmp.path().join("manifest.json");
     store::export(base, item, &dest).unwrap();

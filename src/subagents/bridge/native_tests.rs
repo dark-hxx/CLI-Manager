@@ -45,10 +45,10 @@ fn run(
     }
     let mut child = cmd
         .current_dir(root)
-        .env("FARDOCK_HOME", root)
+        .env("CLI_MANAGER_HOME", root)
         .env("HOME", root)
         .env_remove("WSL_DISTRO_NAME")
-        .env_remove("FARDOCK_PI_PID")
+        .env_remove("CLI_MANAGER_PI_PID")
         .env_remove("NODE_OPTIONS")
         .env(KEY, channel.key().unwrap())
         .stdin(Stdio::piped())
@@ -132,7 +132,7 @@ pub(super) fn check_registrations(binary: &Path) -> anyhow::Result<()> {
         ),
         (
             Tool::Agy,
-            agy["fardock-antigravity"]["Stop"][0]["command"]
+            agy["cli-manager-antigravity"]["Stop"][0]["command"]
                 .as_str()
                 .unwrap(),
             json!({"conversationId":SESSION,"fullyIdle":true,"terminationReason":"ERROR"}),

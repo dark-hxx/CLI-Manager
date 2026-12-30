@@ -154,7 +154,7 @@ impl Workspace {
         self.picking = true;
         let generation = self.backups.begin();
         let prompt = if import {
-            self.t("选择 .fardock 备份文件", "Select a .fardock backup")
+            self.t("选择 .climanager 备份文件", "Select a .climanager backup")
         } else {
             self.t("选择本地备份目录", "Choose a local backup folder")
         };
@@ -247,7 +247,7 @@ impl Workspace {
         match issue {
             Issue::Io => self.t("无法读取或创建备份，请检查权限和可用空间。", "Cannot read or create the backup. Check permissions and free space."),
             Issue::Location => self.t("请选择存在的本地文件或目录，不支持网络盘、链接和目录联接。", "Choose an existing local file or folder, not a network drive, link or junction."),
-            Issue::Format => self.t("备份格式或工作区配置无效，请选择兼容的 .fardock 文件。", "Invalid or unsupported workspace. Select a compatible .fardock backup."),
+            Issue::Format => self.t("备份格式或工作区配置无效，请选择兼容的 .climanager 文件。", "Invalid or unsupported workspace. Select a compatible .climanager backup."),
             Issue::Protection => self.t("无法加密或解密。请检查文件是否损坏，并使用原电脑上的 Windows 用户。", "Protection failed. Check the file and use the original Windows account on this PC."),
             Issue::TooLarge => self.t("备份超过 8 MiB 上限，未写入任何配置。", "The 8 MiB limit was exceeded. No settings were written."),
         }
@@ -420,8 +420,8 @@ impl Workspace {
             .child(self.settings_heading(
                 self.t("同步", "Sync"),
                 self.t(
-                    "手动创建加密的 .fardock 备份，预览后恢复，或从旧版 CLI-Manager 导入工作区数据。",
-                    "Create an encrypted .fardock backup, preview before restoring, or import workspace data from legacy CLI-Manager.",
+                    "手动创建加密的 .climanager 备份，预览后恢复，或从旧版 CLI-Manager 导入工作区数据。",
+                    "Create an encrypted .climanager backup, preview before restoring, or import workspace data from legacy CLI-Manager.",
                 ),
                 p,
                 cx,
@@ -446,7 +446,7 @@ fn leaving_settings_invalidates_pending_previews_and_confirmation() {
     let mut state = Backups::default();
     let preview = || {
         Update::Preview(Box::new(Preview {
-            file: "fixture.fardock".into(),
+            file: "fixture.climanager".into(),
             snapshot: Settings::default(),
             confirming: true,
         }))

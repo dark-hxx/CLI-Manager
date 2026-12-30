@@ -127,7 +127,7 @@ impl Handle {
         self.verify()?;
         let stage = self
             .path
-            .with_file_name(format!(".fardock-retired-{}", uuid::Uuid::new_v4()));
+            .with_file_name(format!(".cli-manager-retired-{}", uuid::Uuid::new_v4()));
         let from = name(&self.path)?;
         let to = name(&stage)?;
         fs::renameat_with(&self.dir, from, &self.dir, to, RenameFlags::NOREPLACE)?;

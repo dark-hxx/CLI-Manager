@@ -124,9 +124,7 @@ impl Target {
         let raw = unprotect(&STANDARD.decode(&self.sealed).ok()?).ok()?;
         let (tag, id, provider, config): (String, String, Provider, Config) =
             serde_json::from_str(&raw).ok()?;
-        ((tag == "CLI-Manager/Hook/v1" || tag == "FarDock/Hook/v1")
-            && id == self.id
-            && provider == self.provider)
+        (tag == "CLI-Manager/Hook/v1" && id == self.id && provider == self.provider)
             .then_some(config)
     }
 }

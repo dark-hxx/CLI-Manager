@@ -801,7 +801,6 @@ impl Workspace {
         changed |= turned;
         changed |= view.retarget(source.clone());
         let lost = view.source.is_none()
-            && unclaimed
             && view
                 .asked
                 .as_ref()
@@ -882,9 +881,7 @@ impl Workspace {
     fn chat_clue(&mut self, id: u64) -> Option<locate::Clue> {
         let tab = self.tab(id)?;
         let tool = tab.tool;
-        let session = tab
-            .session()
-            .filter(|session| session.wsl.is_none() && !session.done())?;
+        let session = tab.session().filter(|session| !session.done())?;
         let view = tab.chat.view.as_deref()?;
         let pace = if view.search.tries < SEARCH_TRIES {
             SEARCH
@@ -901,7 +898,11 @@ impl Workspace {
         );
         let fresh = view.search.clue.as_ref() != Some(&key);
         let since = now() - i64::try_from(session.started.elapsed().as_millis()).unwrap_or(0);
-        let process = session.root_process();
+        let process = session
+            .wsl
+            .is_none()
+            .then(|| session.root_process())
+            .flatten();
         let asked = view.asked.as_ref().map(|a| (a.text.clone(), a.at));
         let left = view.left.clone();
         let since = since.max(view.left_at);
@@ -1031,7 +1032,8 @@ impl Workspace {
         // CLI 的命令和对提问的回答不会单独写进记录，不必等它出现。
         let shown = view.composer.compact(&text);
         let pieces = pieces(cli, &text, &view.composer.pastes(&text));
-        if !command(&text) && !answering {
+        let relink = !command(&text) && !answering;
+        if relink {
             let pending = Pending {
                 text: shown.clone(),
                 since: Instant::now(),
@@ -1055,6 +1057,9 @@ impl Workspace {
             });
         }
         view.list.set_follow_mode(FollowMode::Tail);
+        if relink && self.agents.relink(id) {
+            self.sync_agent_owner();
+        }
         cx.notify();
         // 换成了另一个 Node 程序也不发。
         let check = cx.background_spawn(async move {

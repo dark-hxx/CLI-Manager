@@ -1113,7 +1113,7 @@ mod tests {
                 Tool::CustomShell(7),
                 None,
                 args,
-                r#"{"FARDOCK_PREFERENCE_TEST":"custom-ok"}"#,
+                r#"{"CLI_MANAGER_PREFERENCE_TEST":"custom-ok"}"#,
                 Runtime {
                     wsl: false,
                     cmd_init: false,
@@ -1131,7 +1131,7 @@ mod tests {
         assert!(spawn("", None).is_err());
         assert!(spawn("--help", Some(cmd.clone())).is_err());
         let (session, _) = spawn("", Some(cmd))?;
-        assert!(session.input(b"@echo off\recho %FARDOCK_PREFERENCE_TEST%\r".to_vec()));
+        assert!(session.input(b"@echo off\recho %CLI_MANAGER_PREFERENCE_TEST%\r".to_vec()));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !session.text().contains("custom-ok") && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(40));
@@ -1324,7 +1324,7 @@ mod tests {
             Tool::Cmd,
             None,
             "",
-            r#"{"FARDOCK_TEST_MODE":"test-local"}"#,
+            r#"{"CLI_MANAGER_TEST_MODE":"test-local"}"#,
             runtime(),
         )?;
         let (b, _) = Session::spawn_project(tmp.path(), Tool::Cmd, None, "", "", runtime())?;
@@ -1334,9 +1334,9 @@ mod tests {
             ..Size::INITIAL
         });
         assert!(a.input(
-            b"@echo off\rset /a 2000+59\recho %FARDOCK_TEST_MODE%\recho _A_%CD%\r".to_vec()
+            b"@echo off\rset /a 2000+59\recho %CLI_MANAGER_TEST_MODE%\recho _A_%CD%\r".to_vec()
         ));
-        assert!(b.input(b"@echo off\recho %FARDOCK_TEST_MODE%\recho _B_%CD%\r".to_vec()));
+        assert!(b.input(b"@echo off\recho %CLI_MANAGER_TEST_MODE%\recho _B_%CD%\r".to_vec()));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(12);
         while !(a.text().contains("_A_") && a.text().contains("2059") && b.text().contains("_B_"))
             && std::time::Instant::now() < until
