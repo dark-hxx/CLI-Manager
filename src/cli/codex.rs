@@ -597,6 +597,11 @@ fn event(log: &mut Log, at: Option<i64>, p: &Value) {
                     window: info["model_context_window"].as_u64().filter(|n| *n > 0),
                 });
             }
+            log.note_total_output(
+                at,
+                info["total_token_usage"]["output_tokens"].as_u64(),
+                info["last_token_usage"]["output_tokens"].as_u64(),
+            );
         }
         "error" => log.mark(at, Tone::Error, string(&p["message"])),
         "stream_error" => log.mark(at, Tone::Retry, string(&p["message"])),

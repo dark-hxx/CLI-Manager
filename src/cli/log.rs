@@ -102,6 +102,26 @@ pub(crate) struct Usage {
     pub(crate) window: Option<u64>,
 }
 
+/// 最近一轮模型生成的输出速率（扣除工具执行时间，仅统计真实写入的 output_tokens）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Speed {
+    /// 累计模型输出 token 数。
+    pub(crate) tokens: u64,
+    /// 累计模型生成耗时（毫秒）。
+    pub(crate) ms: u64,
+}
+
+impl Speed {
+    /// 每秒输出 token 数；样本过小或耗时过短时返回 None，避免算出失真尖峰。
+    pub(crate) fn tps(self) -> Option<f64> {
+        if self.tokens < 16 || self.ms < 250 {
+            return None;
+        }
+        let rate = self.tokens as f64 / (self.ms as f64 / 1000.0);
+        (rate.is_finite() && rate > 0.0 && rate < 10_000.0).then_some(rate)
+    }
+}
+
 /// CLI 自己说模型、强度是什么的时刻。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Told {
@@ -120,6 +140,15 @@ pub(crate) struct Log {
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     pub(crate) usage: Option<Usage>,
+    /// 最近一轮有效的模型输出速率。
+    pub(crate) speed: Option<Speed>,
+    /// 最近一轮从提问到最新进展的耗时（毫秒）。
+    pub(crate) last_turn_ms: Option<u64>,
+    turn_start: Option<i64>,
+    turn_speed: Speed,
+    speed_anchor: Option<i64>,
+    last_out_msg: Option<(String, u64)>,
+    last_total_out: Option<u64>,
     /// 用户发出的条数，含插入的与本地命令，用来确认刚发的那句已写进记录。
     pub(crate) sent: usize,
     pub(crate) limited: bool,
@@ -236,6 +265,10 @@ impl Log {
         );
         if !inserted {
             self.progress = Progress::Sent;
+            self.turn_start = at;
+            self.turn_speed = Speed::default();
+            self.speed_anchor = at;
+            self.last_out_msg = None;
             // 上一份已经全部做完，新的一轮不再挂着它。
             if self.tasks.iter().all(|task| task.state == State::Done) {
                 self.tasks.clear();
@@ -344,6 +377,67 @@ impl Log {
     /// 这一轮在这一刻有了进展。
     pub(super) fn moved(&mut self, at: Option<i64>) {
         self.active = self.active.max(at);
+        if let (Some(start), Some(now)) = (self.turn_start, at)
+            && now >= start
+        {
+            self.last_turn_ms = Some((now - start).clamp(0, 86_400_000) as u64);
+        }
+    }
+
+    /// 记录一次真实模型输出 token（同一消息多次落盘时按 `msg_key` 差值去重）。
+    pub(super) fn note_output(&mut self, at: Option<i64>, msg_key: Option<&str>, output_tokens: u64) {
+        if output_tokens == 0 {
+            return;
+        }
+        let delta = match msg_key.filter(|k| !k.is_empty()) {
+            Some(key) => match &mut self.last_out_msg {
+                Some((prev_key, prev_out)) if prev_key == key => {
+                    let diff = output_tokens.saturating_sub(*prev_out);
+                    *prev_out = (*prev_out).max(output_tokens);
+                    diff
+                }
+                slot => {
+                    *slot = Some((key.to_owned(), output_tokens));
+                    output_tokens
+                }
+            },
+            None => output_tokens,
+        };
+        if delta == 0 {
+            return;
+        }
+        if let (Some(now), Some(anchor)) = (at, self.speed_anchor) {
+            let elapsed = (now - anchor).clamp(0, 600_000) as u64;
+            if elapsed > 0 {
+                self.turn_speed.tokens = self.turn_speed.tokens.saturating_add(delta);
+                self.turn_speed.ms = self.turn_speed.ms.saturating_add(elapsed);
+                self.speed_anchor = Some(now);
+                if self.turn_speed.tps().is_some() {
+                    self.speed = Some(self.turn_speed);
+                }
+            }
+        } else if let Some(now) = at {
+            self.speed_anchor = Some(now);
+        }
+    }
+
+    /// 按累计总输出（如 Codex `total_token_usage.output_tokens`）计算本次真实增量。
+    pub(super) fn note_total_output(
+        &mut self,
+        at: Option<i64>,
+        total_output: Option<u64>,
+        last_output: Option<u64>,
+    ) {
+        let delta = match total_output {
+            Some(total) => match self.last_total_out.replace(total) {
+                Some(prev) => total.saturating_sub(prev),
+                None => last_output.unwrap_or(0),
+            },
+            None => last_output.unwrap_or(0),
+        };
+        if delta > 0 {
+            self.note_output(at, None, delta);
+        }
     }
 
     pub(super) fn reply(&mut self, at: Option<i64>, text: &str, last: bool) {
@@ -484,6 +578,9 @@ impl Log {
     pub(super) fn returned(&mut self, at: Option<i64>, id: &str, apply: impl FnOnce(&mut Step)) {
         self.moved(at);
         self.progress = Progress::Working;
+        if let Some(now) = at {
+            self.speed_anchor = Some(now);
+        }
         if let Some(step) = self.step_mut(id) {
             step.returned = true;
             step.end = step.end.or(at);

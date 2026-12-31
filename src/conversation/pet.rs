@@ -44,6 +44,11 @@ struct Smash {
     shift: f32,
 }
 
+/// 设置页预览用的静态像素小宠物图案。
+pub(crate) fn preview_sprite(tool: Tool, cell: f32) -> Canvas<()> {
+    sprite(tool, Pose::Stand, cell)
+}
+
 pub(super) struct Pet {
     motion: RefCell<Motion>,
     began: Instant,

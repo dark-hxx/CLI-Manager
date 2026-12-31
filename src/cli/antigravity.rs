@@ -251,6 +251,10 @@ fn reply(log: &mut Log, at: Option<i64>, row: &Value, content: &str) {
     if used > 0 {
         log.usage = Some(Usage { used, window: None });
     }
+    if let Some(out) = row["output_tokens"].as_u64() {
+        let step_key = row["step_index"].as_u64().map(|n| n.to_string());
+        log.note_output(at, step_key.as_deref(), out);
+    }
     if let Some(text) = row["thinking"].as_str() {
         log.thought(at, text, None);
     }

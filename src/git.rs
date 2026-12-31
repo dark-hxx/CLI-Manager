@@ -32,6 +32,14 @@ struct Detail {
     data: Option<Result<Patch, Fault>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GitSummary {
+    pub branch: Option<String>,
+    pub dirty_files: usize,
+    pub added: u64,
+    pub removed: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct GitPanel {
     snapshot: Option<Result<Snapshot, Fault>>,
@@ -119,6 +127,34 @@ impl GitPanel {
 
     fn status(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()?.as_ref().ok()
+    }
+
+    pub(crate) fn summary(&self) -> Option<GitSummary> {
+        let status = self.status()?;
+        let (mut added, mut removed) = (0u64, 0u64);
+        for item in &status.items {
+            if let reader::Item::File(change) = item
+                && let reader::LineStats::Counts {
+                    added: a,
+                    removed: r,
+                } = change.stats
+            {
+                added = added.saturating_add(a);
+                removed = removed.saturating_add(r);
+            }
+        }
+        Some(GitSummary {
+            branch: status.branch_label().map(str::to_owned),
+            dirty_files: status.marks.len(),
+            added,
+            removed,
+        })
+    }
+
+    pub(crate) fn matches_project(&self, id: u64, root: &Path) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|(owner, path)| *owner == id && path == root)
     }
 
     fn start_scan(&mut self) -> Option<Arc<AtomicBool>> {

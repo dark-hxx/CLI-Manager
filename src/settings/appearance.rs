@@ -67,6 +67,12 @@ pub struct Preferences {
     pub(super) events: Vec<Notice>,
     pub(crate) chat_stats_override: Option<bool>,
     pub(crate) chat_width_drag: Option<crate::conversation::WidthDrag>,
+    /// 对话模式设置页滚动句柄。
+    pub(super) conv_scroll: gpui::ScrollHandle,
+    /// 对话模式设置页顶部实时预览是否收起。
+    pub(super) conv_preview_collapsed: bool,
+    /// 对话模式设置页当前打开选择面板的底部槽位索引（0..5）。
+    pub(super) conv_footer_slot: Option<usize>,
 }
 
 pub(super) const INFO_COUNT: usize = 25;

@@ -3,6 +3,7 @@ mod app_memory;
 mod appearance;
 mod controls;
 mod conversation;
+mod conversation_preview;
 mod general;
 pub(crate) use general::{
     DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT, MAX_COMPONENT_DOWNLOAD_TIMEOUT,
@@ -19,6 +20,7 @@ mod sidebar;
 use sidebar::CompositionFocus;
 pub(crate) use sidebar::SideView;
 mod status_bar;
+pub(crate) use status_bar::compact_tokens;
 pub(crate) mod statusline;
 pub(crate) use palettes::{mix, ratio as contrast_ratio};
 mod shortcuts;
@@ -32,7 +34,7 @@ use crate::{
 };
 pub use appearance::{Appearance, Preferences};
 pub(crate) use conversation::{
-    ChatWidth, Conversation, MAX_CUSTOM_WIDTH, MIN_CUSTOM_WIDTH, ProcessDensity,
+    ChatWidth, Conversation, FooterItem, MAX_CUSTOM_WIDTH, MIN_CUSTOM_WIDTH, ProcessDensity,
 };
 use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
 pub(crate) use integration::notification_tab;
@@ -561,17 +563,7 @@ impl Workspace {
             Section::Themes => return self.theme_store(p, area.into(), cx),
             Section::Plugins => return self.plugin_settings(p, area.into(), cx),
             Section::Terminal => return self.terminal_settings(p, area.into(), cx),
-            Section::Conversation => (
-                self.t(
-                    "用对话方式使用终端里的 CLI，在这里设置默认视图、栏宽、信息密度与发送方式。",
-                    "Use the CLIs in your terminals as a conversation. Set default view, width, detail level and sending here.",
-                ),
-                body.child(self.conversation_settings(
-                    (f32::from(area) - 2. * self.preferences.gutter).max(0.),
-                    p,
-                    cx,
-                )),
-            ),
+            Section::Conversation => return self.conversation_page(p, area.into(), cx),
             Section::Shortcuts => return self.shortcuts_page(p, cx),
             Section::Workspace => (
                 self.t(

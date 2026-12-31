@@ -1723,6 +1723,8 @@ mod tests {
             model: None,
             effort: None,
             usage: None,
+            speed: None,
+            last_turn_ms: None,
             sent: 0,
             limited: false,
             more: false,

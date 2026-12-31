@@ -52,14 +52,14 @@ impl Daily {
     }
 }
 
-pub(super) struct ProjectUsage {
+pub(crate) struct ProjectUsage {
     pub sessions: usize,
     pub tokens: [u64; 4],
     pub cost: String,
     pub partial: bool,
 }
 
-pub(super) fn compact_tokens(n: u64) -> String {
+pub(crate) fn compact_tokens(n: u64) -> String {
     for (unit, label) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
         if n >= unit {
             return format!("{:.1}{label}", n as f64 / unit as f64);
@@ -152,6 +152,7 @@ impl Workspace {
             && self.is_stats_open()
             && self.preferences.side_view == super::SideView::Stats
             && self.prefs.appearance.sidebar.shows_today())
+            || self.chat_footer_needs_daily()
             || self.bar_height() > 0.
                 && self
                     .prefs
@@ -236,7 +237,7 @@ impl Workspace {
         .detach();
     }
 
-    pub(super) fn project_usage(&self) -> Option<ProjectUsage> {
+    pub(crate) fn project_usage(&self) -> Option<ProjectUsage> {
         let report = self
             .preferences
             .daily

@@ -8,6 +8,332 @@ use std::path::Path;
 pub(crate) const MIN_CUSTOM_WIDTH: u16 = 520;
 pub(crate) const MAX_CUSTOM_WIDTH: u16 = 3200;
 pub(crate) const DEFAULT_CUSTOM_WIDTH: u16 = 1160;
+pub(crate) const FOOTER_SLOTS: usize = 5;
+
+/// 对话底部外置状态条的可选组件类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FooterCategory {
+    Speed,
+    Usage,
+    Workspace,
+    Session,
+}
+
+impl FooterCategory {
+    pub(crate) const ALL: [Self; 4] = [Self::Speed, Self::Usage, Self::Workspace, Self::Session];
+
+    pub(crate) fn label(self, chinese: bool) -> &'static str {
+        match (self, chinese) {
+            (Self::Speed, true) => "速度与耗时",
+            (Self::Speed, false) => "Speed & timing",
+            (Self::Usage, true) => "上下文与 Token",
+            (Self::Usage, false) => "Context & tokens",
+            (Self::Workspace, true) => "Git 与环境",
+            (Self::Workspace, false) => "Git & environment",
+            (Self::Session, true) => "会话与协作",
+            (Self::Session, false) => "Session & tasks",
+        }
+    }
+}
+
+/// 对话模式输入卡下方外置状态条的固定槽位可选项。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FooterItem {
+    #[default]
+    Hidden,
+    // 速度与耗时
+    OutputSpeed,
+    TurnDuration,
+    SessionDuration,
+    // 上下文与 Token
+    ContextWindow,
+    ContextRemaining,
+    ContextExact,
+    SessionTokens,
+    InputOutputTokens,
+    CacheRate,
+    SessionCost,
+    ProjectToday,
+    // Git 与工作区环境
+    GitBranch,
+    GitDiff,
+    GitDirtyFiles,
+    Environment,
+    ProjectDir,
+    // 会话、任务与协作
+    TurnCount,
+    ToolCalls,
+    TaskProgress,
+    ActiveSubagents,
+    Provider,
+    SessionId,
+}
+
+/// 推荐默认 5 槽位组合：左侧胶囊（分支 + 改动）· 右侧胶囊（输出速率 + 缓存命中 + 上下文圆环）。
+pub(crate) const DEFAULT_FOOTER_SLOTS: [FooterItem; FOOTER_SLOTS] = [
+    FooterItem::GitBranch,
+    FooterItem::GitDiff,
+    FooterItem::OutputSpeed,
+    FooterItem::CacheRate,
+    FooterItem::ContextWindow,
+];
+
+impl FooterItem {
+    pub(crate) const ALL: &'static [Self] = &[
+        Self::OutputSpeed,
+        Self::TurnDuration,
+        Self::SessionDuration,
+        Self::ContextWindow,
+        Self::ContextRemaining,
+        Self::ContextExact,
+        Self::SessionTokens,
+        Self::InputOutputTokens,
+        Self::CacheRate,
+        Self::SessionCost,
+        Self::ProjectToday,
+        Self::GitBranch,
+        Self::GitDiff,
+        Self::GitDirtyFiles,
+        Self::Environment,
+        Self::ProjectDir,
+        Self::TurnCount,
+        Self::ToolCalls,
+        Self::TaskProgress,
+        Self::ActiveSubagents,
+        Self::Provider,
+        Self::SessionId,
+    ];
+
+    pub(crate) fn category(self) -> Option<FooterCategory> {
+        Some(match self {
+            Self::Hidden => return None,
+            Self::OutputSpeed | Self::TurnDuration | Self::SessionDuration => FooterCategory::Speed,
+            Self::ContextWindow
+            | Self::ContextRemaining
+            | Self::ContextExact
+            | Self::SessionTokens
+            | Self::InputOutputTokens
+            | Self::CacheRate
+            | Self::SessionCost
+            | Self::ProjectToday => FooterCategory::Usage,
+            Self::GitBranch
+            | Self::GitDiff
+            | Self::GitDirtyFiles
+            | Self::Environment
+            | Self::ProjectDir => FooterCategory::Workspace,
+            Self::TurnCount
+            | Self::ToolCalls
+            | Self::TaskProgress
+            | Self::ActiveSubagents
+            | Self::Provider
+            | Self::SessionId => FooterCategory::Session,
+        })
+    }
+
+    pub(crate) fn label(self, chinese: bool) -> &'static str {
+        match (self, chinese) {
+            (Self::Hidden, true) => "隐藏（留空）",
+            (Self::Hidden, false) => "Hidden (empty)",
+            (Self::OutputSpeed, true) => "输出速率 (tok/s)",
+            (Self::OutputSpeed, false) => "Output speed (tok/s)",
+            (Self::TurnDuration, true) => "本轮 / 上轮耗时",
+            (Self::TurnDuration, false) => "Turn duration",
+            (Self::SessionDuration, true) => "会话时长",
+            (Self::SessionDuration, false) => "Session duration",
+            (Self::ContextWindow, true) => "上下文窗口",
+            (Self::ContextWindow, false) => "Context window",
+            (Self::ContextRemaining, true) => "剩余上下文",
+            (Self::ContextRemaining, false) => "Context remaining",
+            (Self::ContextExact, true) => "上下文数值",
+            (Self::ContextExact, false) => "Context tokens",
+            (Self::SessionTokens, true) => "会话总 Token",
+            (Self::SessionTokens, false) => "Session tokens",
+            (Self::InputOutputTokens, true) => "输入 / 输出 Token",
+            (Self::InputOutputTokens, false) => "Input / output tokens",
+            (Self::CacheRate, true) => "缓存命中率",
+            (Self::CacheRate, false) => "Cache hit rate",
+            (Self::SessionCost, true) => "会话预估费用",
+            (Self::SessionCost, false) => "Session est. cost",
+            (Self::ProjectToday, true) => "今日项目用量",
+            (Self::ProjectToday, false) => "Project today",
+            (Self::GitBranch, true) => "当前 Git 分支",
+            (Self::GitBranch, false) => "Git branch",
+            (Self::GitDiff, true) => "代码增删行数",
+            (Self::GitDiff, false) => "Git diff lines",
+            (Self::GitDirtyFiles, true) => "未提交文件数",
+            (Self::GitDirtyFiles, false) => "Dirty files",
+            (Self::Environment, true) => "执行环境徽章",
+            (Self::Environment, false) => "Environment badge",
+            (Self::ProjectDir, true) => "当前项目 / 目录",
+            (Self::ProjectDir, false) => "Project / directory",
+            (Self::TurnCount, true) => "消息 / 轮次统计",
+            (Self::TurnCount, false) => "Turns & messages",
+            (Self::ToolCalls, true) => "工具调用次数",
+            (Self::ToolCalls, false) => "Tool calls",
+            (Self::TaskProgress, true) => "任务清单进度",
+            (Self::TaskProgress, false) => "Task progress",
+            (Self::ActiveSubagents, true) => "活跃子代理",
+            (Self::ActiveSubagents, false) => "Active subagents",
+            (Self::Provider, true) => "供应商 / 通道",
+            (Self::Provider, false) => "Provider / route",
+            (Self::SessionId, true) => "会话 ID 缩写",
+            (Self::SessionId, false) => "Session ID",
+        }
+    }
+
+    pub(crate) fn description(self, chinese: bool) -> &'static str {
+        match (self, chinese) {
+            (Self::Hidden, true) => "此槽位不显示任何标识",
+            (Self::Hidden, false) => "Leave this slot empty",
+            (Self::OutputSpeed, true) => "最近一轮真实模型输出速率，自动扣除工具执行耗时",
+            (Self::OutputSpeed, false) => "Recent model output rate excluding tool execution time",
+            (Self::TurnDuration, true) => "工作中实时计时，空闲显示上一轮总耗时",
+            (Self::TurnDuration, false) => "Live timer while running; last turn duration when idle",
+            (Self::SessionDuration, true) => "当前会话自启动以来的累计时长",
+            (Self::SessionDuration, false) => "Elapsed time since this session started",
+            (Self::ContextWindow, true) => "圆环占比，悬停看上下文构成，点击一键 /compact",
+            (Self::ContextWindow, false) => "Pie ring; hover for breakdown, click to /compact",
+            (Self::ContextRemaining, true) => "当前上下文窗口剩余百分比",
+            (Self::ContextRemaining, false) => "Remaining share of the context window",
+            (Self::ContextExact, true) => "以数字直接显示当前上下文与窗口上限",
+            (Self::ContextExact, false) => "Numeric context used and window limit",
+            (Self::SessionTokens, true) => "当前会话累计 Token 总量（含缓存），悬停看拆分",
+            (Self::SessionTokens, false) => "Cumulative tokens in this session including cache",
+            (Self::InputOutputTokens, true) => "当前会话累计输入与输出 Token",
+            (Self::InputOutputTokens, false) => "Cumulative input and output tokens",
+            (Self::CacheRate, true) => "输入缓存命中比例，悬停看缓存读取与写入量",
+            (Self::CacheRate, false) => "Prompt cache hit ratio with read/write details",
+            (Self::SessionCost, true) => "按本地价格表估算的本会话花费",
+            (Self::SessionCost, false) => "Estimated session cost using local model pricing",
+            (Self::ProjectToday, true) => "当前项目目录今日 Token 汇总",
+            (Self::ProjectToday, false) => "Today's total tokens for this project directory",
+            (Self::GitBranch, true) => "当前分支名称，点击打开右侧 Git 面板",
+            (Self::GitBranch, false) => "Current Git branch; click to open the Git panel",
+            (Self::GitDiff, true) => "工作区与暂存区代码增删总行数，点击看变更",
+            (Self::GitDiff, false) => "Working + staged added/removed lines; click for Git",
+            (Self::GitDirtyFiles, true) => "未提交变更文件计数，点击看变更",
+            (Self::GitDirtyFiles, false) => "Count of modified or untracked files",
+            (Self::Environment, true) => "WSL / SSH 远程环境标识（本机默认隐藏）",
+            (Self::Environment, false) => "WSL / SSH badge (hidden on local default)",
+            (Self::ProjectDir, true) => "当前会话所属项目或目录名",
+            (Self::ProjectDir, false) => "Active project or working directory name",
+            (Self::TurnCount, true) => "本会话对话轮次，悬停看用户/助手/工具数",
+            (Self::TurnCount, false) => "Conversation turns with user/assistant/tool counts",
+            (Self::ToolCalls, true) => "本会话工具调用总次数，悬停看高频工具",
+            (Self::ToolCalls, false) => "Total tool invocations in this session",
+            (Self::TaskProgress, true) => "CLI 内置任务清单完成进度（无任务时隐藏）",
+            (Self::TaskProgress, false) => "Built-in CLI task progress (hidden when empty)",
+            (Self::ActiveSubagents, true) => "正在运行的子代理数量，点击跳转子代理视图",
+            (Self::ActiveSubagents, false) => "Running subagents; click to toggle subagent view",
+            (Self::Provider, true) => "当前终端使用的供应商或官方通道",
+            (Self::Provider, false) => "Active provider or official route for this tab",
+            (Self::SessionId, true) => "原生会话 ID 缩写，点击复制完整 sessionId",
+            (Self::SessionId, false) => "Short native session ID; click to copy full ID",
+        }
+    }
+
+    pub(crate) fn icon(self) -> &'static str {
+        match self {
+            Self::Hidden => "EyeOff",
+            Self::OutputSpeed => "Zap",
+            Self::TurnDuration => "Clock",
+            Self::SessionDuration => "History",
+            Self::ContextWindow => "Gauge",
+            Self::ContextRemaining => "Layers",
+            Self::ContextExact => "Database",
+            Self::SessionTokens => "Coins",
+            Self::InputOutputTokens => "ArrowLeftRight",
+            Self::CacheRate => "Sparkles",
+            Self::SessionCost => "CircleDollarSign",
+            Self::ProjectToday => "StatCalendar",
+            Self::GitBranch => "GitBranch",
+            Self::GitDiff => "Code2",
+            Self::GitDirtyFiles => "FileText",
+            Self::Environment => "Server",
+            Self::ProjectDir => "FolderOpen",
+            Self::TurnCount => "MessageSquare",
+            Self::ToolCalls => "StatTools",
+            Self::TaskProgress => "ClipboardList",
+            Self::ActiveSubagents => "Bot",
+            Self::Provider => "Globe",
+            Self::SessionId => "Hash",
+        }
+    }
+
+    pub(crate) fn sample(self, chinese: bool) -> &'static str {
+        match (self, chinese) {
+            (Self::Hidden, _) => "",
+            (Self::OutputSpeed, _) => "86 tok/s",
+            (Self::TurnDuration, _) => "13.4s",
+            (Self::SessionDuration, _) => "4m 34s",
+            (Self::ContextWindow, _) => "63%",
+            (Self::ContextRemaining, true) => "37% 剩余",
+            (Self::ContextRemaining, false) => "37% left",
+            (Self::ContextExact, _) => "126K / 200K",
+            (Self::SessionTokens, _) => "128.4K",
+            (Self::InputOutputTokens, _) => "↑37.9K ↓1.4K",
+            (Self::CacheRate, true) => "88% 缓存",
+            (Self::CacheRate, false) => "88% cache",
+            (Self::SessionCost, _) => "$0.18",
+            (Self::ProjectToday, true) => "今日 4.5M",
+            (Self::ProjectToday, false) => "Today 4.5M",
+            (Self::GitBranch, _) => "clim-gpui",
+            (Self::GitDiff, _) => "+42 -8",
+            (Self::GitDirtyFiles, true) => "4 改动",
+            (Self::GitDirtyFiles, false) => "4 files",
+            (Self::Environment, _) => "WSL",
+            (Self::ProjectDir, _) => "CLI-Manager",
+            (Self::TurnCount, true) => "6 轮",
+            (Self::TurnCount, false) => "6 turns",
+            (Self::ToolCalls, true) => "18 次",
+            (Self::ToolCalls, false) => "18 tools",
+            (Self::TaskProgress, _) => "3/5",
+            (Self::ActiveSubagents, true) => "2 子代理",
+            (Self::ActiveSubagents, false) => "2 agents",
+            (Self::Provider, _) => "Tap Code",
+            (Self::SessionId, _) => "#65d94b",
+        }
+    }
+
+    pub(crate) fn needs_report(self) -> bool {
+        matches!(
+            self,
+            Self::ContextWindow
+                | Self::ContextRemaining
+                | Self::ContextExact
+                | Self::SessionTokens
+                | Self::InputOutputTokens
+                | Self::CacheRate
+                | Self::SessionCost
+                | Self::TurnCount
+                | Self::ToolCalls
+        )
+    }
+
+    pub(crate) fn needs_composition(self) -> bool {
+        matches!(self, Self::ContextWindow)
+    }
+
+    pub(crate) fn needs_daily(self) -> bool {
+        matches!(self, Self::ProjectToday)
+    }
+
+    pub(crate) fn needs_git(self) -> bool {
+        matches!(self, Self::GitBranch | Self::GitDiff | Self::GitDirtyFiles)
+    }
+}
+
+fn read_footer_slots<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<[FooterItem; FOOTER_SLOTS], D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    let mut slots = DEFAULT_FOOTER_SLOTS;
+    for (slot, value) in slots.iter_mut().zip(raw.into_iter()) {
+        *slot = serde_json::from_value(value).unwrap_or(FooterItem::Hidden);
+    }
+    Ok(slots)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +409,12 @@ pub(crate) struct Conversation {
     pub pet: bool,
     /// 工作途中发送的消息先排队；关闭后插队。
     pub queue: bool,
+    /// 审批模式仅显示带色盾牌图标（悬停看模式名），省出输入卡横向空间。
+    pub compact_mode_badge: bool,
+    /// 在输入卡「+」按钮旁显示提示词模板快捷按钮。
+    pub quick_template_button: bool,
+    /// 输入卡下方外置双微胶囊的固定 5 个槽位（左 1、左 2、右 1、右 2、右 3）。
+    pub footer_slots: [FooterItem; FOOTER_SLOTS],
 }
 
 impl Default for Conversation {
@@ -97,6 +429,9 @@ impl Default for Conversation {
             auto_hide_done_tasks: false,
             pet: true,
             queue: true,
+            compact_mode_badge: false,
+            quick_template_button: false,
+            footer_slots: DEFAULT_FOOTER_SLOTS,
         }
     }
 }
@@ -116,6 +451,10 @@ struct ConversationWire {
     auto_hide_done_tasks: bool,
     pet: bool,
     queue: bool,
+    compact_mode_badge: bool,
+    quick_template_button: bool,
+    #[serde(deserialize_with = "read_footer_slots")]
+    footer_slots: [FooterItem; FOOTER_SLOTS],
 }
 
 impl Default for ConversationWire {
@@ -131,6 +470,9 @@ impl Default for ConversationWire {
             auto_hide_done_tasks: false,
             pet: true,
             queue: true,
+            compact_mode_badge: false,
+            quick_template_button: false,
+            footer_slots: DEFAULT_FOOTER_SLOTS,
         }
     }
 }
@@ -152,6 +494,9 @@ impl From<ConversationWire> for Conversation {
             auto_hide_done_tasks: w.auto_hide_done_tasks,
             pet: w.pet,
             queue: w.queue,
+            compact_mode_badge: w.compact_mode_badge,
+            quick_template_button: w.quick_template_button,
+            footer_slots: w.footer_slots,
         }
     }
 }
@@ -169,6 +514,9 @@ impl From<Conversation> for ConversationWire {
             auto_hide_done_tasks: v.auto_hide_done_tasks,
             pet: v.pet,
             queue: v.queue,
+            compact_mode_badge: v.compact_mode_badge,
+            quick_template_button: v.quick_template_button,
+            footer_slots: v.footer_slots,
         }
     }
 }
@@ -177,6 +525,30 @@ impl Conversation {
     /// 新开的终端先显示对话。
     pub(crate) fn starts(self) -> bool {
         self.enabled && self.start
+    }
+
+    pub(crate) fn has_footer(self) -> bool {
+        self.footer_slots
+            .iter()
+            .any(|&item| item != FooterItem::Hidden)
+    }
+
+    pub(crate) fn footer_needs_report(self) -> bool {
+        self.footer_slots.iter().any(|item| item.needs_report())
+    }
+
+    pub(crate) fn footer_needs_composition(self) -> bool {
+        self.footer_slots
+            .iter()
+            .any(|item| item.needs_composition())
+    }
+
+    pub(crate) fn footer_needs_daily(self) -> bool {
+        self.footer_slots.iter().any(|item| item.needs_daily())
+    }
+
+    pub(crate) fn footer_needs_git(self) -> bool {
+        self.footer_slots.iter().any(|item| item.needs_git())
     }
 
     /// 从插件带过来的选择；没装过插件时返回 None。停用或卸载过的保持关闭。
@@ -267,6 +639,65 @@ fn width_density_and_legacy_thinking_round_trip_cleanly() -> anyhow::Result<()> 
         serde_json::from_str(r#"{"conversation":{"width":"custom","custom_width":100}}"#)?;
     assert_eq!(too_narrow.conversation().custom_width, MIN_CUSTOM_WIDTH);
     Ok(())
+}
+
+#[test]
+fn footer_slots_and_composer_toggles_round_trip_and_tolerate_unknown_items() -> anyhow::Result<()> {
+    use super::Appearance;
+    // 旧配置不含 footer_slots 时自动采用推荐默认组合。
+    let legacy: Appearance = serde_json::from_str(r#"{"conversation":{"pet":false}}"#)?;
+    assert_eq!(legacy.conversation().footer_slots, DEFAULT_FOOTER_SLOTS);
+    assert!(!legacy.conversation().compact_mode_badge);
+    assert!(!legacy.conversation().quick_template_button);
+
+    // 未知枚举或数组偏短时安全降级，不破坏整体配置。
+    let resilient: Appearance = serde_json::from_str(
+        r#"{"conversation":{"footer_slots":["git_branch","future_unknown_metric","output_speed"]}}"#,
+    )?;
+    assert_eq!(
+        resilient.conversation().footer_slots,
+        [
+            FooterItem::GitBranch,
+            FooterItem::Hidden,
+            FooterItem::OutputSpeed,
+            DEFAULT_FOOTER_SLOTS[3],
+            DEFAULT_FOOTER_SLOTS[4],
+        ]
+    );
+
+    // 修改后完整往返。
+    let mut edited: Appearance = serde_json::from_str("{}")?;
+    {
+        let conv = edited.conversation_mut();
+        conv.compact_mode_badge = true;
+        conv.quick_template_button = true;
+        conv.footer_slots = [
+            FooterItem::ProjectDir,
+            FooterItem::Environment,
+            FooterItem::TurnDuration,
+            FooterItem::SessionCost,
+            FooterItem::Hidden,
+        ];
+    }
+    let json = serde_json::to_value(&edited)?;
+    let restored: Appearance = serde_json::from_value(json)?;
+    assert_eq!(restored.conversation(), edited.conversation());
+    Ok(())
+}
+
+#[test]
+fn every_footer_item_icon_exists_in_artwork() {
+    use gpui::AssetSource;
+    for &item in std::iter::once(&FooterItem::Hidden).chain(FooterItem::ALL.iter()) {
+        assert!(
+            crate::artwork::Artwork
+                .load(item.icon())
+                .unwrap()
+                .is_some(),
+            "missing icon for {item:?}: {}",
+            item.icon()
+        );
+    }
 }
 
 fn choice_card(id: (&'static str, usize), title: &str, on: bool, p: Theme) -> Stateful<Div> {
@@ -562,6 +993,7 @@ impl Workspace {
                     cx,
                 )),
         ))
+        .child(self.conversation_footer_group(conv, width, p, cx))
         .child(group(
             self.t("布局与宽度", "Layout & width"),
             p,

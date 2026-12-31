@@ -130,9 +130,11 @@ impl Workspace {
             && self.preferences.side_view == crate::settings::SideView::Stats
     }
 
-    // 只在卡片可见时解析，底栏单独启用估算不读取构成。
+    // 仅在卡片或对话外置状态条的上下文窗口启用时解析构成，避免无效开销。
     fn composition_pane(&self) -> Option<&Pane> {
-        (self.live_stats_visible() && self.prefs.appearance.sidebar.shows_composition())
+        let needed = (self.live_stats_visible() && self.prefs.appearance.sidebar.shows_composition())
+            || self.chat_footer_needs_composition();
+        needed
             .then(|| self.estimate_pane())?
             .filter(|pane| matches!(pane.source.tool, Tool::Claude | Tool::Codex | Tool::Agy))
     }
@@ -170,7 +172,8 @@ impl Workspace {
 
     fn estimate_pane(&self) -> Option<&Pane> {
         let usage_card = self.live_stats_visible() && self.prefs.appearance.sidebar.shows_usage();
-        if !(self.prefs.appearance.info_enabled || usage_card)
+        let chat_footer = self.chat_footer_needs_report();
+        if !(self.prefs.appearance.info_enabled || usage_card || chat_footer)
             || (self.active().is_none() && !self.agents.reading)
         {
             return None;

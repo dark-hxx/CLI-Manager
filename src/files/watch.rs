@@ -145,7 +145,8 @@ impl Workspace {
             return None;
         }
         let git = self.prefs.panel == Some(Panel::Git) && !self.prefs.workspace_layout.panel_hidden;
-        (self.in_files() || git || self.has_file_tabs()).then_some((p.id, p.path.as_path()))
+        (self.in_files() || git || self.has_file_tabs() || self.chat_footer_needs_git())
+            .then_some((p.id, p.path.as_path()))
     }
 
     fn update_subscription(&mut self, cx: &mut Context<Self>) {

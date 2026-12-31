@@ -1,7 +1,7 @@
 //! 增量续读已核对归属的主会话记录。只在后台线程使用，每次只处理新写完的整行。
 use super::timeline::{self, Round, Row};
 use crate::{
-    cli::log::{Body, Item, Log, Progress, Task, Told, Usage},
+    cli::log::{Body, Item, Log, Progress, Speed, Task, Told, Usage},
     subagents::Source,
 };
 use std::{
@@ -41,6 +41,8 @@ pub(super) struct Snapshot {
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) usage: Option<Usage>,
+    pub(super) speed: Option<Speed>,
+    pub(super) last_turn_ms: Option<u64>,
     pub(super) sent: usize,
     pub(super) limited: bool,
     /// 记录还没读完，下一轮马上接着读。
@@ -182,6 +184,8 @@ impl Feed {
             model: self.log.model.clone(),
             effort: self.log.effort.clone(),
             usage: self.log.usage,
+            speed: self.log.speed,
+            last_turn_ms: self.log.last_turn_ms,
             sent: self.log.sent,
             limited: self.log.limited,
             more,

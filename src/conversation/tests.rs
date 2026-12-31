@@ -26,6 +26,8 @@ fn snapshot(rows: &[Value]) -> Snapshot {
         model: log.model.clone(),
         effort: log.effort.clone(),
         usage: None,
+        speed: log.speed,
+        last_turn_ms: log.last_turn_ms,
         sent: log.sent,
         limited: false,
         more: false,

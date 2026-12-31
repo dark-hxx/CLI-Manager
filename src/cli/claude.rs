@@ -621,6 +621,9 @@ fn reply(log: &mut Log, at: Option<i64>, row: &Value) {
     if used > 0 {
         log.usage = Some(Usage { used, window: None });
     }
+    if let Some(out) = message["usage"]["output_tokens"].as_u64() {
+        log.note_output(at, message["id"].as_str(), out);
+    }
     if let Some(effort) = ["effort", "perTurnEffort"]
         .iter()
         .find_map(|k| row[*k].as_str())

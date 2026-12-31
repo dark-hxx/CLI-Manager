@@ -6,6 +6,7 @@ mod composer;
 mod dial;
 mod feed;
 mod file_index;
+mod footer;
 mod gallery;
 mod identity;
 pub(crate) mod locate;
@@ -39,7 +40,9 @@ use crate::{
 use alacritty_terminal::term::TermMode;
 use composer::Composer;
 use feed::{Feed, Snapshot};
+pub(crate) use footer::context_pie;
 pub(crate) use gallery::Viewing;
+pub(crate) use pet::preview_sprite;
 pub(crate) use view::WidthDrag;
 use gpui::{AppContext, Context, FollowMode, ListAlignment, ListState, ScrollHandle, px};
 use queue::Queued;
@@ -485,6 +488,26 @@ impl View {
 impl Workspace {
     pub(crate) fn chat_options(&self) -> Conversation {
         self.prefs.appearance.conversation()
+    }
+
+    fn chat_footer_active(&self) -> bool {
+        self.page == crate::workspace::Page::Desk && self.chat_framed()
+    }
+
+    pub(crate) fn chat_footer_needs_report(&self) -> bool {
+        self.chat_footer_active() && self.chat_options().footer_needs_report()
+    }
+
+    pub(crate) fn chat_footer_needs_composition(&self) -> bool {
+        self.chat_footer_active() && self.chat_options().footer_needs_composition()
+    }
+
+    pub(crate) fn chat_footer_needs_daily(&self) -> bool {
+        self.chat_footer_active() && self.chat_options().footer_needs_daily()
+    }
+
+    pub(crate) fn chat_footer_needs_git(&self) -> bool {
+        self.chat_footer_active() && self.chat_options().footer_needs_git()
     }
 
     pub(crate) fn remeasure_chats(&mut self) {

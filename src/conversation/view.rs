@@ -1095,7 +1095,24 @@ impl Workspace {
             )
             .to_owned()
         };
+        let conv = self.chat_options();
         let lit = mix(p.panel, p.text, 8);
+        let mode_tint = |raw: &str| {
+            let lower = raw.to_ascii_lowercase();
+            if lower.contains("bypass") {
+                if p.light_surface() {
+                    0xb45309
+                } else {
+                    0xe5a93c
+                }
+            } else if lower.contains("plan") {
+                p.blue
+            } else if lower.contains("accept") || lower.contains("auto") {
+                p.accent
+            } else {
+                p.muted
+            }
+        };
         let bar = row()
             .w_full()
             .min_w_0()
@@ -1122,40 +1139,75 @@ impl Workspace {
                     )
                     .children(view.adding.then(|| self.chat_add_menu(id, p, cx))),
             )
-            .when_some(view.screen.mode.as_deref().map(mode_name), |el, mode| {
+            .when(conv.quick_template_button, |el| {
+                el.child(
+                    row()
+                        .id(("chat-templates", id))
+                        .p(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(lit)))
+                        .child(icon("BookOpen", 15., p.muted))
+                        .tooltip(p.tip(self.t("提示词模板", "Prompt templates")))
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            window.focus(&ui.focus, cx);
+                            ui.focus_tab(id, cx);
+                            ui.open_quick_templates(cx);
+                        })),
+                )
+            })
+            .when_some(view.screen.mode.as_deref(), |el, raw| {
+                let mode = mode_name(raw);
+                let tint = mode_tint(raw);
+                let tip = if conv.compact_mode_badge {
+                    format!(
+                        "{mode} · {}",
+                        self.t(
+                            "点击切换审批模式（Shift+Tab）",
+                            "Click to cycle permission mode (Shift+Tab)",
+                        )
+                    )
+                } else {
+                    self.t(
+                        "切换审批模式（Shift+Tab）",
+                        "Cycle permission mode (Shift+Tab)",
+                    )
+                    .to_owned()
+                };
                 el.child(
                     row()
                         .id(("chat-mode", id))
                         .h(px(26.))
                         .min_w_0()
-                        .px(px(8.))
+                        .px(px(if conv.compact_mode_badge { 6. } else { 8. }))
                         .gap(px(4.))
                         .rounded_full()
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(lit)))
-                        .child(icon("ShieldCheck", 13., p.muted))
-                        .child(
-                            text(mode, 12., p.sub)
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM),
-                        )
-                        .tooltip(p.tip(self.t(
-                            "切换审批模式（Shift+Tab）",
-                            "Cycle permission mode (Shift+Tab)",
-                        )))
+                        .child(icon("ShieldCheck", 13., tint))
+                        .when(!conv.compact_mode_badge, |el| {
+                            el.child(
+                                text(mode, 12., p.sub)
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                        })
+                        .tooltip(p.tip(tip))
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             ui.chat_press(id, "shift-tab", cx);
                         })),
                 )
             })
             .child(div().flex_1())
-            .children(self.chat_context(id, view, p))
+            .children((!self.chat_footer_shows_context()).then(|| self.chat_context(id, view, p)).flatten())
             .children(self.chat_engine_chips(id, view, p, cx))
             .children(self.chat_other_way(id, view, p, cx))
             .child(send);
         let focused = self.active() == Some(id);
-        self.chat_column(view).pb(px(14.)).child(
+        let footer = self.chat_footer(id, view, p, cx);
+        let bottom_pad = if footer.is_some() { 12. } else { 14. };
+        self.chat_column(view).pb(px(bottom_pad)).child(
             div()
                 .relative()
                 .w_full()
@@ -1189,7 +1241,8 @@ impl Workspace {
                                 .children(self.chat_card(id, view, p, cx))
                                 .child(bar),
                         ),
-                ),
+                )
+                .children(footer),
         )
     }
 

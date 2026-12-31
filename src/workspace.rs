@@ -560,7 +560,13 @@ impl Workspace {
                 self.refresh_file_git(cx);
             }
             Some(Panel::Git) => self.load_git(cx),
-            Some(Panel::Providers | Panel::Stats) | None => self.git = Default::default(),
+            Some(Panel::Providers | Panel::Stats) | None => {
+                if self.chat_footer_needs_git() {
+                    self.refresh_file_git(cx);
+                } else {
+                    self.git = Default::default();
+                }
+            }
         }
     }
     pub(crate) fn current(&self) -> Option<&crate::layout::Workspan> {
