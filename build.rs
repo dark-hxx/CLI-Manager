@@ -32,16 +32,28 @@ fn main() -> std::io::Result<()> {
     }
     println!("cargo:rerun-if-changed=packaging/market.pub");
     let public = include_str!("packaging/market.pub").trim();
-    let key = STANDARD
-        .decode(public)
-        .ok()
-        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-        .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok());
+    let valid = |text: &str| {
+        STANDARD
+            .decode(text)
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok())
+            .is_some_and(|key| !key.is_weak())
+    };
     assert!(
-        key.is_some_and(|key| !key.is_weak()),
+        valid(public),
         "Invalid Ed25519 public key in packaging/market.pub"
     );
     println!("cargo:rustc-env=MARKET_OFFICIAL_KEY={public}");
+    // Empty until the community directory is open. The two signers must differ, so that the
+    // unattended one can never produce an official plugin.
+    println!("cargo:rerun-if-changed=packaging/community.pub");
+    let community = include_str!("packaging/community.pub").trim();
+    assert!(
+        community.is_empty() || (valid(community) && community != public),
+        "Invalid Ed25519 public key in packaging/community.pub"
+    );
+    println!("cargo:rustc-env=MARKET_COMMUNITY_KEY={community}");
     println!("cargo:rerun-if-changed=packaging/marketplace.json");
     let bytes = std::fs::read("packaging/marketplace.json")?;
     println!(

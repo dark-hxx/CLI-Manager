@@ -1,3 +1,4 @@
+mod community;
 mod sources;
 use super::*;
 use crate::plugins::{Action, Status};
@@ -10,6 +11,7 @@ use std::{
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 const BASE: &str = "https://github.com/demo/store/releases/download";
+const FOCUS: &str = "demo.test-1.0.0-universal.fdplug";
 
 fn fixture(store: Store) -> Result<Host> {
     let mut host = Host::load(store)?;
@@ -29,18 +31,24 @@ fn signed(key: &SigningKey, value: Value) -> Vec<u8> {
     .unwrap()
 }
 
-fn release(key: &SigningKey, sign: bool) -> Result<(Value, Vec<u8>)> {
+/// A data package: its manifest, the bytes that were signed, and the archive.
+fn package_of(
+    key: Option<&SigningKey>,
+    id: &str,
+    version: &str,
+    kind: &str,
+) -> Result<(Value, Vec<u8>, Vec<u8>)> {
     let data = b"{}";
     let m = json!({
-        "id":"demo.test", "name":"demo", "version":"1.0.0",
-        "type":"declarative", "apiVersion":1, "target":"universal",
+        "id":id, "name":"demo", "version":version,
+        "type":kind, "apiVersion":1, "target":"universal",
         "entry":"ui.json", "files":{"ui.json":format!("{:x}",Sha256::digest(data))}
     });
     let raw = serde_json::to_vec(&m)?;
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("manifest.json", SimpleFileOptions::default())?;
     zip.write_all(&raw)?;
-    if sign {
+    if let Some(key) = key {
         zip.start_file("signature.json", SimpleFileOptions::default())?;
         zip.write_all(&serde_json::to_vec(
             &json!({"signature":STANDARD.encode(key.sign(&raw).to_bytes())}),
@@ -48,13 +56,26 @@ fn release(key: &SigningKey, sign: bool) -> Result<(Value, Vec<u8>)> {
     }
     zip.start_file("ui.json", SimpleFileOptions::default())?;
     zip.write_all(data)?;
-    let bytes = zip.finish()?.into_inner();
-    let entry = json!({
-        "manifest":m, "tag":"plugins-12-1", "asset":"demo.test-1.0.0-universal.fdplug",
-        "size":bytes.len(), "sha256":format!("{:x}",Sha256::digest(&bytes))
-    });
+    Ok((m, raw, zip.finish()?.into_inner()))
+}
+
+fn official_entry(m: &Value, package: &[u8]) -> Value {
+    let name = |key: &str| m[key].as_str().unwrap_or_default();
+    json!({
+        "manifest":m, "tag":"plugins-12-1",
+        "asset":format!("{}-{}-universal.fdplug", name("id"), name("version")),
+        "size":package.len(), "sha256":format!("{:x}",Sha256::digest(package))
+    })
+}
+
+fn directory(channel: &str, serial: u64, entries: Vec<Value>) -> Value {
+    json!({"schema":3,"channel":channel,"serial":serial,"revoked":[],"entries":entries})
+}
+
+fn release(key: &SigningKey, sign: bool) -> Result<(Value, Vec<u8>)> {
+    let (m, _, bytes) = package_of(sign.then_some(key), "demo.test", "1.0.0", "declarative")?;
     Ok((
-        json!({"schema":1,"serial":1,"revoked":[],"entries":[entry]}),
+        directory("official", 1, vec![official_entry(&m, &bytes)]),
         bytes,
     ))
 }
@@ -73,7 +94,7 @@ fn github_snapshot_download_offline_repair_and_withdrawal() -> Result<()> {
     let raw = signed(&key, idx.clone());
     let catalog = h.sync_market(
         &|url, limit, _| {
-            assert_eq!(url, format!("{BASE}/plugin-store-v2/index.json"));
+            assert_eq!(url, format!("{BASE}/plugin-store-v3/index.json"));
             assert_eq!(limit, INDEX_LIMIT);
             Ok(raw.clone())
         },
@@ -82,10 +103,7 @@ fn github_snapshot_download_offline_repair_and_withdrawal() -> Result<()> {
     let c = &catalog.entries[0];
     assert!(!c.path.exists());
     let get = |url: &str, limit: usize, _: &dyn Fn() -> bool| {
-        assert_eq!(
-            url,
-            format!("{BASE}/plugins-12-1/demo.test-1.0.0-universal.fdplug")
-        );
+        assert_eq!(url, format!("{BASE}/plugins-12-1/{FOCUS}"));
         assert_eq!(limit, package.len());
         Ok(package.clone())
     };
@@ -173,18 +191,19 @@ fn reject_unsigned_packages_forged_duplicate_or_unsafe_catalog_and_cancellation(
     ] {
         let mut unsafe_index = index.clone();
         unsafe_index["entries"][0][field] = value;
-        assert!(
-            h.sync_market(&|_, _, _| Ok(signed(&key, unsafe_index.clone())), &|| true)
-                .is_err()
-        );
+        let found = h.load_market(
+            h.source.clone(),
+            Some(false),
+            &|_, _, _| Ok(signed(&key, unsafe_index.clone())),
+            &|| true,
+        )?;
+        assert!(found.entries.is_empty() && found.newer == 1, "{field}");
     }
     let duplicate = index["entries"][0].clone();
     index["entries"].as_array_mut().unwrap().push(duplicate);
-    assert!(
-        h.sync_market(&|_, _, _| Ok(signed(&key, index.clone())), &|| true)
-            .is_err()
-    );
-    assert_eq!(h.sync_market(&offline, &|| true)?.serial, Some(1));
+    let found = h.sync_market(&|_, _, _| Ok(signed(&key, index.clone())), &|| true)?;
+    assert_eq!((found.entries.len(), found.newer), (1, 0));
+    assert_eq!(h.sync_market(&offline, &|| true)?.serial, Some(2));
     Ok(())
 }
 
@@ -205,13 +224,12 @@ fn missing_key_skips_network_and_only_verified_sync_repairs_damaged_cache() -> R
     let mut h = open()?;
     let cat = h.sync_market(&good, &|| true)?;
     let manifest = &cat.entries[0].manifest;
-    let index = cat.directory.join("index-v2.json");
-    let legacy = cat.directory.join("index.json");
-    fs::rename(&index, &legacy)?;
-    let mut upgraded = open()?;
-    assert_eq!(upgraded.policy.serial, h.policy.serial);
-    upgraded.sync_market(&good, &|| true)?;
-    assert_eq!(fs::read(&legacy)?, bytes);
+    let index = cat.directory.join("index-v3.json");
+    // What an older app left behind was signed with another key. It is not ours to read.
+    for old in ["index-v2.json", "index.json"] {
+        fs::write(cat.directory.join(old), b"former")?;
+    }
+    assert_eq!(open()?.policy.serial, h.policy.serial);
     assert_eq!(fs::read(&index)?, bytes);
     fs::write(&index, b"damaged")?;
     let mut h = open()?;
@@ -229,21 +247,32 @@ fn missing_key_skips_network_and_only_verified_sync_repairs_damaged_cache() -> R
 }
 
 #[test]
-#[ignore = "requires a local plugin-store/store.py sign --demo output directory"]
+#[ignore = "requires the output of `store.py sign --demo` from the plugin repository"]
 fn verify_publisher_output_with_desktop_loader() -> Result<()> {
     let base =
         std::path::PathBuf::from(std::env::var_os("PLUGIN_DEMO_DIR").context("PLUGIN_DEMO_DIR")?);
-    let key = STANDARD
-        .decode(fs::read_to_string(base.join("demo.pub"))?.trim())?
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("public key length"))?;
+    let public = |name: &str| -> Result<Key> {
+        crate::plugins::trust::parse_key(&fs::read_to_string(base.join(name))?)
+    };
     let dir = tempfile::tempdir()?;
-    let mut h = fixture(Store::new(dir.path(), Some(key)))?;
+    let mut store = Store::new(dir.path(), Some(public("demo.pub")?));
+    // Optional: a community directory from `scan.py sign`, with its packages beside it.
+    let community = base.join("community.pub").exists();
+    if community {
+        store.community = Some(public("community.pub")?);
+    }
+    let mut h = fixture(store)?;
     let get = |url: &str, _: usize, _: &dyn Fn() -> bool| {
-        Ok(fs::read(base.join(url.rsplit('/').next().unwrap()))?)
+        let name = match url.rsplit('/').next().unwrap() {
+            "index.json" if url.contains("community") => "community.json",
+            name => name,
+        };
+        Ok(fs::read(base.join(name))?)
     };
     let catalog = h.sync_market(&get, &|| true)?;
-    assert!(catalog.warnings.is_empty() && !catalog.entries.is_empty());
+    assert!(catalog.warnings.is_empty() && catalog.newer == 0 && !catalog.community_stale);
+    assert!(catalog.entries.iter().any(|c| !c.community()));
+    assert_eq!(community, catalog.entries.iter().any(Candidate::community));
     for c in catalog.latest() {
         let preview = h.download(c, &get, &|| true)?;
         h.apply(Action::Install, Some(preview), true)?;
@@ -294,10 +323,10 @@ fn live_market_download_through_desktop_transport() -> Result<()> {
     let key = crate::plugins::official_key()?;
     let root = tempfile::tempdir()?;
     let mut host = Host::load(Store::new(root.path(), Some(key)))?;
-    let base = host.source.releases();
+    let market = host.source.repository.clone();
     let proxy = crate::connections::MarketProxy::default();
     let get = |url: &str, limit: usize, current: &dyn Fn() -> bool| {
-        crate::online::plugin_get(&base, &proxy, url, limit, current)
+        crate::online::plugin_get(&market, &proxy, url, limit, current)
     };
     let catalog = host.sync_market(&get, &|| true)?;
     assert!(!catalog.offline);

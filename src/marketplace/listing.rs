@@ -52,6 +52,10 @@ impl Workspace {
             Tab::Explore => cat
                 .into_iter()
                 .flat_map(|c| c.latest())
+                .filter(|it| match self.market.publisher {
+                    "" => true,
+                    publisher => it.community() == (publisher == "community"),
+                })
                 .map(|it| &it.manifest)
                 .collect(),
             Tab::Installed => self
@@ -152,9 +156,32 @@ impl Workspace {
                     ),
             );
         }
+        if !installed && let Some(cat) = cat {
+            if cat.community_stale {
+                view = view.child(message(
+                    self.t(
+                        "暂时读不到社区目录，社区插件可能不是最新的。",
+                        "The community directory is unavailable. Community plugins may be out of date.",
+                    ),
+                    p.accent,
+                    p,
+                ));
+            }
+            if cat.newer > 0 {
+                view = view.child(message(
+                    self.t(
+                        "有插件需要更新 CLI-Manager 才能安装，这里没有列出。",
+                        "Some plugins need a newer CLI-Manager and are not listed.",
+                    ),
+                    p.blue,
+                    p,
+                ));
+            }
+        }
         if list.is_empty() {
             let filtered = !self.market.search.query.trim().is_empty()
                 || !self.market.category.is_empty()
+                || !self.market.publisher.is_empty()
                 || self.market.updates_only;
             let waiting = self.plugins.busy;
             let missing = !installed && cat.is_none();
@@ -232,6 +259,7 @@ impl Workspace {
                         |ui, _| {
                             ui.market.search = Line::default();
                             ui.market.category = "";
+                            ui.market.publisher = "";
                             ui.market.updates_only = false;
                             ui.market.search_changed();
                         },
@@ -376,6 +404,13 @@ impl Workspace {
         };
         let id = m.id.clone();
         let mut actions = row().gap(px(6.)).flex_wrap();
+        let origin = match (self.market.tab, installed) {
+            (Tab::Installed, Some(item)) => Some(item.origin),
+            _ => cat.and_then(|c| c.versions(&m.id).next()).map(|c| c.origin),
+        };
+        if let Some(label) = origin.and_then(|origin| self.plugin_publisher(&m.id, origin)) {
+            actions = actions.child(p.badge(label));
+        }
         if installed.is_none() {
             actions = actions.child(p.badge(self.local_plugin_kind(m.kind)));
         }

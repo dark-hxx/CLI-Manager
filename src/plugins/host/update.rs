@@ -61,9 +61,9 @@ impl Host {
             cleanup.context("已恢复旧版，未能清理失败版本 / Restored; failed package retained")?;
             return Err(err.context("新版启动失败，已恢复并启动旧版 / Previous plugin restored"));
         }
-        if let Some(old) = retired {
+        for (old, signer) in retired {
             self.store
-                .retire(&old, origin)
+                .retire(&old, signer)
                 .context("已更新，但旧版本文件未能清理 / Updated; previous files retained")?;
         }
         Ok(())

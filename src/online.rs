@@ -45,8 +45,7 @@ pub(crate) fn private(
 }
 
 #[cfg(test)]
-const RELEASES: &str = "https://github.com/demo/store/releases/download/";
-const MARKET_INDEX: &str = "plugin-store-v2/index.json";
+const MARKET: &str = "demo/store";
 
 pub(crate) const MAX_LOCATION: usize = 16 * 1024;
 pub(crate) const RELEASE_PAGES: u8 = 5;
@@ -232,28 +231,74 @@ pub(crate) fn quota_request(
     reply.map_err(|err| classify_release_error(&err, &current))
 }
 
-pub(crate) fn plugin_index_url(base: &str) -> String {
-    format!("{base}{MARKET_INDEX}")
+/// GitHub 仓库全名：只接受规范写法，避免拼出别的地址。
+pub(crate) fn repository(name: &str) -> bool {
+    name.split_once('/').is_some_and(|(owner, repo)| {
+        (1..=39).contains(&owner.len())
+            && !owner.starts_with('-')
+            && !owner.ends_with('-')
+            && owner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && (1..=100).contains(&repo.len())
+            && !matches!(repo, "." | "..")
+            && repo
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    })
+}
+
+pub(crate) fn release_tag(tag: &str) -> bool {
+    (1..=100).contains(&tag.len())
+        && tag.as_bytes()[0].is_ascii_alphanumeric()
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+pub(crate) fn release_url(repository: &str, tag: &str, file: &str) -> String {
+    format!("https://github.com/{repository}/releases/download/{tag}/{file}")
+}
+
+/// `channel` 是 official 或 community。
+pub(crate) fn plugin_index_url(repository: &str, channel: &str) -> String {
+    let tag = match channel {
+        "community" => "plugin-community-v3",
+        _ => "plugin-store-v3",
+    };
+    release_url(repository, tag, "index.json")
+}
+
+/// 同一份目录在 dist 分支上的副本。目录有签名和递增序号，从哪里读都不能被改动或倒退。
+pub(crate) fn plugin_index_mirrors(repository: &str, channel: &str) -> [String; 2] {
+    [
+        format!("https://raw.githubusercontent.com/{repository}/dist/{channel}/index.json"),
+        format!("https://cdn.jsdelivr.net/gh/{repository}@dist/{channel}/index.json"),
+    ]
 }
 
 // Check the original bytes, not just Url's canonical form: a default port,
 // userinfo, escaped separator or dot segment must not be normalized away.
-fn plugin_endpoint(base: &str, raw: &str) -> bool {
-    let Some(path) = raw.strip_prefix(base) else {
-        return false;
-    };
-    if matches!(path, MARKET_INDEX | "plugin-store-v1/index.json") {
-        return true;
+// Directories come only from the selected marketplace. Packages may be in any
+// repository: the signed directory names it, and its SHA-256 is checked after.
+fn plugin_endpoint(market: &str, raw: &str) -> bool {
+    if ["official", "community"].iter().any(|channel| {
+        raw == plugin_index_url(market, channel)
+            || plugin_index_mirrors(market, channel)
+                .iter()
+                .any(|m| m == raw)
+    }) {
+        return repository(market);
     }
-    let Some((tag, file)) = path.split_once('/') else {
+    let Some(path) = raw.strip_prefix("https://github.com/") else {
         return false;
     };
-    let Some((run, attempt)) = tag.strip_prefix("plugins-").and_then(|p| p.split_once('-')) else {
+    let parts: Vec<_> = path.split('/').collect();
+    let [owner, repo, "releases", "download", tag, file] = parts[..] else {
         return false;
     };
-    [run, attempt]
-        .iter()
-        .all(|v| !v.is_empty() && v.len() <= 20 && v.bytes().all(|b| b.is_ascii_digit()))
+    repository(&format!("{owner}/{repo}"))
+        && release_tag(tag)
         && file.len() <= 255
         && file.ends_with(".fdplug")
         && !file.starts_with('.')
@@ -285,7 +330,7 @@ fn release_asset(raw: &str) -> Result<Url> {
 /// Each hop has a fresh anonymous session. The signed CDN URL is never logged,
 /// passed in argv, returned to the catalog, or stored in its offline cache.
 pub(crate) fn plugin_get(
-    base: &str,
+    market: &str,
     proxy: &crate::connections::MarketProxy,
     raw: &str,
     limit: usize,
@@ -294,7 +339,7 @@ pub(crate) fn plugin_get(
     ensure!(current(), "Cancelled");
     let route = proxy.resolve()?;
     plugin_transfer(
-        base,
+        market,
         raw,
         limit,
         current,
@@ -328,7 +373,7 @@ pub(crate) fn plugin_get(
 }
 
 fn plugin_transfer(
-    base: &str,
+    market: &str,
     raw: &str,
     limit: usize,
     current: &dyn Fn() -> bool,
@@ -340,7 +385,7 @@ fn plugin_transfer(
     ) -> Result<Zeroizing<Vec<u8>>>,
 ) -> Result<Vec<u8>> {
     ensure!(
-        plugin_endpoint(base, raw) && (1..=32 * 1024 * 1024).contains(&limit),
+        plugin_endpoint(market, raw) && (1..=32 * 1024 * 1024).contains(&limit),
         "Unsupported plugin endpoint"
     );
     let start = std::time::Instant::now();
@@ -359,50 +404,62 @@ fn plugin_transfer(
 }
 
 #[test]
-fn release_get_only_authorizes_our_index_and_versioned_assets() {
-    for invalid in [
-        "https://github.com/demo/store/releases/download/plugins-1-1/a.zip",
-        "https://github.com/demo/store/releases/download/plugin-store-v1/index.json?token=abc",
-        "https://github.com/demo/store/releases/download/plugins-1-1/a%2fb.fdplug",
-        "https://github.com/demo/store/releases/download/plugins-1-1/../a.fdplug",
-        "https://github.com/demo/store/releases/download/plugins-1-1/a.fdplug#x",
-        "https://github.com:443/demo/store/releases/download/plugin-store-v1/index.json",
-        "https://user@github.com/demo/store/releases/download/plugin-store-v1/index.json",
-        "https://github.com/other/store/releases/download/plugin-store-v1/index.json",
-        "http://github.com/demo/store/releases/download/plugin-store-v1/index.json",
-    ] {
-        assert!(!plugin_endpoint(RELEASES, invalid));
-    }
-    assert!(plugin_endpoint(
-        RELEASES,
-        &format!("{RELEASES}plugins-128-1/example.focus-1.0.1-universal.fdplug")
-    ));
-    for tag in ["plugin-store-v1", "plugin-store-v2"] {
-        let index = format!("{RELEASES}{tag}/index.json");
-        assert!(plugin_endpoint(RELEASES, &index));
-        assert!(!plugin_endpoint(
-            RELEASES,
-            &format!("{RELEASES}{tag}/index.json?x=1")
-        ));
-        assert!(!plugin_endpoint(
-            RELEASES,
-            &format!("{RELEASES}{tag}/another.json")
-        ));
+fn plugin_get_only_reads_our_directories_and_packages_named_by_release() {
+    const PACKAGE: &str = "example.focus-1.0.1-universal.fdplug";
+    for channel in ["official", "community"] {
+        let index = plugin_index_url(MARKET, channel);
+        for url in std::iter::once(index.clone()).chain(plugin_index_mirrors(MARKET, channel)) {
+            assert!(plugin_endpoint(MARKET, &url), "{url}");
+            for bad in [
+                format!("{url}?x=1"),
+                format!("{url}#x"),
+                url.replace("index.json", "other.json"),
+                url.replace("demo/store", "other/store"),
+                url.replace("https:", "http:"),
+                url.replacen(".com/", ".com:443/", 1),
+                url.replacen("https://", "https://user@", 1),
+            ] {
+                assert!(bad == url || !plugin_endpoint(MARKET, &bad), "{bad}");
+            }
+        }
         assert_eq!(
-            plugin_get(RELEASES, &Default::default(), &index, 1024, &|| false)
+            plugin_get(MARKET, &Default::default(), &index, 1024, &|| false)
                 .unwrap_err()
                 .to_string(),
             "Cancelled"
         );
     }
-    assert!(!plugin_endpoint(
-        RELEASES,
-        &format!("{RELEASES}plugin-store-v3/index.json")
-    ));
+    // A community package is in its author's repository, under a tag of their choosing.
+    for (repository, tag) in [("demo/store", "plugins-128-1"), ("Alice/x.y", "tool-v1.0")] {
+        assert!(plugin_endpoint(
+            MARKET,
+            &release_url(repository, tag, PACKAGE)
+        ));
+    }
+    let good = release_url(MARKET, "v1", PACKAGE);
+    for bad in [
+        good.replace(".fdplug", ".zip"),
+        good.replace("focus", "a%2fb"),
+        good.replace("/v1/", "/../"),
+        good.replace("/v1/", "/v1/x/"),
+        good.replace("/v1/", "/-v1/"),
+        good.replace("demo/", "../"),
+        good.replace("demo/", "-demo/"),
+        good.replace("store/", "../"),
+        good.replace("releases/download", "raw/main"),
+        good.replace("github.com/", "github.com:443/"),
+        good.replace("https://", "https://user@"),
+        good.replace("https:", "http:"),
+        good.replace("github.com", "github.com.evil.example"),
+        format!("{good}?token=abc"),
+        format!("{good}#x"),
+    ] {
+        assert!(!plugin_endpoint(MARKET, &bad), "{bad}");
+    }
     assert!(
         plugin_transfer(
-            RELEASES,
-            &plugin_index_url(RELEASES),
+            MARKET,
+            &good,
             32 * 1024 * 1024 + 1,
             &|| true,
             |_, _, _, _| unreachable!()
@@ -413,10 +470,10 @@ fn release_get_only_authorizes_our_index_and_versioned_assets() {
 
 #[test]
 fn release_redirect_is_bounded_cancellable_and_does_not_expose_signed_queries() -> Result<()> {
-    let index = plugin_index_url(RELEASES);
+    let index = plugin_index_url(MARKET, "official");
     let asset = "https://release-assets.githubusercontent.com/github-production-release-asset/123/asset?sig=a%2Fbc&sp=r";
     let mut requests = 0;
-    let data = plugin_transfer(RELEASES, &index, 3, &|| true, |url, limit, _, location| {
+    let data = plugin_transfer(MARKET, &index, 3, &|| true, |url, limit, _, location| {
         requests += 1;
         assert_eq!(limit, 3);
         if requests == 1 {
@@ -432,23 +489,17 @@ fn release_redirect_is_bounded_cancellable_and_does_not_expose_signed_queries() 
     assert_eq!(requests, 2);
     assert_eq!(data, [1, 2, 3]);
     assert!(
-        plugin_transfer(RELEASES, &index, 1, &|| true, |_, _, _, _| Ok(
+        plugin_transfer(MARKET, &index, 1, &|| true, |_, _, _, _| Ok(
             Zeroizing::new(vec![0, 1])
         ))
         .is_err()
     );
     let active = std::cell::Cell::new(true);
-    let error = plugin_transfer(
-        RELEASES,
-        &index,
-        10,
-        &|| active.get(),
-        |_, _, _, location| {
-            location.unwrap().push_str(asset);
-            active.set(false);
-            Ok(Zeroizing::new(Vec::new()))
-        },
-    )
+    let error = plugin_transfer(MARKET, &index, 10, &|| active.get(), |_, _, _, location| {
+        location.unwrap().push_str(asset);
+        active.set(false);
+        Ok(Zeroizing::new(Vec::new()))
+    })
     .unwrap_err();
     assert_eq!(error.to_string(), "Cancelled");
     for invalid in [
@@ -461,7 +512,7 @@ fn release_redirect_is_bounded_cancellable_and_does_not_expose_signed_queries() 
         format!("{asset}#fragment"),
         format!("{asset}\r\n"),
     ] {
-        let error = plugin_transfer(RELEASES, &index, 128, &|| true, |_, _, _, location| {
+        let error = plugin_transfer(MARKET, &index, 128, &|| true, |_, _, _, location| {
             location.unwrap().push_str(&invalid);
             Ok(Zeroizing::new(Vec::new()))
         })

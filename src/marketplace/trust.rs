@@ -9,6 +9,12 @@ impl Workspace {
             Origin::Official => self
                 .t("官方签名已验证", "Verified official signature")
                 .into(),
+            Origin::Community => self
+                .t(
+                    "社区插件 · 由作者发布，签名已验证",
+                    "Community · Published by its author, signature verified",
+                )
+                .into(),
             Origin::User(key) => format!(
                 "{} · {}",
                 self.t("本地公钥签名", "Local signature"),
@@ -18,6 +24,18 @@ impl Workspace {
                 .t("未签名 · 开发者模式", "Unsigned · Developer mode")
                 .into(),
             Origin::UnsignedData => self.t("未签名 · 仅数据", "Unsigned · Data only").into(),
+        }
+    }
+
+    /// 官方或社区。本地安装的包两者都不是。
+    pub(super) fn plugin_publisher(&self, id: &str, origin: Origin) -> Option<&'static str> {
+        match origin {
+            Origin::Official => Some(self.t("官方", "Official")),
+            Origin::Community => Some(self.t("社区", "Community")),
+            Origin::UnsignedData if crate::plugins::bundled::includes(id) => {
+                Some(self.t("官方", "Official"))
+            }
+            _ => None,
         }
     }
 

@@ -14,10 +14,10 @@ const INSTALL: [(&str, &str, &str, &str); 3] = [
 
 impl Market {
     pub(super) fn move_menu(&mut self, menu: Menu, key: &str) {
-        let count = if menu == Menu::Install {
-            INSTALL.len()
-        } else {
-            CATEGORIES.len()
+        let count = match menu {
+            Menu::Install => INSTALL.len(),
+            Menu::Category => CATEGORIES.len(),
+            Menu::Publisher => PUBLISHERS.len(),
         };
         self.highlight = match key {
             "home" => 0,
@@ -220,7 +220,16 @@ impl Workspace {
             .count();
         let mut tools = row().flex_none().gap(px(8.));
         if !installed {
-            tools = tools.child(self.market_dropdown(Menu::Category, p, false, cx));
+            let community = self
+                .plugins
+                .catalog
+                .as_ref()
+                .is_some_and(|c| c.entries.iter().any(Candidate::community));
+            tools = tools
+                .when(community, |d| {
+                    d.child(self.market_dropdown(Menu::Publisher, p, width < 560., cx))
+                })
+                .child(self.market_dropdown(Menu::Category, p, false, cx));
         } else if updates > 0 || self.market.updates_only {
             tools = tools.child(button(
                 p.button("plugins-updates", "")
@@ -268,6 +277,10 @@ impl Workspace {
                 self.market.category = CATEGORIES[index].0;
                 self.market.search_changed();
             }
+            Menu::Publisher => {
+                self.market.publisher = PUBLISHERS[index].0;
+                self.market.search_changed();
+            }
             Menu::Install if index == 0 => self.plugin_import(cx),
             Menu::Install if index == 1 => self.plugin_directory(cx),
             Menu::Install => {
@@ -282,14 +295,14 @@ impl Workspace {
 
     fn market_dropdown(&self, menu: Menu, p: Theme, compact: bool, cx: &Context<Self>) -> Div {
         let install = menu == Menu::Install;
-        let options = if install {
-            &INSTALL[..]
-        } else {
-            &CATEGORIES[..]
+        let (options, chosen) = match menu {
+            Menu::Install => (&INSTALL[..], ""),
+            Menu::Category => (&CATEGORIES[..], self.market.category),
+            Menu::Publisher => (&PUBLISHERS[..], self.market.publisher),
         };
         let selected = options
             .iter()
-            .position(|c| c.0 == self.market.category)
+            .position(|c| c.0 == chosen)
             .unwrap_or_default();
         let (_, glyph, zh, en) = options[selected];
         let label = if install {
@@ -301,8 +314,14 @@ impl Workspace {
             p.primary("plugins-install")
                 .child(icon(ADD, 15., p.on_primary))
         } else {
-            p.button("plugins-category", "")
-                .child(icon(glyph, 14., p.sub))
+            p.button(
+                match menu {
+                    Menu::Publisher => "plugins-publisher",
+                    _ => "plugins-category",
+                },
+                "",
+            )
+            .child(icon(glyph, 14., p.sub))
         };
         let open = self.market.menu == Some(menu);
         let button = button(

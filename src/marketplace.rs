@@ -144,6 +144,7 @@ enum Tab {
 enum Menu {
     Install,
     Category,
+    Publisher,
 }
 
 #[derive(Default)]
@@ -152,6 +153,8 @@ pub(crate) struct Market {
     pub(crate) focused: bool,
     tab: Tab,
     category: &'static str,
+    /// "official", "community", or empty for both.
+    publisher: &'static str,
     updates_only: bool,
     menu: Option<Menu>,
     source_dialog: Option<source::SourceDialog>,
@@ -217,6 +220,12 @@ const CATEGORIES: [(&str, &str, &str, &str); 8] = [
     ("vcs", BRANCH, "版本控制", "Version control"),
     ("ai", "Bot", "AI 扩展", "AI extensions"),
     ("other", "Package", "其他", "Other"),
+];
+
+const PUBLISHERS: [(&str, &str, &str, &str); 3] = [
+    ("", "UserRound", "全部来源", "All publishers"),
+    ("official", "ShieldCheck", "官方", "Official"),
+    ("community", "Globe", "社区", "Community"),
 ];
 
 fn category(m: &Manifest) -> &'static str {

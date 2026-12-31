@@ -44,7 +44,7 @@ fn switch_requires_online_verification_and_persists_without_crossing_caches() ->
         &|url, _, _| {
             assert_eq!(
                 url,
-                "https://github.com/demo/second/releases/download/plugin-store-v2/index.json"
+                "https://github.com/demo/second/releases/download/plugin-store-v3/index.json"
             );
             Ok(raw.clone())
         },
@@ -206,7 +206,7 @@ fn source_validation_rejects_url_tricks_and_unverified_defaults() -> Result<()> 
         assert!(MarketSource::custom(invalid, "").is_err(), "{invalid}");
     }
     let key = SigningKey::from_bytes(&[54; 32]);
-    let cfg = json!({"repository":"demo/signed","provider":"github","channel":"plugin-store-v2"});
+    let cfg = json!({"repository":"demo/signed","provider":"github","channel":"plugin-store-v3"});
     let signed = signed(&key, cfg);
     let verified = MarketSource::verify(&signed, &key.verifying_key().to_bytes())?;
     assert_eq!(verified.repository, "demo/signed");
@@ -218,5 +218,21 @@ fn source_validation_rejects_url_tricks_and_unverified_defaults() -> Result<()> 
         )
         .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn the_official_marketplace_entered_by_hand_is_the_official_one() -> Result<()> {
+    let official = MarketSource::official()?;
+    let by_hand = MarketSource::custom(&official.repository.to_uppercase(), "")?;
+    assert!(by_hand.custom);
+    assert_eq!(by_hand.settled(), official);
+    let key = STANDARD.encode(SigningKey::from_bytes(&[56; 32]).verifying_key().to_bytes());
+    for other in [
+        MarketSource::custom(&official.repository, &key)?,
+        MarketSource::custom("demo/store", "")?,
+    ] {
+        assert_eq!(other.clone().settled(), other);
+    }
     Ok(())
 }

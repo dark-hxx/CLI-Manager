@@ -30,7 +30,7 @@ fn newer(candidate: &str, installed: &str) -> bool {
 #[derive(Clone, Debug)]
 pub(crate) struct Candidate {
     pub manifest: Manifest,
-    pub(super) origin: super::trust::Origin,
+    pub(crate) origin: super::trust::Origin,
     pub path: PathBuf,
     pub(super) release: Option<super::store::Release>,
 }
@@ -43,6 +43,10 @@ pub(crate) struct Catalog {
     pub entries: Vec<Candidate>,
     pub warnings: Vec<String>,
     pub offline: bool,
+    /// The community directory could not be refreshed. What is listed from it may be out of date.
+    pub community_stale: bool,
+    /// Listed releases this version of the app can't read. They need a newer app.
+    pub newer: usize,
     /// Releases removed by platform/host checks, never installation candidates.
     pub(super) incompatible: Vec<(String, String)>,
 }
@@ -58,7 +62,20 @@ pub(crate) enum UpdateStatus {
 
 impl Candidate {
     pub(crate) fn same_source(&self, item: &super::Item) -> bool {
-        item.origin.matches(self.origin)
+        super::trust::succeeds(&item.manifest.id, item.origin, self.origin)
+    }
+
+    /// Published by its author, not by us.
+    pub(crate) fn community(&self) -> bool {
+        self.origin == super::trust::Origin::Community
+    }
+
+    /// The author's repository, for a community release.
+    pub(crate) fn author_repository(&self) -> Option<&str> {
+        self.release
+            .as_ref()
+            .filter(|_| self.community())
+            .map(|r| r.repository.as_str())
     }
 
     pub(crate) fn online(&self) -> bool {
@@ -86,7 +103,8 @@ impl Catalog {
     // No eligible upgrade does not by itself mean that this version is current.
     pub(crate) fn no_update_reason(&self, item: &super::Item) -> UpdateStatus {
         let m = &item.manifest;
-        if self.offline {
+        let community = item.origin == super::trust::Origin::Community;
+        if self.offline || (community && self.community_stale) {
             return UpdateStatus::Incomplete;
         }
         let mut matching = self.versions(&m.id).filter(|c| c.same_source(item));
@@ -134,6 +152,23 @@ impl Catalog {
 
     pub(crate) fn versions<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a Candidate> {
         self.entries.iter().filter(move |c| c.manifest.id == id)
+    }
+
+    /// Add the community directory behind the official one. An ID we publish is never theirs.
+    pub(super) fn merge(&mut self, other: Catalog) {
+        let own: std::collections::HashSet<String> = self
+            .entries
+            .iter()
+            .map(|c| c.manifest.id.clone())
+            .chain(self.incompatible.iter().map(|(id, _)| id.clone()))
+            .collect();
+        let theirs = |id: &str| !own.contains(id) && !id.starts_with("cli-manager.");
+        self.entries
+            .extend(other.entries.into_iter().filter(|c| theirs(&c.manifest.id)));
+        self.incompatible
+            .extend(other.incompatible.into_iter().filter(|(id, _)| theirs(id)));
+        self.warnings.extend(other.warnings);
+        self.newer += other.newer;
     }
 
     pub(super) fn group_releases(&mut self, mut releases: Vec<(Version, Candidate)>) {
