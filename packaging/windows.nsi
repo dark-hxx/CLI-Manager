@@ -15,21 +15,24 @@ ManifestDPIAware true
 
 !ifdef DEV
   !define APP "CLI-Manager Dev"
-  !define INSTALL_ID "CLI-Manager Dev"
+  !define INSTALL_ID "CLI-Manager-GPUI Dev"
   !define LEGACY_INSTALL_ID "FarDock Dev"
 !else
   !define APP "CLI-Manager"
-  !define INSTALL_ID "CLI-Manager"
+  !define INSTALL_ID "CLI-Manager-GPUI"
   !define LEGACY_INSTALL_ID "FarDock"
 !endif
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTALL_ID}"
+!define SHARED_REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 !define LEGACY_REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${LEGACY_INSTALL_ID}"
 !define EXE_NAME "cli-manager.exe"
 !define MARKER ".cli-manager-install-data"
 !define LEGACY_MARKER ".fardock-install-data"
 Var ExistingDir
 Var LegacyDir
-Var LegacyFound
+Var SharedDir
+Var ClassicDir
+Var Registration
 !define LINK_DIR "$SMPROGRAMS\${APP} (GPUI)"
 !define LINK "${LINK_DIR}\${APP}.lnk"
 !define DESK "$DESKTOP\${APP} (GPUI).lnk"
@@ -81,8 +84,8 @@ LangString Unsupported ${LANG_ENGLISH} "This package requires 64-bit Windows."
 LangString Unsupported ${LANG_SIMPCHINESE} "此安装包需要 64 位 Windows。"
 LangString Conflict ${LANG_ENGLISH} "Unsafe or unrelated installation folder, data folder or shortcut. Use an empty, local folder without links."
 LangString Conflict ${LANG_SIMPCHINESE} "安装目录、数据目录或快捷方式不安全或不属于当前安装。请使用不含链接的本地空目录。"
-LangString MultipleInstalls ${LANG_ENGLISH} "Separate CLI-Manager and legacy FarDock installations were found at:$\r$\n$ExistingDir$\r$\n$LegacyDir$\r$\nFor safety, setup made no changes. Resolve the duplicate installations first."
-LangString MultipleInstalls ${LANG_SIMPCHINESE} "检测到 CLI-Manager 与旧 FarDock 安装登记指向不同目录：$\r$\n$ExistingDir$\r$\n$LegacyDir$\r$\n为避免覆盖或误删数据，安装器未作任何修改。请先确认要保留的安装。"
+LangString MultipleInstalls ${LANG_ENGLISH} "Conflicting GPUI installations were found at:$\r$\n$ExistingDir$\r$\n$LegacyDir$\r$\nFor safety, setup made no changes. Resolve the duplicate installations first."
+LangString MultipleInstalls ${LANG_SIMPCHINESE} "检测到多条 GPUI 安装登记指向不同目录：$\r$\n$ExistingDir$\r$\n$LegacyDir$\r$\n为避免覆盖或误删数据，安装器未作任何修改。请先确认要保留的安装。"
 LangString OtherFile ${LANG_ENGLISH} "The selected folder contains an unrelated item: $2. Choose a separate ${APP} (GPUI) folder. Installers can stay in it."
 LangString OtherFile ${LANG_SIMPCHINESE} "所选目录中还有其他文件或文件夹：$2。请选择 ${APP} (GPUI) 专用目录，安装包可以留在里面。"
 LangString Busy ${LANG_ENGLISH} "Cannot replace ${APP}. Close the running application and try again."
@@ -147,7 +150,7 @@ Function ${PREFIX}CheckDataOwner
   Goto legacy_marker
   current_marker:
   StrCpy $0 "$INSTDIR\data\${MARKER}"
-  StrCpy $1 "${INSTALL_ID}"
+  StrCpy $1 "${APP}"
   Call ${PREFIX}CheckOwnerMarker
   IfErrors invalid
   StrCpy $3 1
@@ -267,16 +270,14 @@ Section
   ; Recheck after directory selection, including silent and /D installs.
   Call CheckInstallationPath
   IfErrors conflict
-  ReadRegStr $0 HKCU "${REGKEY}" "InstallLocation"
-  ${If} $LegacyFound == 1
-    ${If} $0 != ""
-      StrCmp $ExistingDir $0 0 conflict
-    ${Else}
-      StrCmp $ExistingDir $LegacyDir 0 conflict
-    ${EndIf}
-  ${Else}
-    StrCmp $ExistingDir $0 0 conflict
-  ${EndIf}
+  Push $ExistingDir
+  Push $Registration
+  Call DetectInstall
+  Pop $0
+  StrCmp $Registration $0 0 conflict
+  Pop $0
+  StrCmp $ExistingDir $0 0 conflict
+  StrCmp $INSTDIR $ClassicDir conflict
   StrCmp $ExistingDir "" +2
   StrCmp $ExistingDir $INSTDIR 0 conflict
   ClearErrors
@@ -295,11 +296,7 @@ Section
   !insertmacro CheckPayload "$INSTDIR\marketplace.json"
   ; Older installers did not own this name. Never replace a pre-existing user file.
   IfFileExists "$INSTDIR\marketplace.json" 0 data
-  ReadRegDWORD $0 HKCU "${REGKEY}" "MarketPayload"
-  ${If} $0 != 1
-  ${AndIf} $LegacyFound == 1
-    ReadRegDWORD $0 HKCU "${LEGACY_REGKEY}" "MarketPayload"
-  ${EndIf}
+  ReadRegDWORD $0 HKCU "$Registration" "MarketPayload"
   StrCmp $0 1 0 conflict
   data:
   ClearErrors
@@ -314,7 +311,7 @@ Section
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\data\${MARKER}", i 0x40000000, i 0, p 0, i 1, i 0x80, p 0) p.r1'
   StrCmp $1 -1 conflict
   ClearErrors
-  FileWrite $1 "${INSTALL_ID}"
+  FileWrite $1 "${APP}"
   FileClose $1
   IfErrors conflict
   verify:
@@ -356,7 +353,7 @@ Section
   Goto conflict
   market_ready:
   WriteRegDWORD HKCU "${REGKEY}" "MarketPayload" 1
-  WriteRegStr HKCU "${REGKEY}" "DisplayName" "${APP}"
+  WriteRegStr HKCU "${REGKEY}" "DisplayName" "${APP} (GPUI)"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\${EXE_NAME}"
@@ -366,9 +363,20 @@ Section
   IfErrors conflict
   ; Re-register as CLI-Manager only after the new installation is complete.
   ; The old data marker is preserved as a verified read-only migration source.
-  StrCmp $LegacyFound 1 0 +2
-  DeleteRegKey HKCU "${LEGACY_REGKEY}"
   Call RegisterIntegration
+  ; Only retire an earlier GPUI registration if it still belongs to this path.
+  ${If} $LegacyDir == $INSTDIR
+    ReadRegStr $0 HKCU "${LEGACY_REGKEY}" "InstallLocation"
+    StrCmp $0 $INSTDIR 0 conflict
+    DeleteRegKey HKCU "${LEGACY_REGKEY}"
+  ${EndIf}
+  ${If} $SharedDir == $INSTDIR
+    ReadRegStr $0 HKCU "${SHARED_REGKEY}" "InstallLocation"
+    StrCmp $0 $INSTDIR 0 conflict
+    ReadRegDWORD $0 HKCU "${SHARED_REGKEY}" "MarketPayload"
+    StrCmp $0 1 0 conflict
+    DeleteRegKey HKCU "${SHARED_REGKEY}"
+  ${EndIf}
   ${If} $Passive == 1
   ${OrIf} ${Silent}
     Call DesktopLink
@@ -401,6 +409,7 @@ Function un.RemoveDataTree
     StrCmp $3 "." next
     StrCmp $3 " " next
     StrCmp "$0\$2" "$INSTDIR\data\${MARKER}" next
+    StrCmp "$0\$2" "$INSTDIR\data\${LEGACY_MARKER}" next
     StrLen $3 "$0\$2"
     IntCmp $3 1000 next +1 next
     System::Call 'kernel32::GetFileAttributesW(w "$0\$2") i.r3'
@@ -433,7 +442,9 @@ Function un.FinishDataRemoval
   Call un.CheckDataOwner
   IfErrors retained
   !insertmacro CheckContents "$INSTDIR\data" "${MARKER}" "${LEGACY_MARKER}" 0 retained
+  IfFileExists "$INSTDIR\data\${MARKER}" 0 +2
   Delete "$INSTDIR\data\${MARKER}"
+  IfFileExists "$INSTDIR\data\${LEGACY_MARKER}" 0 +2
   Delete "$INSTDIR\data\${LEGACY_MARKER}"
   RMDir "$INSTDIR\data"
   IfErrors retained

@@ -51,6 +51,73 @@ Function SelectDrive
   Push ""
 FunctionEnd
 
+!macro Candidate KEY DIR
+  ReadRegStr ${DIR} HKCU "${KEY}" "InstallLocation"
+  ${If} ${DIR} == ""
+    ClearErrors
+    EnumRegValue $0 HKCU "${KEY}" 0
+    IfErrors +2
+    Goto invalid
+  ${Else}
+    ReadRegStr $0 HKCU "${KEY}" "DisplayVersion"
+    StrCmp $0 "" invalid
+    ${If} $ExistingDir != ""
+    ${AndIf} $ExistingDir != ${DIR}
+      StrCpy $LegacyDir ${DIR}
+      MessageBox MB_ICONSTOP|MB_OK "$(MultipleInstalls)" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+    ; A registration alone does not authorize replacing existing files.
+    StrCpy $INSTDIR ${DIR}
+    Call CheckInstallationPath
+    IfErrors invalid
+    Call CheckDataOwner
+    IfErrors invalid
+    ${If} $ExistingDir == ""
+      StrCpy $ExistingDir ${DIR}
+      StrCpy $Registration "${KEY}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Function DetectInstall
+  Push $INSTDIR
+  StrCpy $ExistingDir ""
+  StrCpy $Registration ""
+  StrCpy $ClassicDir ""
+  StrCpy $SharedDir ""
+  !insertmacro Candidate "${REGKEY}" $R7
+  !insertmacro Candidate "${LEGACY_REGKEY}" $LegacyDir
+  ; 1.5.15 shared its key with Tauri. Only GPUI wrote MarketPayload AND
+  ; a verified data marker. Never take over the classic registration.
+  ClearErrors
+  ReadRegDWORD $0 HKCU "${SHARED_REGKEY}" "MarketPayload"
+  ${IfNot} ${Errors}
+    StrCmp $0 1 0 invalid
+    !insertmacro Candidate "${SHARED_REGKEY}" $SharedDir
+  ${Else}
+    ReadRegStr $ClassicDir HKCU "${SHARED_REGKEY}" "InstallLocation"
+    StrCpy $0 $ClassicDir 1
+    StrCpy $1 $ClassicDir 1 -1
+    ${If} $0 == '"'
+    ${AndIf} $1 == '"'
+      StrCpy $ClassicDir $ClassicDir -1 1
+    ${EndIf}
+    ${If} $ClassicDir != ""
+      GetFullPathName $ClassicDir "$ClassicDir"
+      StrCmp $ClassicDir $ExistingDir invalid
+    ${EndIf}
+  ${EndIf}
+  Pop $INSTDIR
+  ClearErrors
+  Return
+  invalid:
+  MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
+  SetErrorLevel 2
+  Abort
+FunctionEnd
+
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP|MB_OK "$(Unsupported)" /SD IDOK
@@ -61,38 +128,7 @@ Function .onInit
   !insertmacro Flag "UPDATE" $Update
   !insertmacro Flag "NS" $NoLinks
   !insertmacro Flag "R" $RunAfter
-  StrCpy $LegacyFound 0
-  StrCpy $LegacyDir ""
-  ReadRegStr $LegacyDir HKCU "${LEGACY_REGKEY}" "InstallLocation"
-  ${If} $LegacyDir == ""
-    ReadRegStr $0 HKCU "${LEGACY_REGKEY}" "DisplayName"
-    ${If} $0 != ""
-      MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
-      SetErrorLevel 2
-      Abort
-    ${EndIf}
-  ${EndIf}
-  ${If} $LegacyDir != ""
-    StrCpy $LegacyFound 1
-    ReadRegStr $0 HKCU "${LEGACY_REGKEY}" "DisplayVersion"
-    ${If} $0 == ""
-      MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
-      SetErrorLevel 2
-      Abort
-    ${EndIf}
-  ${EndIf}
-  ReadRegStr $ExistingDir HKCU "${REGKEY}" "InstallLocation"
-  ${If} $ExistingDir != ""
-  ${AndIf} $LegacyFound == 1
-  ${AndIf} $ExistingDir != $LegacyDir
-    MessageBox MB_ICONSTOP|MB_OK "$(MultipleInstalls)" /SD IDOK
-    SetErrorLevel 2
-    Abort
-  ${EndIf}
-  ${If} $ExistingDir == ""
-  ${AndIf} $LegacyFound == 1
-    StrCpy $ExistingDir $LegacyDir
-  ${EndIf}
+  Call DetectInstall
   ${If} $ExistingDir != ""
     ${If} $INSTDIR != ""
     ${AndIf} $INSTDIR != $ExistingDir
@@ -101,14 +137,7 @@ Function .onInit
       Abort
     ${EndIf}
     StrCpy $INSTDIR $ExistingDir
-    ${If} $LegacyFound == 1
-      ReadRegStr $InstalledVersion HKCU "${REGKEY}" "DisplayVersion"
-      ${If} $InstalledVersion == ""
-        ReadRegStr $InstalledVersion HKCU "${LEGACY_REGKEY}" "DisplayVersion"
-      ${EndIf}
-    ${Else}
-      ReadRegStr $InstalledVersion HKCU "${REGKEY}" "DisplayVersion"
-    ${EndIf}
+    ReadRegStr $InstalledVersion HKCU "$Registration" "DisplayVersion"
     ${VersionCompare} "${VERSION}" "$InstalledVersion" $Comparison
     ${If} $Comparison == 2
       ${If} ${Silent}
@@ -168,6 +197,10 @@ Function Maintenance
   ${NSD_Check} $0
   ${NSD_CreateRadioButton} 0 64u 100% 22u "$1"
   Pop $Alternative
+  ; Migrate in place first. The new uninstaller only owns the GPUI key.
+  ${If} $Registration != "${REGKEY}"
+    ShowWindow $Alternative ${SW_HIDE}
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 

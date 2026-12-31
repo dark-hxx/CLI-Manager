@@ -26,6 +26,7 @@ class Sandbox:
         self.root = root.resolve()
         self.base = "Software\\CLI-ManagerQA_" + uuid.uuid4().hex
         self.key = self.base + r"\Uninstall"
+        self.shared_key = self.base + r"\Classic"
         self.legacy_key = self.base + r"\LegacyUninstall"
         self.start = root / "Start" / "CLI-Manager.lnk"
         self.desktop = root / "Desktop.lnk"
@@ -37,6 +38,7 @@ class Sandbox:
         script = (source / "windows.nsi").read_text(encoding="utf-8")
         for field, value in [
             ("REGKEY", self.key),
+            ("SHARED_REGKEY", self.shared_key),
             ("LEGACY_REGKEY", self.legacy_key),
             ("VERB", self.base + r"\Explorer"),
             ("LINK_DIR", self.start.parent),
@@ -86,6 +88,7 @@ class Sandbox:
         assert (result.returncode == 0) == success, result.returncode
         if success:
             assert self.read("InstallLocation") == str(self.target)
+            assert self.read("DisplayName") == "CLI-Manager (GPUI)"
             assert self.read("MarketPayload") == 1
             assert (self.target / MARKET.name).read_bytes() == MARKET.read_bytes()
             current_marker = self.target / "data/.cli-manager-install-data"
@@ -95,7 +98,7 @@ class Sandbox:
             else:
                 assert current_marker.read_bytes() == b"CLI-Manager"
             for path, arg in [(r"\shell", "%1"), (r"\Background\shell", "%V")]:
-                value = self.read("", r"\Explorer" + path + r"\CLI-Manager\command")
+                value = self.read("", r"\Explorer" + path + r"\CLI-Manager-GPUI\command")
                 assert value == f'"{self.target}\\cli-manager.exe" --open-terminal "{arg}\\."', value
 
     def uninstall(self):
@@ -106,7 +109,7 @@ class Sandbox:
         assert not self.read("InstallLocation") and not (self.target / "cli-manager.exe").exists()
         assert not (self.target / MARKET.name).exists()
         for path in (r"\shell", r"\Background\shell"):
-            assert not self.read("", r"\Explorer" + path + r"\CLI-Manager\command")
+            assert not self.read("", r"\Explorer" + path + r"\CLI-Manager-GPUI\command")
 
     def cleanup(self):
         # Delete empty QA parents only, never application keys.
@@ -153,6 +156,28 @@ def smoke(qa):
     qa.uninstall()
     assert not qa.start.exists() and data.read_bytes() == b"preserve"
 
+    # A classic installation may use a quoted path. Never write its key or verb.
+    classic = qa.root / "Classic"
+    classic.mkdir()
+    exe = classic / "cli-manager.exe"
+    exe.write_bytes(b"classic")
+    verb = r"\Explorer\shell\CLI-Manager\command"
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, qa.shared_key, 0,
+                            winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, f'"{classic}"')
+        winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, "1.5.4")
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, qa.base + verb, 0,
+                            winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, f'"{exe}"')
+
+    # A classic-only registration cannot redirect a fresh install.
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, qa.shared_key, 0,
+                        winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, f'"{qa.target}"')
+        qa.install(success=False)
+        assert not qa.read("InstallLocation")
+        winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, f'"{classic}"')
+
     # Simulate a prior FarDock-branded install at this same location.
     qa.install()
     data_dir = qa.target / "data"
@@ -169,10 +194,34 @@ def smoke(qa):
         for name, (value, value_type) in values.items():
             winreg.SetValueEx(key, name, 0, value_type, value)
     winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, qa.key, winreg.KEY_WOW64_64KEY)
+    old_verb = r"\Explorer\shell\FarDock\command"
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, qa.base + old_verb, 0,
+                            winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, f'"{qa.target}\\cli-manager.exe" --open-terminal "%1\\."')
     qa.install("/UPDATE")
+    assert qa.read("", old_verb) is None
     assert qa.read("InstallLocation") == str(qa.target)
-    assert qa.read("", r"\LegacyUninstall") is None
+    assert qa.read("InstallLocation", r"\LegacyUninstall") is None
     assert legacy_marker.read_bytes() == b"FarDock" and not current_marker.exists()
+    qa.uninstall()
+
+    assert qa.read("InstallLocation", r"\Classic") == f'"{classic}"'
+    assert qa.read("", verb) == f'"{exe}"' and exe.read_bytes() == b"classic"
+    for key in (qa.base + verb, qa.base + verb.rsplit("\\", 1)[0], qa.shared_key):
+        winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, key, winreg.KEY_WOW64_64KEY)
+
+    # A GPUI 1.5.15 registration instead: both its marker and payload must match.
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, qa.shared_key, 0,
+                            winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, str(qa.target))
+        winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, "1.5.15")
+        winreg.SetValueEx(key, "MarketPayload", 0, winreg.REG_DWORD, 1)
+    legacy_marker.write_bytes(b"invalid")
+    qa.install("/UPDATE", success=False)
+    assert qa.read("InstallLocation", r"\Classic") == str(qa.target)
+    legacy_marker.write_bytes(b"FarDock")
+    qa.install("/UPDATE")
+    assert qa.read("InstallLocation", r"\Classic") is None
     qa.uninstall()
 
     # Distinct current and legacy paths are ambiguous; reject without mutation.
@@ -203,5 +252,7 @@ def smoke(qa):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
         qa = Sandbox(Path(tmp))
-        smoke(qa)
-        qa.cleanup()
+        try:
+            smoke(qa)
+        finally:
+            qa.cleanup()

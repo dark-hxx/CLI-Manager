@@ -1,5 +1,5 @@
-LangString VerbLabel ${LANG_ENGLISH} "Open in ${APP}"
-LangString VerbLabel ${LANG_SIMPCHINESE} "在 ${APP} 中打开"
+LangString VerbLabel ${LANG_ENGLISH} "Open in ${APP} (GPUI)"
+LangString VerbLabel ${LANG_SIMPCHINESE} "在 ${APP} (GPUI) 中打开"
 LangString CloseApp ${LANG_ENGLISH} "${APP} is running. Request a normal exit and save the session? Confirm any unsaved files in the app. Nothing will be forced closed."
 LangString CloseApp ${LANG_SIMPCHINESE} "${APP} 正在运行。是否请求正常退出并保存会话？如有未保存的文件，请在应用内确认。不会强制结束进程。"
 LangString IntegrationError ${LANG_ENGLISH} "A shortcut or Explorer entry could not be created. Unrelated entries have been left unchanged."
@@ -141,6 +141,17 @@ FunctionEnd
   IfErrors failed
 !macroend
 
+!macro RemoveEntry KEY ARG
+  ReadRegStr $0 HKCU "${KEY}\command" ""
+  ${If} $0 == '"$INSTDIR\${EXE_NAME}" --open-terminal "${ARG}\."'
+    DeleteRegValue HKCU "${KEY}\command" ""
+    DeleteRegKey /ifempty HKCU "${KEY}\command"
+    DeleteRegValue HKCU "${KEY}" ""
+    DeleteRegValue HKCU "${KEY}" "Icon"
+    DeleteRegKey /ifempty HKCU "${KEY}"
+  ${EndIf}
+!macroend
+
 Function RegisterIntegration
   ${If} $NoLinks != 1
   ${AndIf} $Update != 1
@@ -155,22 +166,19 @@ Function RegisterIntegration
   ${EndIf}
   !insertmacro ExplorerEntry "${VERB}\shell\${INSTALL_ID}" "%1"
   !insertmacro ExplorerEntry "${VERB}\Background\shell\${INSTALL_ID}" "%V"
+  ${If} $LegacyDir == $INSTDIR
+    !insertmacro RemoveEntry "${VERB}\shell\${LEGACY_INSTALL_ID}" "%1"
+    !insertmacro RemoveEntry "${VERB}\Background\shell\${LEGACY_INSTALL_ID}" "%V"
+  ${EndIf}
+  ${If} $SharedDir == $INSTDIR
+    !insertmacro RemoveEntry "${VERB}\shell\${APP}" "%1"
+    !insertmacro RemoveEntry "${VERB}\Background\shell\${APP}" "%V"
+  ${EndIf}
   System::Call 'shell32::SHChangeNotify(i 0x08000000,i 0,p 0,p 0)'
   Return
   failed:
   MessageBox MB_ICONEXCLAMATION|MB_OK "$(IntegrationError)" /SD IDOK
 FunctionEnd
-
-!macro RemoveEntry KEY ARG
-  ReadRegStr $0 HKCU "${KEY}\command" ""
-  ${If} $0 == '"$INSTDIR\${EXE_NAME}" --open-terminal "${ARG}\."'
-    DeleteRegValue HKCU "${KEY}\command" ""
-    DeleteRegKey /ifempty HKCU "${KEY}\command"
-    DeleteRegValue HKCU "${KEY}" ""
-    DeleteRegValue HKCU "${KEY}" "Icon"
-    DeleteRegKey /ifempty HKCU "${KEY}"
-  ${EndIf}
-!macroend
 
 Function un.RemoveIntegration
   StrCmp $Update 1 done
