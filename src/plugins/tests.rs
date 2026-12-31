@@ -1668,6 +1668,27 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     assert!(record.label != "clim-host", "host name fell back");
     assert!(!devices.contains("clim-desktop"), "{devices}");
 
+    // 4d. The sidebar renames the host; an empty name brings the computer name back.
+    let computer = record.label.clone();
+    for (name, expected) in [("Build box", "Build box"), ("", computer.as_str())] {
+        bridge.call(
+            "workspace.rename_host",
+            serde_json::json!({ "hostId": host_id, "name": name }),
+            Duration::from_secs(5),
+        )?;
+        let v = bridge.call(
+            "workspace.list_hosts",
+            serde_json::json!({}),
+            Duration::from_secs(5),
+        )?;
+        let host = v["hosts"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|h| h["hostId"] == host_id.as_str()))
+            .expect("renamed host stays listed");
+        assert_eq!(host["label"], expected);
+        assert_eq!(host["state"], "online");
+    }
+
     // 5. Open remote terminal, verify shell output, attach 2nd reader, and test takeover.
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
     // 5a. Explicit read_only=true terminal must attach as non-writable Reader even when alone.

@@ -1,3 +1,16 @@
+# Windows · 2026-12-31 · 远程记录多条显示与主机改名（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，代码提交 `0a3e457f`。
+  - 宿主：新增能力 `ui.panel.records.v1`（每卡 32 行、控件与按钮合计 200）；记录行内联改名；侧栏「远程主机」右键「重命名」；改名后同步已打开标签的主机名。
+  - `clim-remote` 0.1.1：每张记录卡最多 20 台；自定义名称与电脑名分开保存；新增 `workspace.rename_host`。
+- **自动化验证**（在该提交的干净工作树上，附加本次 E2E 断言）：
+  - 宿主全量单测：**1115 通过、0 失败、26 忽略**。与 release 构建、E2E 同时运行时 `bridge_stress_keeps_main_rpc_ping_fast_and_tracks_v2_terminals` 曾超时一次，构建结束后全量复跑及单独 3 次均通过。
+  - `clim-remote`：`cargo test` **38 通过**，`cargo clippy --locked --all-targets -- -D warnings` 通过；两边 `cargo fmt --check` 通过。
+  - `plugin.py check / smoke --command manage / pack`：通过。
+  - 跨进程 E2E（新增改名、留空恢复电脑名断言）：**通过**。
+  - `scripts/package.ps1 -Profile release`：通过，含安装包与便携包校验。
+- **未验项**：实窗点击与截图、双机联调、macOS/Linux。宿主 clippy 的原有告警未处理，本次改动行没有新增。
+
 # Windows · 2026-12-30 · 被控记录与主控记录的显示（TEMP）
 
 - **范围**：分支 `feat/lan-remote-plugin`，未提交。
