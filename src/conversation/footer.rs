@@ -453,6 +453,13 @@ impl Workspace {
                     )
                     .when(can_compact, |el| {
                         el.on_click(cx.listener(move |ui, _, _, cx| {
+                            if ui.chat(id).is_some_and(|v| v.screen.is_confirming()) {
+                                ui.show(
+                                    ui.t("请先确认上面的提示", "Confirm the prompt above first"),
+                                    cx,
+                                );
+                                return;
+                            }
                             if ui.chat(id).is_some_and(|v| v.screen.is_asking()) {
                                 ui.show(
                                     ui.t("请先回答上面的问题", "Answer the question above first"),

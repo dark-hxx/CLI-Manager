@@ -284,7 +284,7 @@ impl View {
     /// 模型与强度读不到时沿用上一次的。Codex 换到 Max、Ultra 时，用约两秒的动画盖住状态行；
     /// Claude Code 只在启动标题里写模型，会被滚走，强度也只显示几秒。
     fn keep_footer(&mut self, screen: &mut Screen, live: bool) {
-        if screen.menu.is_some() || screen.is_asking() {
+        if screen.waiting_user() {
             return;
         }
         let (engine, context) = &mut self.footer;
@@ -407,8 +407,7 @@ impl View {
 
     /// 记录、屏幕与 Hook 三处线索合成一个结论。
     fn busy(&self, started: i64, hook: Option<Event>) -> bool {
-        if !self.alive || self.screen.menu.is_some() || self.screen.is_asking() || self.screen.idle
-        {
+        if !self.alive || self.screen.waiting_user() || self.screen.idle {
             return false;
         }
         if self.screen.busy || self.screen.compacting {
@@ -756,8 +755,7 @@ impl Workspace {
                             view.working
                                 || view.sending
                                 || view.pending.is_some()
-                                || view.screen.menu.is_some()
-                                || view.screen.is_asking()
+                                || view.screen.waiting_user()
                         })
                     });
                     let pace = if matches!(busy, Ok(true)) {
@@ -814,6 +812,7 @@ impl Workspace {
         if view.sending {
             // 刚填进输入行的编号清单看起来也像菜单。
             screen.menu = None;
+            screen.confirm = None;
         }
         let at = Instant::now();
         let logged = view.snapshot.as_ref().and_then(Snapshot::last_at);
@@ -822,7 +821,7 @@ impl Workspace {
         if cli.animates() || !cli.live() {
             view.keep_footer(&mut screen, cli.live());
         }
-        view.begun |= screen.ready || screen.busy || screen.is_asking() || screen.menu.is_some();
+        view.begun |= screen.ready || screen.busy || screen.waiting_user();
         let booting = view.alive && view.snapshot.is_none() && view.identity.booting(at);
         let mut changed = std::mem::replace(&mut view.booting, booting) != booting;
         changed |= turned;
@@ -1161,16 +1160,21 @@ impl Workspace {
         let tab = self.tab(id)?;
         let session = tab.session().filter(|s| s.id == owner && s.writable())?;
         let (lines, cursor) = session.screen();
-        let menu = cli::adapter(tab.tool)?.screen(&lines, cursor).menu;
+        let screen = cli::adapter(tab.tool)?.screen(&lines, cursor);
         // 正在向提问输入框提交回答且文字已写入：行内输入会把该项文字替换成刚填的内容，仍需发出回车。
         if answering && typed.is_some() {
             return Some(session);
         }
+        if screen.confirm.is_some() {
+            return None;
+        }
         // 输入行里正是刚填入的文字时，不算菜单。
-        menu.is_none_or(|menu| {
-            typed.is_some_and(|text| menu.choices.iter().all(|c| text.contains(&c.label)))
-        })
-        .then_some(session)
+        screen
+            .menu
+            .is_none_or(|menu| {
+                typed.is_some_and(|text| menu.choices.iter().all(|c| text.contains(&c.label)))
+            })
+            .then_some(session)
     }
 
     fn chat_refused(&mut self, id: u64, alive: bool, text: String, cx: &mut Context<Self>) {
@@ -1205,11 +1209,13 @@ impl Workspace {
         let Some(view) = self.chat(id) else {
             return false;
         };
-        if view.screen.menu.is_some() || !view.alive {
-            let message = if view.alive {
-                self.t("请先回答上面的问题", "Answer the question above first")
-            } else {
+        if !view.alive || view.screen.menu.is_some() || view.screen.is_confirming() {
+            let message = if !view.alive {
                 self.t("CLI 已退出，无法发送", "The CLI has exited")
+            } else if view.screen.is_confirming() {
+                self.t("请先确认上面的提示", "Confirm the prompt above first")
+            } else {
+                self.t("请先回答上面的问题", "Answer the question above first")
             };
             self.show(message, cx);
             return false;
@@ -1403,6 +1409,49 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn confirmed_screen(
+        &mut self,
+        id: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<(crate::cli::screen::Confirm, TermMode)> {
+        let view = self.chat(id)?;
+        let shown = view.screen.confirm.clone().filter(|_| view.alive)?;
+        let tab = self.tab(id)?;
+        let session = tab.session()?;
+        let (lines, cursor) = session.screen();
+        let current = cli::adapter(tab.tool).and_then(|cli| cli.screen(&lines, cursor).confirm);
+        if current.as_ref() != Some(&shown) {
+            self.show(
+                self.t(
+                    "终端内容已变化，请重新确认",
+                    "The terminal changed. Confirm again.",
+                ),
+                cx,
+            );
+            return None;
+        }
+        Some((shown, session.mode()))
+    }
+
+    pub(super) fn chat_confirm_continue(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((_, mode)) = self.confirmed_screen(id, cx) else {
+            return;
+        };
+        if let Some(session) = self.session(id) {
+            session.input(enter(mode));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn chat_confirm_cancel(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((shown, _)) = self.confirmed_screen(id, cx) else {
+            return;
+        };
+        if shown.cancelable {
+            self.chat_press(id, "escape", cx);
+        }
     }
 
     /// 从手动填写状态返回选项列表，或取消纯自由问答。

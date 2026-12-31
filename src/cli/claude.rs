@@ -122,28 +122,31 @@ impl Cli for Claude {
                     back: Back::Move(menu.selected > 0),
                 });
             }
-        } else if !frame.empty(&INPUT, &FOOTER)
-            && !frame
+        } else if !frame.empty(&INPUT, &FOOTER) {
+            if !frame
                 .shown
                 .iter()
                 .take(4)
                 .any(|s| screen::INPUT_FOOTER.is_match(s) || screen::is_busy(s))
-            && frame.shown.iter().take(3).any(|s| screen::HINT.is_match(s))
-            && let Some(anchor) = lines.iter().rposition(|line| {
-                let text = screen::unbox(line).1;
-                !screen::OPTION.is_match(text) && ANSWER_BOX.is_match(text)
-            })
-        {
-            let (context, title, has_options) = screen::asking_prompt(lines, anchor);
-            frame.asking = Some(Asking {
-                context,
-                title,
-                back: if has_options {
-                    Back::Escape
-                } else {
-                    Back::Cancel
-                },
-            });
+                && frame.shown.iter().take(3).any(|s| screen::HINT.is_match(s))
+                && let Some(anchor) = lines.iter().rposition(|line| {
+                    let text = screen::unbox(line).1;
+                    !screen::OPTION.is_match(text) && ANSWER_BOX.is_match(text)
+                })
+            {
+                let (context, title, has_options) = screen::asking_prompt(lines, anchor);
+                frame.asking = Some(Asking {
+                    context,
+                    title,
+                    back: if has_options {
+                        Back::Escape
+                    } else {
+                        Back::Cancel
+                    },
+                });
+            } else {
+                frame.confirm = screen::confirm(lines);
+            }
         }
         let ready = frame.empty(&INPUT, &FOOTER);
         let mode = frame

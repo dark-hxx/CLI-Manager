@@ -269,6 +269,15 @@ fn busy_needs_fresh_evidence_from_this_run() {
         back: crate::cli::screen::Back::Escape,
     });
     assert!(!view.busy(millis(START), None));
+    // 等待按键确认提示时同样不算忙，即便日志仍停在工具调用中。
+    view.screen.asking = None;
+    view.screen.confirm = Some(crate::cli::screen::Confirm {
+        title: "Notice".into(),
+        detail: "Detail".into(),
+        hint: "enter to continue · esc to cancel".into(),
+        cancelable: true,
+    });
+    assert!(!view.busy(millis(START), None));
     // Antigravity 中断后不写记录，以画面为准。
     view.screen = Screen {
         idle: true,

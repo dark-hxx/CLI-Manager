@@ -58,6 +58,19 @@ impl Menu {
     }
 }
 
+/// 终端正停在按确认键继续（或按 Esc 取消）的提示界面。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Confirm {
+    /// 提示标题（通常是第一段）。
+    pub(crate) title: String,
+    /// 标题下方的详细说明正文（保留分段）。
+    pub(crate) detail: String,
+    /// 终端底部原始按键提示。
+    pub(crate) hint: String,
+    /// 提示中是否包含可按 Esc 取消/返回/跳过。
+    pub(crate) cancelable: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Engine {
     pub(crate) model: String,
@@ -67,6 +80,7 @@ pub(crate) struct Engine {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Screen {
     pub(crate) menu: Option<Menu>,
+    pub(crate) confirm: Option<Confirm>,
     pub(crate) busy: bool,
     pub(crate) compacting: bool,
     /// 空的输入行，下方是该 CLI 自己的提示。
@@ -90,6 +104,15 @@ pub(crate) struct Screen {
 impl Screen {
     pub(crate) fn is_asking(&self) -> bool {
         self.asking.is_some()
+    }
+
+    pub(crate) fn is_confirming(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    /// 终端正停在需要用户交互确认、选择或输入的界面。
+    pub(crate) fn waiting_user(&self) -> bool {
+        self.menu.is_some() || self.confirm.is_some() || self.asking.is_some()
     }
 }
 
@@ -123,6 +146,21 @@ pub(super) static COMPACTING: LazyLock<Regex> = LazyLock::new(|| {
 /// 输入行下方才有的提示。选择菜单会占用输入行，不会和它们同时出现。
 pub(super) static INPUT_FOOTER: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\? for shortcuts|shift\+tab to cycle|\bfor agents\b|\bcontext left\b")
+});
+static CONFIRM_ENTER: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)(?:^|(?:[·•|/]|\s{2,}|\bor|\band)\s+)(?:press\s+)?(?:(?:enter|return)\s+(?:to\s+)?(?:continue|confirm|proceed|accept|acknowledge|dismiss|retry|close)|any\s+key\s+to\s+continue)(?:\s*(?:…|\.{3}))?(?:\s*$|\s*(?:[·•|/]|\s{2,}|\bor\b|\band\b))",
+    )
+});
+static CONFIRM_CANCEL: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)(?:^|(?:[·•|/]|\s{2,}|\bor|\band)\s+)(?:press\s+)?esc(?:ape)?\s+(?:to\s+)?(?:cancel|back|go\s+back|return|skip|reject|dismiss|close|quit|exit)\b",
+    )
+});
+static CONFIRM_EXCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)↑|↓|←|→|\bnavigate\b|\btoggle\b|\bselect\b|\bcomplete\b|\bsubmit\b|\bsave\b|\bshortcuts\b|\bshift\+tab\b|\bfor agents\b|\bcontext left\b",
+    )
 });
 
 /// 正在运行的提示行；带有回车提交/选择说明的问答页脚（如 `enter to submit answer | esc to interrupt`）不算忙。
@@ -344,20 +382,97 @@ pub(super) fn menu(lines: &[String]) -> Option<Menu> {
     })
 }
 
+/// 底部不带选项列表的按键确认/继续提示（如 `enter to continue · esc to cancel`）。
+pub(super) fn confirm(lines: &[String]) -> Option<Confirm> {
+    let rows: Vec<_> = lines.iter().map(|line| unbox(line)).collect();
+    let end = rows.iter().rposition(|(_, s)| !s.is_empty())? + 1;
+    let mut below_non_empty = 0usize;
+    let mut found_hint = None;
+    for row in (end.saturating_sub(5)..end).rev() {
+        let (_, text) = rows[row];
+        if text.is_empty() || RULE.is_match(text) {
+            continue;
+        }
+        if INPUT_FOOTER.is_match(text)
+            || is_busy(text)
+            || text.starts_with(['❯', '›', '»', '⏵', '⏸'])
+            || text == ">"
+            || text.starts_with("> ")
+        {
+            return None;
+        }
+        if !HISTORY.is_match(text)
+            && text.chars().count() <= 120
+            && CONFIRM_ENTER.is_match(text)
+            && !CONFIRM_EXCLUDE.is_match(text)
+        {
+            found_hint = Some((row, text));
+            break;
+        }
+        below_non_empty += 1;
+        if below_non_empty > 1 {
+            break;
+        }
+    }
+    let (hint_row, hint_text) = found_hint?;
+    if options_above(lines, hint_row).is_some() {
+        return None;
+    }
+    let floor = hint_row.saturating_sub(36);
+    let mut above: Vec<&str> = Vec::new();
+    for &(indent, text) in rows[floor..hint_row].iter().rev() {
+        if indent == 0 && HISTORY.is_match(text) {
+            break;
+        }
+        if text.is_empty() || RULE.is_match(text) {
+            if above.iter().any(|s| !s.is_empty()) {
+                if RULE.is_match(text) {
+                    break;
+                }
+                above.push("");
+            }
+            continue;
+        }
+        above.push(text);
+    }
+    above.reverse();
+    let first = above.iter().position(|s| !s.is_empty())?;
+    let last = above.iter().rposition(|s| !s.is_empty())?;
+    let body = &above[first..=last];
+    let (title, detail) = match body.iter().position(|s| s.is_empty()) {
+        Some(split) => (
+            body[..split].join(" "),
+            body[split + 1..].join("\n").trim().to_owned(),
+        ),
+        None if body.len() <= 3 => (body.join(" "), String::new()),
+        None => (body[0].to_owned(), body[1..].join("\n").trim().to_owned()),
+    };
+    Some(Confirm {
+        title,
+        detail,
+        hint: hint_text.to_owned(),
+        cancelable: CONFIRM_CANCEL.is_match(hint_text),
+    })
+}
+
 /// 没有编号的菜单（例如是否信任目录）：下方有操作提示，上方一段连续选项。
 fn plain_menu(rows: &[(usize, &str)], end: usize) -> Option<Menu> {
     let hint = (end.saturating_sub(8)..end)
         .rev()
         .find(|&i| HINT.is_match(rows[i].1))?;
     let mut last = hint.checked_sub(1)?;
-    while rows[last].1.is_empty() {
+    while rows[last].1.is_empty() || RULE.is_match(rows[last].1) {
         last = last.checked_sub(1)?;
-        if hint - last > 2 {
+        if hint - last > 3 {
             return None;
         }
     }
     let mut first = last;
-    while first > 0 && !rows[first - 1].1.is_empty() && last - first < 9 {
+    while first > 0
+        && !rows[first - 1].1.is_empty()
+        && !RULE.is_match(rows[first - 1].1)
+        && last - first < 9
+    {
         first -= 1;
     }
     let block = &rows[first..=last];
@@ -429,6 +544,7 @@ pub(super) struct Frame<'a> {
     /// 光标下方的几行，提示与状态行在这里。
     pub(super) below: &'a [String],
     pub(super) menu: Option<Menu>,
+    pub(super) confirm: Option<Confirm>,
     pub(super) asking: Option<Asking>,
 }
 
@@ -446,6 +562,7 @@ pub(super) fn frame(lines: &[String], cursor: usize) -> Frame<'_> {
             .get(cursor + 1..(cursor + 7).min(lines.len()))
             .unwrap_or_default(),
         menu: menu(lines),
+        confirm: None,
         asking: None,
     }
 }
@@ -454,6 +571,7 @@ impl Frame<'_> {
     /// 输入行是空的，下方是这个 CLI 自己的提示。
     pub(super) fn empty(&self, input: &Regex, footer: &Regex) -> bool {
         self.menu.is_none()
+            && self.confirm.is_none()
             && self.asking.is_none()
             && input.is_match(self.at)
             && footer.is_match(&self.below.join("\n"))
@@ -461,11 +579,13 @@ impl Frame<'_> {
 
     pub(super) fn screen(self) -> Screen {
         let busy = self.shown.iter().any(|s| is_busy(s));
+        let waiting = self.menu.is_some() || self.confirm.is_some() || self.asking.is_some();
         Screen {
-            busy: busy && self.menu.is_none() && self.asking.is_none(),
+            busy: busy && !waiting,
             compacting: self.shown.iter().any(|s| COMPACTING.is_match(s)),
             context: context(self.below),
             menu: self.menu,
+            confirm: self.confirm,
             asking: self.asking,
             ..Screen::default()
         }
@@ -1105,5 +1225,132 @@ mod tests {
         assert_eq!(menu.choices[0].note, "current · 512K");
         assert_eq!(menu.levels, ["low", "medium", "high", "xhigh"]);
         assert_eq!((menu.selected, menu.level), (0, 2));
+    }
+
+    #[test]
+    fn claude_auto_mode_notice_confirm_is_detected() {
+        let text = concat!(
+            "  Stop hook failed\n",
+            "  └ cmdlet error\n\n",
+            "● 档案确认：广州华智正式 WMS 的 DBX 连接名是 广州华智正式WMS (172.16.50.23:1433, 库 estsh_mes_esdata, SQL Server)。按铁律先列出 DBX 连接全量核对名称，再执行只读查询。\n",
+            "  Calling dbx · waiting for auto mode check… (ctrl+o to expand)\n",
+            "────────────────────────────────────────────────────────────────────────────\n",
+            "We're changing auto mode to no longer charge for classifier requests in Claude Code.\n\n",
+            "However, this session isn't eligible because your requests go through ai-gw.estsh.com, which isn't compatible with this update.\n\n",
+            "Auto mode works for now, and its classifier requests will end by February 16, 2027. After that, in sessions like this one, actions that need a check ask you first or don't run.\n\n",
+            "To fix it and access the new version of auto mode, ask your gateway to implement: https://code.claude.com/docs/en/auto-mode-classifier-billing\n",
+            "enter to continue · esc to cancel\n",
+        );
+        let screen = read(Tool::Claude, &lines(text), 0);
+        assert!(screen.menu.is_none());
+        assert!(!screen.busy && !screen.ready);
+        let confirm = screen.confirm.expect("confirm should be detected");
+        assert_eq!(
+            confirm.title,
+            "We're changing auto mode to no longer charge for classifier requests in Claude Code."
+        );
+        assert!(confirm.detail.contains("ai-gw.estsh.com"));
+        assert!(
+            confirm
+                .detail
+                .contains("https://code.claude.com/docs/en/auto-mode-classifier-billing")
+        );
+        assert!(!confirm.detail.contains("Calling dbx"));
+        assert!(!confirm.detail.contains("档案确认"));
+        assert!(confirm.cancelable);
+    }
+
+    #[test]
+    fn confirm_variants_and_false_positive_guards() {
+        let press_enter = read(
+            Tool::Codex,
+            &lines(
+                "────────────\n\
+                 Rate limit updated.\n\n\
+                 Press enter to continue\n",
+            ),
+            0,
+        );
+        let confirm = press_enter.confirm.expect("codex press enter");
+        assert_eq!(confirm.title, "Rate limit updated.");
+        assert_eq!(confirm.detail, "");
+        assert!(!confirm.cancelable);
+
+        let boxed = read(
+            Tool::Claude,
+            &lines(
+                "╭───────────────────────────────────╮\n\
+                 │ Session migration notice          │\n\
+                 │                                   │\n\
+                 │ Your config will be upgraded.     │\n\
+                 │                                   │\n\
+                 │ Enter to confirm · Esc to cancel  │\n\
+                 ╰───────────────────────────────────╯\n",
+            ),
+            0,
+        );
+        let confirm = boxed.confirm.expect("boxed confirm");
+        assert_eq!(confirm.title, "Session migration notice");
+        assert_eq!(confirm.detail, "Your config will be upgraded.");
+        assert!(confirm.cancelable);
+
+        let agy_confirm = agy(
+            "{rule}\n\
+             Account status updated.\n\n\
+             Please review before continuing.\n\n\
+             enter Continue · esc Cancel\n\
+                              Gemini 4 Neon · high\n",
+        );
+        assert!(agy_confirm.menu.is_none() && !agy_confirm.busy && !agy_confirm.ready);
+        let confirm = agy_confirm.confirm.expect("agy confirm");
+        assert_eq!(confirm.title, "Account status updated.");
+        assert_eq!(confirm.detail, "Please review before continuing.");
+        assert!(confirm.cancelable);
+
+        let boxed_plain = read(
+            Tool::Claude,
+            &lines(
+                "╭───────────────────────────╮\n\
+                 │ Do you trust this folder? │\n\
+                 │                           │\n\
+                 │ ❯ Yes, proceed            │\n\
+                 │   No, exit                │\n\
+                 │ ───────────────────────── │\n\
+                 │ Enter to confirm          │\n\
+                 ╰───────────────────────────╯\n",
+            ),
+            0,
+        );
+        assert!(boxed_plain.confirm.is_none());
+        let menu = boxed_plain.menu.expect("boxed plain menu");
+        assert_eq!(menu.choices.len(), 2);
+        assert_eq!(menu.choices[0].label, "Yes, proceed");
+
+        for (tool, text) in [
+            (
+                Tool::Claude,
+                "Some output\nEnter to continue is shown at the bottom.\n",
+            ),
+            (Tool::Claude, "● Enter to continue\n"),
+            (
+                Tool::Claude,
+                "────────\n❯ \n────────\n  ? for shortcuts\n",
+            ),
+            (
+                Tool::Claude,
+                "Enter to continue\n✻ Thinking… (3s · esc to interrupt)\n",
+            ),
+            (
+                Tool::Agy,
+                "{rule}\n>\n{rule}\nesc to cancel                     Gemini 4 Neon · high\n",
+            ),
+            (
+                Tool::Agy,
+                "Choose:\n\n  > A\n    B\n\n  ↑/↓ Navigate · enter Continue\n          Gemini 4 Neon · high\n",
+            ),
+        ] {
+            let screen = read(tool, &lines(&text.replace("{rule}", RULE_LINE)), 0);
+            assert_eq!(screen.confirm, None, "{text}");
+        }
     }
 }

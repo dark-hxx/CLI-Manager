@@ -555,10 +555,15 @@ fn screen(lines: &[String]) -> Screen {
     } else {
         options(lines)
     };
+    let confirm = if boxed || asking.is_some() || menu.is_some() {
+        None
+    } else {
+        super::screen::confirm(lines)
+    };
     let completing = shown
         .iter()
         .any(|line| line.strip_prefix("> ").is_some_and(|s| s.starts_with('/')));
-    let settled = menu.is_none() && asking.is_none();
+    let settled = menu.is_none() && confirm.is_none() && asking.is_none();
     let ready = settled && keys == "? for shortcuts";
     Screen {
         ready,
@@ -584,6 +589,7 @@ fn screen(lines: &[String]) -> Screen {
         signed: false,
         asking,
         menu,
+        confirm,
     }
 }
 

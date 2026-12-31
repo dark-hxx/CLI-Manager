@@ -278,7 +278,7 @@ impl Workspace {
         };
         let pet = &view.pet;
         let still = self.still(cx);
-        let asking = view.screen.menu.is_some() || view.screen.is_asking();
+        let asking = view.screen.waiting_user();
         let mood = match (asking, view.working) {
             (true, _) => Mood::Asking,
             (_, true) => Mood::Working,

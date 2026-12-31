@@ -195,6 +195,8 @@ impl Cli for Codex {
                         back: Back::Move(menu.selected > 0),
                     });
                 }
+            } else {
+                frame.confirm = screen::confirm(lines);
             }
         }
         let engine = screen::engine(frame.below, &ENGINE);

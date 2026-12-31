@@ -71,8 +71,7 @@ impl View {
             && !self.booting
             && !self.paused
             && !self.sending
-            && self.screen.menu.is_none()
-            && !self.screen.is_asking();
+            && !self.screen.waiting_user();
         let over = !busy
             && self.pending.is_none()
             && self.idle_since.is_none_or(|at| at.elapsed() >= SETTLED);
@@ -155,12 +154,7 @@ impl Workspace {
         let Some(view) = self.chat_mut(id) else {
             return;
         };
-        if act == Act::Send
-            && (view.booting
-                || view.sending
-                || view.screen.menu.is_some()
-                || view.screen.is_asking())
-        {
+        if act == Act::Send && (view.booting || view.sending || view.screen.waiting_user()) {
             return;
         }
         let Some(index) = view.queue.iter().position(|q| q.id == item) else {
@@ -187,8 +181,7 @@ impl Workspace {
     ) -> Option<Stateful<Div>> {
         if !view.working
             || view.composer.blank()
-            || view.screen.is_asking()
-            || view.screen.menu.is_some()
+            || view.screen.waiting_user()
             || !self.chat_jumps(id)
         {
             return None;
@@ -469,5 +462,22 @@ mod tests {
         // 回答结束后才继续发排队的普通消息。
         view.screen.asking = None;
         assert_eq!(view.next_queued(false).unwrap().text, "下一轮再发");
+    }
+
+    #[test]
+    fn queued_messages_wait_while_confirming_a_prompt() {
+        let mut view = working();
+        assert!(view.enqueue("确认后再发".into(), Way::Queue).is_none());
+        view.working = false;
+        view.idle_since = Instant::now().checked_sub(SETTLED);
+        view.screen.confirm = Some(crate::cli::screen::Confirm {
+            title: "Notice".into(),
+            detail: String::new(),
+            hint: "enter to continue · esc to cancel".into(),
+            cancelable: true,
+        });
+        assert!(view.next_queued(false).is_none());
+        view.screen.confirm = None;
+        assert_eq!(view.next_queued(false).unwrap().text, "确认后再发");
     }
 }

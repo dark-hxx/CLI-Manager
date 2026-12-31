@@ -178,7 +178,7 @@ impl Workspace {
             .child(div().flex_1())
             .child(self.chat_switch(id, p, cx));
         let rows = snapshot.map_or(0, |s| s.rows.len());
-        let body = if rows == 0 && (view.screen.menu.is_some() || view.screen.is_asking()) {
+        let body = if rows == 0 && view.screen.waiting_user() {
             // 位置要留给选择卡片。
             col()
         } else if rows == 0 {
@@ -235,6 +235,7 @@ impl Workspace {
                     .pr(px(TRACK))
                     .children(self.chat_pending(id, view, p, cx))
                     .children(self.chat_menu(id, view, p, cx))
+                    .children(self.chat_confirm(id, view, p, cx))
                     .children(self.chat_asking(id, view, p, cx))
                     .child(self.chat_composer(id, view, p, cx)),
             )
@@ -285,8 +286,7 @@ impl Workspace {
         let stuck = !lost
             && !view.screen.ready
             && !view.working
-            && view.screen.menu.is_none()
-            && !view.screen.is_asking()
+            && !view.screen.waiting_user()
             && self
                 .tab(id)
                 .and_then(|tab| tab.session())
@@ -814,6 +814,124 @@ impl Workspace {
             .child(self.text_input(input, p, cx))
     }
 
+    /// CLI 在终端里停在需要按键确认或继续的提示。
+    fn chat_confirm(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Option<Div> {
+        let confirm = view.screen.confirm.as_ref().filter(|_| view.alive)?;
+        let hint_lower = confirm.hint.to_ascii_lowercase();
+        let continue_label = if hint_lower.contains("retry") {
+            self.t("重试", "Retry")
+        } else if hint_lower.contains("confirm") || hint_lower.contains("accept") {
+            self.t("确认", "Confirm")
+        } else {
+            self.t("继续", "Continue")
+        };
+        let cancel_label = if hint_lower.contains("skip") {
+            self.t("跳过", "Skip")
+        } else if hint_lower.contains("back") || hint_lower.contains("return") {
+            self.t("返回", "Back")
+        } else {
+            self.t("取消", "Cancel")
+        };
+        let card = col()
+            .w_full()
+            .min_w_0()
+            .p(px(14.))
+            .gap(px(10.))
+            .rounded(px(13.))
+            .border_1()
+            .border_color(rgb(mix(p.line, p.accent, 45)))
+            .bg(rgb(p.panel))
+            .shadow_sm()
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(icon("ShieldAlert", 15., p.accent))
+                            .child(
+                                text(
+                                    format!(
+                                        "{} {}",
+                                        self.chat_tool(id),
+                                        self.t("需要你确认", "needs your confirmation")
+                                    ),
+                                    13.,
+                                    p.text,
+                                )
+                                .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(p.badge(self.t("需确认", "Action needed"))),
+            )
+            .when(!confirm.title.is_empty(), |el| {
+                el.child(
+                    text(confirm.title.clone(), 13., p.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_normal(),
+                )
+            })
+            .when(!confirm.detail.is_empty(), |el| {
+                el.child(
+                    text(confirm.detail.clone(), 12.5, p.sub)
+                        .id(("chat-confirm-detail", id))
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(rgb(mix(p.bg, p.text, 6)))
+                        .line_height(px(19.))
+                        .whitespace_normal(),
+                )
+            })
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        p.primary(("chat-confirm-continue", id))
+                            .child(continue_label)
+                            .on_click(cx.listener(move |ui, _, window, cx| {
+                                window.focus(&ui.focus, cx);
+                                ui.chat_confirm_continue(id, cx);
+                            })),
+                    )
+                    .when(confirm.cancelable, |el| {
+                        el.child(
+                            p.button(("chat-confirm-cancel", id), "")
+                                .child(cancel_label)
+                                .on_click(cx.listener(move |ui, _, window, cx| {
+                                    window.focus(&ui.focus, cx);
+                                    ui.chat_confirm_cancel(id, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        text(
+                            if confirm.cancelable {
+                                self.t(
+                                    "回车继续 · Esc 取消",
+                                    "Enter to continue · Esc to cancel",
+                                )
+                            } else {
+                                self.t("回车继续", "Enter to continue")
+                            },
+                            11.,
+                            p.muted,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
+                    .child(self.chat_link(id, self.t("在终端里看", "View in terminal"), p, cx)),
+            );
+        Some(
+            self.chat_column(view)
+                .pb(px(self.pet_room(id)))
+                .child(card),
+        )
+    }
+
     /// CLI 在终端里等待用户手动输入回答。
     fn chat_asking(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Option<Div> {
         let asking = view.screen.asking.as_ref().filter(|_| view.alive)?;
@@ -1081,6 +1199,9 @@ impl Workspace {
             .to_owned()
         } else if view.screen.menu.is_some() {
             self.t("先回答上面的问题", "Answer the question above first")
+                .to_owned()
+        } else if view.screen.is_confirming() {
+            self.t("请先确认上面的提示", "Confirm the prompt above first")
                 .to_owned()
         } else {
             self.t(
@@ -1387,6 +1508,13 @@ impl Workspace {
                 .on_click(cx.listener(move |ui, _, _, cx| {
                     if let Some(view) = ui.chat_mut(id) {
                         view.adding = false;
+                        if view.screen.is_confirming() {
+                            ui.show(
+                                ui.t("请先确认上面的提示", "Confirm the prompt above first"),
+                                cx,
+                            );
+                            return;
+                        }
                         if view.screen.is_asking() {
                             ui.show(
                                 ui.t("请先回答上面的问题", "Answer the question above first"),

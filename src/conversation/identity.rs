@@ -90,7 +90,7 @@ impl Identity {
         self.known |= screen.known
             || (first && screen.signed)
             || logged.is_some_and(|logged| logged >= self.since);
-        let quiet = screen.menu.is_none() && !screen.busy && !screen.is_asking();
+        let quiet = !screen.waiting_user() && !screen.busy;
         self.drawn |= screen.known || !quiet;
         if self.other.is_some() {
             self.stray = true;

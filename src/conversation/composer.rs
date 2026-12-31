@@ -1109,6 +1109,24 @@ impl Workspace {
             cx.notify();
             return true;
         }
+        if view.alive
+            && view.composer.blank()
+            && plain
+            && !event.is_held
+            && let Some(cancelable) = view.screen.confirm.as_ref().map(|c| c.cancelable)
+        {
+            match name {
+                "enter" => {
+                    self.chat_confirm_continue(id, cx);
+                    return true;
+                }
+                "escape" if cancelable => {
+                    self.chat_confirm_cancel(id, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if m.alt && name != "enter" {
             return false;
         }
