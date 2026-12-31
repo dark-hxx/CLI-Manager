@@ -593,6 +593,7 @@ impl Workspace {
             service.present(presentation);
             if opening && writable {
                 bundled = service.install_bundled().err();
+                service.start_bundled();
             }
             let current = || {
                 cancel

@@ -76,10 +76,10 @@ pub(crate) struct LocalTrust {
 }
 
 impl LocalTrust {
-    pub(super) fn allow(&self, origin: Origin) -> Result<()> {
+    pub(super) fn allow(&self, origin: Origin, manifest: &super::Manifest) -> Result<()> {
         match origin {
             Origin::Developer => ensure!(
-                self.developer,
+                self.developer || super::bundled::genuine(manifest),
                 "未签名原生插件需要开启开发者模式 / Unsigned native plugin requires developer mode"
             ),
             Origin::User(key) => ensure!(
@@ -162,7 +162,7 @@ impl Store {
         // Disable first. A failed write must never restore execution on a later grant.
         let mut disabled = registry.clone();
         for record in &mut disabled.records {
-            if next.allow(record.origin).is_err() {
+            if next.allow(record.origin, &record.manifest).is_err() {
                 record.enabled = false;
             }
         }

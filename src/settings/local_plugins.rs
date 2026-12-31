@@ -93,7 +93,8 @@ impl Workspace {
             )
         };
         let available = !self.plugins.busy;
-        let unsigned = m.origin == crate::plugins::trust::Origin::Developer;
+        let unsigned = m.origin == crate::plugins::trust::Origin::Developer
+            && !crate::plugins::bundled::genuine(m);
         let label = if unsigned && previous.is_none() {
             self.t("仍然安装", "Install anyway")
         } else {
@@ -198,7 +199,7 @@ impl Workspace {
                 ))
             })
             .child(text(
-                self.plugin_origin(m.origin),
+                self.plugin_origin(m.origin, m),
                 12.,
                 if unsigned { p.red } else { p.sub },
             ))
@@ -476,7 +477,7 @@ impl Workspace {
                     format!(
                         "{}  ·  {}",
                         self.local_plugin_kind(m.kind),
-                        self.plugin_origin(item.origin)
+                        self.plugin_origin(item.origin, m)
                     ),
                     12.,
                     p.sub,
@@ -642,6 +643,8 @@ impl Workspace {
     ) -> Div {
         let id = &item.manifest.id;
         let running = matches!(item.status, Status::Running(_));
+        let fixed =
+            item.manifest.kind == Kind::Native && crate::plugins::bundled::genuine(&item.manifest);
         let key = id.clone();
         row()
             .gap(px(8.))
@@ -667,18 +670,21 @@ impl Workspace {
                 ))
             })
             .child(row().flex_1())
-            .child(control(
-                p.button(format!("plugin-uninstall-{id}"), "")
-                    .child(icon(TRASH, 14., p.red))
-                    .child(self.t("卸载", "Uninstall"))
-                    .text_color(rgb(p.red)),
-                editable,
-                cx,
-                move |ui, cx| {
-                    ui.plugins.confirm = Some(key.clone());
-                    cx.notify();
-                },
-            ))
+            // 附带的原生插件一直留在列表里，不用时停用即可。
+            .when(!fixed, |d| {
+                d.child(control(
+                    p.button(format!("plugin-uninstall-{id}"), "")
+                        .child(icon(TRASH, 14., p.red))
+                        .child(self.t("卸载", "Uninstall"))
+                        .text_color(rgb(p.red)),
+                    editable,
+                    cx,
+                    move |ui, cx| {
+                        ui.plugins.confirm = Some(key.clone());
+                        cx.notify();
+                    },
+                ))
+            })
     }
 
     fn local_plugin_remove(&self, item: &Item, p: Theme, cx: &Context<Self>) -> Div {

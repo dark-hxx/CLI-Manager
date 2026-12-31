@@ -448,7 +448,7 @@ impl Workspace {
         if adopted {
             ui.save();
         }
-        // Restore only declared actions, never start an executable on launch.
+        // Restore declared actions. Only enabled native plugins bundled with the app start on launch.
         ui.plugin_action(crate::plugins::Action::Refresh, cx);
         ui.start_linked_estimates(window, cx);
         ui

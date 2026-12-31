@@ -19,19 +19,26 @@
 
 ## 附带插件
 
-`plugins/` 下的 `.fdplug` 编译时嵌入主程序，由 [bundled.rs](../src/plugins/bundled.rs) 在首次启动时安装。源码在独立的[插件仓库](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins)，本仓库只保留打包结果。内置主题的清单还会在插件登记读完之前直接使用，作为所选主题不可用时的后备。
+`plugins/` 下的 `.fdplug` 编译时嵌入主程序，由 [bundled.rs](../src/plugins/bundled.rs) 在首次启动时安装。主题源码在独立的[插件仓库](https://github.com/dark-hxx/CLI-Manager-plugins/tree/main/plugins)，局域网远程源码在 [examples/plugins/clim-remote](../examples/plugins/clim-remote)。内置主题的清单还会在插件登记读完之前直接使用，作为所选主题不可用时的后备。
 
 | 插件 | 版本 | SHA-256 |
 | --- | --- | --- |
 | `cli-manager.themes` 内置主题 | 1.0.0 | `a2da4659a41407054216422bf31e727987b150f47428b706d17765e7841e24c1` |
+| `fardock.clim-remote` 局域网远程（仅 Windows x64，默认停用） | 0.1.4 | `cfabd2a3a7eb7e1e3047a74507ffdbf7acdb4a37864e268ea883846147af52de` |
 
-打包结果是确定的，可用同一份源码复核。更新时在插件仓库改好并提高版本号，重新打包后覆盖这里的文件，再同步 `bundled.rs` 与上表：
+主题的打包结果是确定的，可用同一份源码复核。更新时在插件仓库改好并提高版本号，重新打包后覆盖这里的文件，再同步 `bundled.rs` 与上表：
 
 ```bash
 python plugin-sdk/plugin.py pack <插件仓库>/plugins/cli-manager.themes --output target/bundled
 ```
 
 版本号不变时，已安装的用户收不到更新。
+
+局域网远程是原生程序，改了源码后要提高 `Cargo.toml`、`Cargo.lock`、`plugin.json` 三处版本号，重新打包覆盖，再同步 `bundled.rs` 与上表；测试会检查内嵌版本与源码版本一致。打包时用 `CARGO_ENCODED_RUSTFLAGS` 的 `--remap-path-prefix` 去掉本机用户目录、Cargo 目录和仓库路径，并检查程序里没有残留。它的依赖许可由 [notices.py](../packaging/notices.py) 一并收集。
+
+```bash
+python plugin-sdk/plugin.py pack examples/plugins/clim-remote --output target/bundled
+```
 
 ## 像素小宠物
 

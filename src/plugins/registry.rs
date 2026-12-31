@@ -336,7 +336,7 @@ impl Store {
 
     pub fn checked(&self, m: &Manifest, origin: Origin) -> Result<PathBuf> {
         m.compatible()?;
-        self.local.allow(origin)?;
+        self.local.allow(origin, m)?;
         self.trust_current()?;
         self.check_files(m, origin, self.trust())
     }

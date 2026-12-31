@@ -79,7 +79,7 @@ impl Host {
         let allowed = |id: &str| {
             self.registry
                 .find(id)
-                .is_ok_and(|r| r.enabled && self.store.local.allow(r.origin).is_ok())
+                .is_ok_and(|r| r.enabled && self.store.local.allow(r.origin, &r.manifest).is_ok())
         };
         self.running.retain(|id, _| allowed(id));
         self.failures.retain(|id, _| allowed(id));
@@ -149,7 +149,7 @@ impl Host {
                 let status = if let Err(e) = self
                     .store
                     .local
-                    .allow(record.origin)
+                    .allow(record.origin, &record.manifest)
                     .and_then(|_| record.manifest.compatible())
                     .and_then(|_| self.policy_for(record.origin).allow(&record.manifest))
                 {
@@ -168,7 +168,10 @@ impl Host {
                     manifest: record.manifest.clone(),
                     enabled: record.enabled,
                     values: record.settings(),
-                    previous: record.previous.clone(),
+                    previous: record
+                        .previous
+                        .clone()
+                        .filter(|m| self.store.local.allow(record.origin, m).is_ok()),
                     usage: self
                         .usage
                         .get(id)
@@ -417,7 +420,7 @@ impl Host {
             record.enabled && &record.manifest.version == version,
             "插件不可用 / Plugin unavailable"
         );
-        self.store.local.allow(record.origin)?;
+        self.store.local.allow(record.origin, &record.manifest)?;
         self.store.trust_current()?;
         self.policy_for(record.origin).allow(&record.manifest)?;
         record.manifest.compatible()?;
@@ -682,7 +685,7 @@ impl Host {
 
     fn check_settings(&self, id: &str) -> Result<()> {
         let record = self.registry.find(id)?;
-        self.store.local.allow(record.origin)?;
+        self.store.local.allow(record.origin, &record.manifest)?;
         self.store.trust_current()?;
         self.policy_for(record.origin).allow(&record.manifest)?;
         record.manifest.compatible()
@@ -788,6 +791,9 @@ impl Host {
                 self.policy_for(record.origin).allow(&record.manifest)?;
                 self.store.enable(&mut self.registry, &id, true)?;
                 self.failures.remove(&id);
+                if self.starts_when_enabled(&id) && !self.running.contains_key(&id) {
+                    return self.apply(Action::Start(id), None, writable);
+                }
             }
             Action::Disable(id) => {
                 self.stop(&id)?;
