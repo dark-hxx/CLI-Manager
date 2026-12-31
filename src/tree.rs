@@ -5,6 +5,7 @@ mod hook_light;
 pub(crate) mod picker;
 mod pinned;
 mod remote;
+mod remote_menu;
 pub(crate) mod sidebar;
 use crate::{
     find::Line,
@@ -20,7 +21,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 pub(crate) use hook_light::expansion as hook_expansion;
-pub(crate) use remote::RemoteMenu;
+pub(crate) use remote_menu::RemoteMenu;
 use sidebar::{RowLayout, TreeMetrics, count_chip};
 use std::collections::{HashMap, HashSet};
 

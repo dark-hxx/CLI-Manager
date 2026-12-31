@@ -1029,6 +1029,19 @@ impl Workspace {
         mode: crate::plugins::remote_terminal::TerminalOpenMode,
         cx: &mut Context<Self>,
     ) {
+        self.open_remote_terminal_at(plugin_id, host_id, remote_project_id, mode, None, cx);
+    }
+
+    /// `split` 是并排的目标标签和是否向下分屏；目标已关闭时照常作为普通标签打开。
+    pub(crate) fn open_remote_terminal_at(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        remote_project_id: String,
+        mode: crate::plugins::remote_terminal::TerminalOpenMode,
+        split: Option<(u64, bool)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.tabs.len() >= 32 || self.restoring {
             self.show(
                 self.t("终端标签已达上限 (32)", "Terminal tab limit reached (32)"),
@@ -1115,6 +1128,9 @@ impl Workspace {
                     ui.reset_input();
                     ui.desktop.add(id, ui.prefs.appearance.splits.workspans);
                     ui.focus_tab(id, cx);
+                    if let Some((anchor, vertical)) = split {
+                        ui.pair_tabs(anchor, id, vertical, cx);
+                    }
                     ui.follow_session(id, rx, cx);
                     ui.fetch_remote_git_branch(
                         id,

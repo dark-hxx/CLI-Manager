@@ -1,27 +1,13 @@
 //! 侧栏「远程主机」分区，与「已置顶」「本机」共用 `chrome.rs`、`TreeMetrics`
 //! 和原生 `floating_menu`。只读 `self.remote`，绝不触碰 `prefs.projects` 或 `local_fs.rs`。
-use super::*;
-use crate::{
-    plugins::remote_terminal::TerminalOpenMode,
-    remote::{RemoteHost, RemoteHostState, RemoteProject, parse_remote_tool},
-    workspace::Confirm,
+use super::{
+    remote_menu::{HostLink, RemoteMenu},
+    *,
 };
-use gpui::{Pixels, Point, Stateful, anchored, deferred, relative};
+use crate::remote::{RemoteHost, RemoteHostState, RemoteProject, parse_remote_tool};
+use gpui::{Pixels, Point, Stateful, relative};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RemoteMenu {
-    Host {
-        plugin_id: String,
-        host_id: String,
-    },
-    Project {
-        plugin_id: String,
-        host_id: String,
-        remote_project_id: String,
-    },
-}
-
-fn state_color(state: RemoteHostState, p: Theme) -> u32 {
+pub(super) fn state_color(state: RemoteHostState, p: Theme) -> u32 {
     match state {
         RemoteHostState::Online => p.green,
         RemoteHostState::Connecting => 0xe7c54e,
@@ -30,7 +16,7 @@ fn state_color(state: RemoteHostState, p: Theme) -> u32 {
     }
 }
 
-fn state_label<'a>(state: RemoteHostState, zh: bool) -> &'a str {
+pub(super) fn state_label<'a>(state: RemoteHostState, zh: bool) -> &'a str {
     match (state, zh) {
         (RemoteHostState::Online, true) => "在线",
         (RemoteHostState::Online, false) => "Online",
@@ -45,7 +31,7 @@ fn state_label<'a>(state: RemoteHostState, zh: bool) -> &'a str {
     }
 }
 
-fn default_tool_id(proj: &RemoteProject) -> String {
+pub(super) fn default_tool_id(proj: &RemoteProject) -> String {
     if let Some(ref pref) = proj.default_tool
         && !pref.is_empty()
         && (proj.available_tools.is_empty() || proj.available_tools.iter().any(|t| &t.id == pref))
@@ -99,7 +85,7 @@ fn build_remote_tree(projects: &[RemoteProject]) -> RemoteFolderNode<'_> {
     root
 }
 
-fn matches_remote_tab(
+pub(super) fn matches_remote_tab(
     tab: &crate::workspace::Tab,
     plugin_id: &str,
     host_id: &str,
@@ -165,6 +151,10 @@ impl Workspace {
         let hosts = self.remote.hosts();
         let collapsed = self.remote.section_collapsed;
 
+        // 管理入口取自提供主机的插件，宿主不认识具体插件。
+        let manage = hosts
+            .iter()
+            .find_map(|(plugin_id, _)| self.remote_panel_entry(plugin_id));
         let header = chrome::section_header(
             "remote-section-header",
             collapsed,
@@ -175,6 +165,18 @@ impl Workspace {
             metrics.inset,
             p,
         )
+        .when_some(manage, |el, entry| {
+            el.child(
+                p.icon_button("remote-section-manage", ADD)
+                    .size(px(20.))
+                    .rounded(px(6.))
+                    .tooltip(p.tip(self.t("添加或管理远程主机", "Add or manage remote hosts")))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        cx.stop_propagation();
+                        ui.invoke_plugin(entry.clone(), cx);
+                    })),
+            )
+        })
         .on_click(cx.listener(|ui, _, _, cx| {
             ui.remote.section_collapsed = !ui.remote.section_collapsed;
             cx.notify();
@@ -314,7 +316,7 @@ impl Workspace {
         let hid_more = host.host_id.clone();
         let is_online = host.state == RemoteHostState::Online;
         let is_collapsed = self.remote.is_host_collapsed(plugin_id, &host.host_id);
-        let can_connect = matches!(host.state, RemoteHostState::Offline);
+        let link = HostLink::of(host);
         let hover_actions = self.tree_hover_enabled(cx);
         let dense = self.prefs.appearance.dense;
         let light = self.prefs.light;
@@ -442,40 +444,20 @@ impl Workspace {
                 gpui::SharedString::from(format!("remote-host-more:{plugin_id}:{host_id}"));
             el.child(
                 chrome::quick_action_slot(metrics.end)
-                    .when(is_online || can_connect, |slot| {
-                        let glyph = if is_online { STOP } else { PLAY };
-                        let tint = if is_online { p.red } else { 0x34c759 };
-                        let action_tip = if is_online {
-                            self.t("断开连接", "Disconnect")
-                        } else {
-                            self.t("连接主机", "Connect host")
-                        };
-                        slot.child(
-                            row()
-                                .id(act_id)
-                                .size(px(22.))
-                                .rounded_md()
-                                .justify_center()
-                                .hover(move |s| s.bg(rgb(p.panel)))
-                                .tooltip(p.tree_tip(action_tip))
-                                .child(p.tree_icon(glyph, 13., tint))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if is_online {
-                                        ui.remote_disconnect_host(
-                                            pid_conn.clone(),
-                                            hid_conn.clone(),
-                                            cx,
-                                        );
-                                    } else {
-                                        ui.remote_connect_host(
-                                            pid_conn.clone(),
-                                            hid_conn.clone(),
-                                            cx,
-                                        );
-                                    }
-                                })),
-                        )
+                    .child({
+                        let (glyph, tint, zh, en) = link.look(p);
+                        row()
+                            .id(act_id)
+                            .size(px(22.))
+                            .rounded_md()
+                            .justify_center()
+                            .hover(move |s| s.bg(rgb(p.panel)))
+                            .tooltip(p.tree_tip(self.t(zh, en)))
+                            .child(p.tree_icon(glyph, 13., tint))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                cx.stop_propagation();
+                                ui.run_host_link(link, pid_conn.clone(), hid_conn.clone(), cx);
+                            }))
                     })
                     .child(
                         p.icon_button(more_id, MORE)
@@ -513,7 +495,7 @@ impl Workspace {
             if is_online {
                 ui.remote.toggle_host(&pid_toggle, &hid_toggle);
                 cx.notify();
-            } else if can_connect {
+            } else if link == HostLink::Connect {
                 ui.remote_connect_host(pid_toggle.clone(), hid_toggle.clone(), cx);
             }
         }))
@@ -546,17 +528,28 @@ impl Workspace {
             let dense = self.prefs.appearance.dense;
             let light = self.prefs.light;
             let show_count = self.prefs.appearance.counts && count > 0;
+            let hover_actions = self.tree_hover_enabled(cx);
+            let menu = RemoteMenu::Folder {
+                plugin_id: plugin_id.to_owned(),
+                host_id: host.host_id.clone(),
+                path_key: path_key.clone(),
+            };
+            let target = self
+                .menu
+                .as_ref()
+                .is_some_and(|m| m.remote.as_ref() == Some(&menu));
+            let menu_more = menu.clone();
+            let row_key = format!("{plugin_id}:{}:{path_key}", host.host_id);
             let layout = metrics.layout(level, true, false, if show_count { count } else { 0 });
             let shell =
-                chrome::RowShellSpec::new(true, !collapsed, false, dense, light, metrics, layout);
+                chrome::RowShellSpec::new(true, !collapsed, target, dense, light, metrics, layout);
+            let (pid_start, hid_start, pk_start) =
+                (plugin_id.to_owned(), host.host_id.clone(), path_key.clone());
             let pid_click = plugin_id.to_owned();
             let hid_click = host.host_id.clone();
             let pk_click = path_key.clone();
             let folder_row = chrome::tree_row_shell(
-                gpui::SharedString::from(format!(
-                    "remote-folder:{plugin_id}:{}:{path_key}",
-                    host.host_id
-                )),
+                gpui::SharedString::from(format!("remote-folder:{row_key}")),
                 shell,
                 p,
             )
@@ -579,7 +572,52 @@ impl Workspace {
                     .min_w_0()
                     .truncate(),
             )
-            .when(show_count, |el| el.child(count_chip(count, None, p)))
+            .child(
+                chrome::quiet_status_slot(hover_actions)
+                    .when(show_count, |el| el.child(count_chip(count, None, p))),
+            )
+            .when(hover_actions, |el| {
+                el.child(
+                    chrome::quick_action_slot(metrics.end)
+                        .child(
+                            row()
+                                .id(gpui::SharedString::from(format!(
+                                    "remote-folder-start:{row_key}"
+                                )))
+                                .size(px(22.))
+                                .rounded_md()
+                                .justify_center()
+                                .hover(move |s| s.bg(rgb(p.panel)))
+                                .tooltip(p.tree_tip(self.t("启动本目录", "Start folder")))
+                                .child(p.tree_icon(PLAY, 14., 0x34c759))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    cx.stop_propagation();
+                                    ui.start_remote_folder(&pid_start, &hid_start, &pk_start, cx);
+                                })),
+                        )
+                        .child(
+                            p.icon_button(
+                                gpui::SharedString::from(format!("remote-folder-more:{row_key}")),
+                                MORE,
+                            )
+                            .size(px(22.))
+                            .tooltip(p.tree_tip(self.t("更多操作", "More actions")))
+                            .on_click(cx.listener(
+                                move |ui, e: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    ui.open_remote_menu(menu_more.clone(), e.position(), cx);
+                                },
+                            )),
+                        ),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    ui.open_remote_menu(menu.clone(), e.position, cx);
+                }),
+            )
             .on_click(cx.listener(move |ui, _, _, cx| {
                 ui.remote.toggle_folder(&pid_click, &hid_click, &pk_click);
                 cx.notify();
@@ -670,12 +708,10 @@ impl Workspace {
         let pid_click = plugin_id.to_owned();
         let hid_click = host.host_id.clone();
         let rpid_click = proj.remote_project_id.clone();
-        let tid_click = tool_id.clone();
 
         let pid_start = plugin_id.to_owned();
         let hid_start = host.host_id.clone();
         let rpid_start = proj.remote_project_id.clone();
-        let tid_start = tool_id;
 
         let pid_menu = plugin_id.to_owned();
         let hid_menu = host.host_id.clone();
@@ -763,14 +799,11 @@ impl Workspace {
                             .child(p.tree_icon(PLAY, 14., 0x34c759))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 cx.stop_propagation();
-                                ui.open_remote_terminal(
-                                    pid_start.clone(),
-                                    hid_start.clone(),
-                                    rpid_start.clone(),
-                                    TerminalOpenMode::Spawn {
-                                        tool: tid_start.clone(),
-                                        resume_native_id: None,
-                                    },
+                                ui.spawn_remote_default(
+                                    &pid_start,
+                                    &hid_start,
+                                    &rpid_start,
+                                    None,
                                     cx,
                                 );
                             })),
@@ -778,7 +811,7 @@ impl Workspace {
                     .child(
                         p.icon_button(more_id, MORE)
                             .size(px(22.))
-                            .tooltip(p.tree_tip(self.t("工具与会话", "Tools & sessions")))
+                            .tooltip(p.tree_tip(self.t("更多操作", "More actions")))
                             .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 ui.open_remote_menu(
@@ -813,328 +846,11 @@ impl Workspace {
             if e.click_count() < 2
                 && let Some(tab_id) = first_live
             {
-                if ui.page == Page::Settings {
-                    ui.leave_settings_for(None, cx);
-                    if ui.page != Page::Desk {
-                        return;
-                    }
-                }
-                ui.focus_tab(tab_id, cx);
+                ui.focus_remote_tab(tab_id, cx);
                 return;
             }
-            ui.open_remote_terminal(
-                pid_click.clone(),
-                hid_click.clone(),
-                rpid_click.clone(),
-                TerminalOpenMode::Spawn {
-                    tool: tid_click.clone(),
-                    resume_native_id: None,
-                },
-                cx,
-            );
+            ui.spawn_remote_default(&pid_click, &hid_click, &rpid_click, None, cx);
         }))
-    }
-
-    pub(crate) fn remote_menu(
-        &self,
-        menu: &RemoteMenu,
-        position: Point<Pixels>,
-        p: Theme,
-        height: f32,
-        cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let zh = self.lang() == crate::model::Language::Chinese;
-        let menu_bg = p.menu_surface();
-        let mut list = p
-            .floating_menu("remote-context-menu")
-            .w(px(if zh { 208. } else { 224. }))
-            .max_h(px((height - 44.).max(120.)))
-            .overflow_y_scroll()
-            .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
-                ui.menu = None;
-                cx.notify();
-            }));
-
-        match menu {
-            RemoteMenu::Host { plugin_id, host_id } => {
-                if let Some(host) = self.remote.find_host(plugin_id, host_id) {
-                    let is_online = host.state == RemoteHostState::Online;
-                    let is_collapsed = self.remote.is_host_collapsed(plugin_id, host_id);
-                    let can_connect = matches!(host.state, RemoteHostState::Offline);
-                    if let Some(err) = &host.error {
-                        list = list.child(
-                            text(err.clone(), 11., p.red)
-                                .px(px(8.))
-                                .py(px(4.))
-                                .line_height(gpui::rems(16. / 16.)),
-                        );
-                    }
-                    let (pid, hid) = (plugin_id.clone(), host_id.clone());
-                    let rename = row()
-                        .id("remote-menu-rename")
-                        .gap(px(8.))
-                        .min_h(px(26.))
-                        .py(px(4.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_color(rgb(p.sub))
-                        .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
-                        .child(icon(PEN, 14., p.sub).opacity(0.75))
-                        .child(text(self.t("重命名", "Rename"), 12., p.text))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.rename_remote_host(pid.clone(), hid.clone(), cx);
-                        }));
-                    if is_online {
-                        let pid = plugin_id.clone();
-                        let hid = host_id.clone();
-                        list = list.child(
-                            row()
-                                .id("remote-menu-toggle")
-                                .gap(px(8.))
-                                .min_h(px(26.))
-                                .py(px(4.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_color(rgb(p.sub))
-                                .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
-                                .child(
-                                    icon(if is_collapsed { CHEVRON } else { DOWN }, 14., p.sub)
-                                        .opacity(0.75),
-                                )
-                                .child(text(
-                                    if is_collapsed {
-                                        self.t("展开项目", "Expand projects")
-                                    } else {
-                                        self.t("折叠项目", "Collapse projects")
-                                    },
-                                    12.,
-                                    p.text,
-                                ))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.menu = None;
-                                    ui.remote.toggle_host(&pid, &hid);
-                                    cx.notify();
-                                })),
-                        );
-                        let pid = plugin_id.clone();
-                        let hid = host_id.clone();
-                        list = list
-                            .child(rename)
-                            .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(p.menu_separator()))
-                            .child(
-                                row()
-                                    .id("remote-menu-disconnect")
-                                    .gap(px(8.))
-                                    .min_h(px(26.))
-                                    .py(px(4.))
-                                    .px(px(8.))
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .text_color(rgb(p.red))
-                                    .hover(move |s| s.bg(rgb(mix(menu_bg, p.red, 10))))
-                                    .child(icon(STOP, 14., p.red))
-                                    .child(text(self.t("断开连接", "Disconnect"), 12., p.red))
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        ui.menu = None;
-                                        ui.remote_disconnect_host(pid.clone(), hid.clone(), cx);
-                                    })),
-                            );
-                    } else if can_connect {
-                        let pid = plugin_id.clone();
-                        let hid = host_id.clone();
-                        list = list.child(
-                            row()
-                                .id("remote-menu-connect")
-                                .gap(px(8.))
-                                .min_h(px(26.))
-                                .py(px(4.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_color(rgb(p.sub))
-                                .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
-                                .child(icon(PLAY, 14., p.green))
-                                .child(text(self.t("连接主机", "Connect host"), 12., p.text))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.menu = None;
-                                    ui.remote_connect_host(pid.clone(), hid.clone(), cx);
-                                })),
-                        );
-                        list = list.child(rename);
-                    } else {
-                        list = list.child(
-                            text(state_label(host.state, zh), 11., state_color(host.state, p))
-                                .px(px(8.))
-                                .py(px(4.)),
-                        );
-                        list = list.child(rename);
-                    }
-                }
-            }
-            RemoteMenu::Project {
-                plugin_id,
-                host_id,
-                remote_project_id,
-            } => {
-                if let (Some(host), Some(proj)) = (
-                    self.remote.find_host(plugin_id, host_id),
-                    self.remote
-                        .find_project(plugin_id, host_id, remote_project_id),
-                ) {
-                    list = list.child(
-                        text(self.t("启动终端", "Launch terminal"), 11., p.muted)
-                            .px(px(8.))
-                            .py(px(4.)),
-                    );
-                    let fallback = if proj.available_tools.is_empty() {
-                        vec![crate::remote::RemoteTool {
-                            id: default_tool_id(proj),
-                            label: "Bash".into(),
-                            is_cli: false,
-                        }]
-                    } else {
-                        Vec::new()
-                    };
-                    let tools = proj.available_tools.iter().chain(fallback.iter());
-                    for (idx, tool) in tools.enumerate() {
-                        let pid = plugin_id.clone();
-                        let hid = host_id.clone();
-                        let rpid = remote_project_id.clone();
-                        let tid = tool.id.clone();
-                        let parsed = parse_remote_tool(&tool.id);
-                        list = list.child(
-                            row()
-                                .id(("remote-menu-tool", idx))
-                                .gap(px(8.))
-                                .min_h(px(26.))
-                                .py(px(4.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.hover)))
-                                .child(crate::editor::sized_tool_icon(parsed, 14., p))
-                                .child(
-                                    text(tool.label.clone(), 12., p.text)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate(),
-                                )
-                                .when(tool.is_cli, |el| {
-                                    el.child(text("CLI", 10., p.accent).flex_none())
-                                })
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.menu = None;
-                                    ui.open_remote_terminal(
-                                        pid.clone(),
-                                        hid.clone(),
-                                        rpid.clone(),
-                                        TerminalOpenMode::Spawn {
-                                            tool: tid.clone(),
-                                            resume_native_id: None,
-                                        },
-                                        cx,
-                                    );
-                                })),
-                        );
-                    }
-                    if !proj.active_sessions.is_empty() {
-                        list = list
-                            .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(p.menu_separator()))
-                            .child(
-                                text(self.t("活跃会话", "Active sessions"), 11., p.muted)
-                                    .px(px(8.))
-                                    .py(px(4.)),
-                            );
-                        for (idx, sess) in proj.active_sessions.iter().enumerate() {
-                            let pid_att = plugin_id.clone();
-                            let hid_att = host_id.clone();
-                            let rpid_att = remote_project_id.clone();
-                            let sid_att = sess.session_id.clone();
-                            let pid_kill = plugin_id.clone();
-                            let hid_kill = host_id.clone();
-                            let sid_kill = sess.session_id.clone();
-                            let kill_label =
-                                format!("{} · {} ({})", host.label, proj.name, sess.tool);
-                            let role_color = match sess.role.as_str() {
-                                "writer" => p.green,
-                                "reader" => p.blue,
-                                _ => p.muted,
-                            };
-                            list = list.child(
-                                row()
-                                    .id(("remote-menu-sess", idx))
-                                    .gap(px(6.))
-                                    .min_h(px(26.))
-                                    .py(px(3.))
-                                    .pl(px(8.))
-                                    .pr(px(4.))
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(p.hover)))
-                                    .child(dot(role_color).size(px(6.)))
-                                    .child(
-                                        text(sess.tool.clone(), 12., p.text)
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate(),
-                                    )
-                                    .child(text(sess.role.clone(), 10., role_color).flex_none())
-                                    .child(
-                                        row()
-                                            .id(("remote-menu-kill", idx))
-                                            .size(px(20.))
-                                            .rounded(px(4.))
-                                            .justify_center()
-                                            .text_color(rgb(p.red))
-                                            .hover(move |s| s.bg(rgb(mix(menu_bg, p.red, 12))))
-                                            .tooltip(p.tip(
-                                                self.t("结束远端会话", "Terminate remote session"),
-                                            ))
-                                            .child(icon(CROSS, 11., p.red))
-                                            .on_click(cx.listener(move |ui, _, _, cx| {
-                                                cx.stop_propagation();
-                                                ui.menu = None;
-                                                ui.ask(
-                                                    Confirm::TerminateRemoteSession {
-                                                        plugin_id: pid_kill.clone(),
-                                                        host_id: hid_kill.clone(),
-                                                        session_id: sid_kill.clone(),
-                                                        label: kill_label.clone(),
-                                                    },
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        ui.menu = None;
-                                        ui.open_remote_terminal(
-                                            pid_att.clone(),
-                                            hid_att.clone(),
-                                            rpid_att.clone(),
-                                            TerminalOpenMode::Attach {
-                                                session_id: sid_att.clone(),
-                                                last_acked_seq: 0,
-                                            },
-                                            cx,
-                                        );
-                                    })),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        deferred(
-            anchored()
-                .position(position)
-                .snap_to_window_with_margin(px(7.))
-                .child(list),
-        )
-        .with_priority(1)
-        .into_any_element()
     }
 }
 

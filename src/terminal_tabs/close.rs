@@ -22,7 +22,7 @@ impl Workspace {
         self.request_tab_close(id, vec![id], cx);
     }
 
-    pub(super) fn request_tab_close(&mut self, anchor: u64, ids: Vec<u64>, cx: &mut Context<Self>) {
+    pub(crate) fn request_tab_close(&mut self, anchor: u64, ids: Vec<u64>, cx: &mut Context<Self>) {
         self.request_strip_close(anchor, ids, false, cx);
     }
     pub(super) fn request_strip_close(

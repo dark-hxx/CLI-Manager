@@ -1,3 +1,15 @@
+# Windows · 2026-12-31 · 侧栏远程主机的按钮与菜单（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未提交。只改宿主：新增 `src/tree/remote_menu.rs`，改 `src/tree/remote.rs`、`src/tree.rs`、`src/workspace.rs`、`src/terminal_tabs/close.rs`；协议与插件不变。
+- **自动化验证**：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo test --workspace --locked`：**1118 通过、0 失败、26 忽略**（新增 3 项：重试中的主机给出取消、目录范围不误含同名前缀、折叠全部目录包含中间层级）。期间有一次全量运行 `mutation_refuses_link_parent_and_link_rename` 在创建符号链接时报 os error 2，原因未查明，未改动该模块；单独复跑 5 次和随后全量复跑均通过
+  - `cargo clippy --workspace --all-targets --locked`：无错误；原有告警未处理，本次改动行没有新增
+- **实窗验证**：debug 版配合隔离的 `FARDOCK_HOME`，在独立的隐藏桌面运行，本机自连、合成项目、浅色主题。
+  - 已点击并确认结果：「+」打开远程面板；点离线主机连接；「启动本目录」打开两个项目；已有标签时「打开终端」不重复新开；向下分屏；目录「关闭标签」关掉 3 个；不可达主机重试时显示原因，点取消后回到离线。
+  - 已看画面：主机、目录、项目三种右键菜单和悬停按钮。
+- **未验项**：没有逐一点击向右分屏、复制、重命名、展开 / 折叠全部目录、断开、活跃会话挂接 / 结束；32 个标签上限、深色主题、双机联调、macOS/Linux。
+
 # Windows · 2026-12-31 · 远程记录多条显示与主机改名（TEMP）
 
 - **范围**：分支 `feat/lan-remote-plugin`，代码提交 `0a3e457f`。
