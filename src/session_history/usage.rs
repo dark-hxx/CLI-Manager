@@ -58,6 +58,8 @@ struct Line {
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
     effort: Option<serde_json::Value>,
+    context_window: Option<serde_json::Value>,
+    model_context_window: Option<serde_json::Value>,
     message: Option<Message>,
     payload: Option<Event>,
 }
@@ -66,6 +68,8 @@ struct Message {
     role: Option<String>,
     id: Option<String>,
     model: Option<String>,
+    context_window: Option<serde_json::Value>,
+    model_context_window: Option<serde_json::Value>,
     usage: Option<Counts>,
 }
 #[derive(Deserialize)]
@@ -84,6 +88,9 @@ struct Info {
 }
 #[derive(Deserialize)]
 struct Counts {
+    context_window: Option<serde_json::Value>,
+    context_window_size: Option<serde_json::Value>,
+    model_context_window: Option<serde_json::Value>,
     total_tokens: Option<u64>,
     input_tokens: u64,
     output_tokens: u64,
@@ -258,37 +265,50 @@ fn effort(value: Option<&serde_json::Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-// 标称窗口，长前缀在前。Claude 日志不写窗口大小，只能按模型推断。
-const CLAUDE_WINDOWS: [(&str, u64); 13] = [
-    ("claude-sonnet-4-6", 1_000_000),
-    ("claude-opus-4-8", 1_000_000),
-    ("claude-opus-4-7", 1_000_000),
-    ("claude-opus-4-6", 1_000_000),
-    ("claude-mythos-5", 1_000_000),
-    ("claude-sonnet-5", 1_000_000),
-    ("claude-fable-5", 1_000_000),
-    ("claude-haiku-5", 1_000_000),
-    ("claude-opus-5", 1_000_000),
-    ("claude-sonnet-4", 200_000),
-    ("claude-haiku-4", 200_000),
-    ("claude-opus-4", 200_000),
-    ("claude-3", 200_000),
-];
+// Prefer the limit reported for this reply. Some relays use a decimal string
+// or the Claude status-line context_window object. Bad metadata must not drop usage.
+fn reported_window(value: &serde_json::Value) -> Option<u64> {
+    let size = value.get("context_window_size").unwrap_or(value);
+    size.as_u64()
+        .or_else(|| size.as_str()?.parse().ok())
+        .filter(|n| (1..=MAX_COUNT).contains(n))
+}
 
+// Only infer a nominal window for known families when no explicit limit exists.
+// Parse whole version components; claude-opus-50 is not an Opus 5 release.
 fn claude_window(model: &str) -> Option<u64> {
-    let name = model.to_ascii_lowercase().replace(['.', '@'], "-");
-    if name.ends_with("[1m]") {
-        return Some(1_000_000);
+    let name = model.to_ascii_lowercase();
+    if let Some((_, suffix)) = name.strip_suffix(']').and_then(|n| n.rsplit_once('[')) {
+        let scale = match suffix.as_bytes().last()? {
+            b'k' => 1_000,
+            b'm' => 1_000_000,
+            _ => return None,
+        };
+        return suffix[..suffix.len() - 1]
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(scale)
+            .filter(|n| (1..=MAX_COUNT).contains(n));
     }
-    // 中转会加自己的前缀，例如 ccs-claude-claude--claude-opus-5-6。
-    let name = &name[name.rfind("claude-")?..];
-    CLAUDE_WINDOWS
-        .iter()
-        .find(|(key, _)| {
-            name.strip_prefix(key)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ':']))
-        })
-        .map(|&(_, limit)| limit)
+    let mut parts = name.rsplit_once("claude-")?.1.split(['-', '.', '@', ':']);
+    let family = parts.next()?;
+    let major = parts.next();
+    let minor = parts.next();
+    match (family, major, minor) {
+        ("opus", Some("4"), Some("6" | "7" | "8"))
+        | ("sonnet", Some("4"), Some("6"))
+        | ("opus" | "sonnet" | "haiku" | "mythos" | "fable", Some("5"), _) => Some(1_000_000),
+        ("3", _, _) | ("haiku", Some("4"), _) => Some(200_000),
+        ("opus" | "sonnet", Some("4"), None | Some("0" | "1" | "2" | "3" | "4" | "5")) => {
+            Some(200_000)
+        }
+        ("opus" | "sonnet", Some("4"), Some(date))
+            if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Some(200_000)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -619,6 +639,42 @@ mod tests {
         let input = format!("{input}{next}\n");
         let report = linked_usage(Tool::Codex, "parent", input.as_bytes(), &|| true).unwrap();
         assert!(report.effort.is_none());
+    }
+
+    #[test]
+    fn claude_reported_window_wins_and_does_not_leak_to_a_new_model() {
+        let row = |model: &str, window: serde_json::Value| {
+            json!({"type":"assistant","sessionId":"parent",
+            "context_window":window,"message":{"role":"assistant","model":model,
+            "usage":{"input_tokens":32,"output_tokens":7}}})
+        };
+        let report = |rows: Vec<serde_json::Value>| {
+            let data = rows
+                .into_iter()
+                .map(|v| format!("{v}\n"))
+                .collect::<String>();
+            linked_usage(Tool::Claude, "parent", data.as_bytes(), &|| true)
+                .unwrap()
+                .context
+        };
+        let first = row("claude-opus-5", json!({"context_window_size":"128000"}));
+        assert_eq!(
+            report(vec![first.clone(), row("claude-opus-5", json!(null))]),
+            Some((32, Some(128000)))
+        );
+        assert_eq!(
+            report(vec![first, row("unknown", json!(null))]),
+            Some((32, None))
+        );
+        let mut other = row("unknown", json!("bad"));
+        other["message"]["usage"]["model_context_window"] = json!(64000);
+        assert_eq!(report(vec![other]), Some((32, Some(64000))));
+        assert_eq!(
+            report(vec![row("claude-opus-5", json!(16))]),
+            Some((32, None))
+        );
+        assert_eq!(claude_window("relay-model[256K]"), Some(256000));
+        assert_eq!(claude_window("claude-opus-4-60"), None);
     }
 
     #[test]
