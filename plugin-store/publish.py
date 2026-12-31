@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from store import INDEX_BOUND, PACKAGE_BOUND, digest, loads, regular, require, revocations, sources
 
-SOURCE_REPOSITORY = "dark-hxx/CLI-Manager"
+SOURCE_REPOSITORY = os.environ.get("PLUGIN_SOURCE_REPOSITORY", "")
 STABLE = "plugin-store-v2"
 LEGACY = "plugin-store-v1"
 
@@ -59,6 +59,7 @@ def compare(old, new):
 
 
 def publish(directory, sha, tag, serial, bootstrap, public, *, repository):
+    check_repository(SOURCE_REPOSITORY)
     check_repository(repository)
     # Inputs include neither user-selected URL nor paths from unverified archives.
     raw = (directory / "index.json").read_bytes()
@@ -116,6 +117,7 @@ def publish(directory, sha, tag, serial, bootstrap, public, *, repository):
 
 def main():
     env = os.environ
+    check_repository(SOURCE_REPOSITORY)
     require(env.get("GITHUB_REPOSITORY") == SOURCE_REPOSITORY and env.get("GITHUB_REF") == "refs/heads/clim-gpui"
             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "unexpected publication context")
     repository = env.get("PLUGIN_STORE_REPOSITORY", "")

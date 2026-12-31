@@ -477,10 +477,7 @@ impl Workspace {
             if let Some(view) = self.chat_mut(id) {
                 view.composer.buffer.jump(caret, false);
             }
-            self.show(
-                self.t("这个路径无法引用", "This path cannot be referenced"),
-                cx,
-            );
+            self.show(self.chat_attachment_issue(id), cx);
         }
         cx.notify();
     }

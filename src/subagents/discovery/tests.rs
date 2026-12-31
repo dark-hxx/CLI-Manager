@@ -327,6 +327,7 @@ fn locates_extra_live_cli_sessions_within_their_roots() -> io::Result<()> {
 
 #[test]
 fn wsl_claude_folder_and_same_cwd_handle_mnt_and_unc_paths() {
+    crate::wsl::mounts::fixture();
     let wsl_projects = Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\alice\.claude\projects");
     let wsl_log =
         Path::new(r"\\wsl.localhost\Ubuntu-24.04\home\alice\.codex\sessions\2026\01\01\r.jsonl");

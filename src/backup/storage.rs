@@ -9,6 +9,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const LIMIT: usize = 8 * 1024 * 1024;
+const LEGACY_HEADER: &str = "FarDock local backup v1\n";
 const HEADER: &str = "CLI-Manager local backup v1\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,10 +69,9 @@ pub(super) fn create(dir: PathBuf, prefs: &Settings) -> Result<PathBuf, Issue> {
 }
 
 pub(super) fn read(file: &Path) -> Result<Settings, Issue> {
-    if !file
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("climanager"))
-    {
+    if !file.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("climanager") || ext.eq_ignore_ascii_case("fardock")
+    }) {
         return Err(Issue::Format);
     }
     let info = metadata(file)?;
@@ -88,14 +88,20 @@ pub(super) fn read(file: &Path) -> Result<Settings, Issue> {
     if bytes.len() > LIMIT {
         return Err(Issue::TooLarge);
     }
-    let Some(encrypted) = bytes.strip_prefix(HEADER.as_bytes()) else {
-        return Err(Issue::Format);
-    };
+    // Both the outer marker and decrypted header must identify the same format.
+    let (header, encrypted) = [HEADER, LEGACY_HEADER]
+        .into_iter()
+        .find_map(|header| {
+            bytes
+                .strip_prefix(header.as_bytes())
+                .map(|data| (header, data))
+        })
+        .ok_or(Issue::Format)?;
     if encrypted.is_empty() {
         return Err(Issue::Format);
     }
     let plain = platform::unprotect(encrypted).map_err(|_| Issue::Protection)?;
-    let json = plain.strip_prefix(HEADER).ok_or(Issue::Format)?;
+    let json = plain.strip_prefix(header).ok_or(Issue::Format)?;
     decode(json.as_bytes())
 }
 
@@ -188,6 +194,14 @@ mod tests {
             crate::model::VERSION
         );
         restored.validate().unwrap();
+        let old_name = root.path().join("old.fardock");
+        fs::copy(&file, &old_name).unwrap();
+        read(&old_name).unwrap();
+        let encrypted = platform::protect(&format!("{LEGACY_HEADER}{legacy}")).unwrap();
+        fs::write(&old_name, [LEGACY_HEADER.as_bytes(), &encrypted].concat()).unwrap();
+        read(&old_name).unwrap().validate().unwrap();
+        fs::write(&old_name, [HEADER.as_bytes(), &encrypted].concat()).unwrap();
+        assert_eq!(read(&old_name).unwrap_err(), Issue::Format);
     }
 
     #[test]

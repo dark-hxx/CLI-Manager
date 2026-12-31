@@ -230,6 +230,7 @@ fn original_claude_and_five_second_callbacks_upgrade_without_claiming_foreign_gr
 #[cfg(windows)]
 #[test]
 fn wsl_and_claude_relocate_missing_cli_manager_and_offer_takeover_for_other_install() {
+    crate::wsl::mounts::fixture();
     let temp = tempfile::tempdir().unwrap();
     let missing_cli_mgr = temp.path().join("Old Install").join("cli-manager.exe");
     let wsl_old = crate::wsl::drive_to_linux(&missing_cli_mgr).unwrap();

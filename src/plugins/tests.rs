@@ -170,7 +170,7 @@ fn tap_dashboard_package_roundtrip() -> Result<()> {
         None,
         true,
     )?;
-    let id = "cli-manager.tap-code";
+    let id = "fardock.tap-code";
     let older = std::env::var("CLI_MANAGER_TAP_OLD_FIXTURE").ok();
     if let Some(path) = &older {
         let old = host.inspect(Path::new(path))?;

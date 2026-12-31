@@ -607,7 +607,9 @@ impl Workspace {
         for picture in loose {
             match &picture.origin {
                 Origin::File(path) => {
-                    self.chat_attach(id, path);
+                    if !self.chat_attach(id, path) {
+                        self.show(self.chat_attachment_issue(id), cx);
+                    }
                 }
                 Origin::Data { base64, .. } => {
                     if let Ok(bytes) = STANDARD.decode(&**base64) {

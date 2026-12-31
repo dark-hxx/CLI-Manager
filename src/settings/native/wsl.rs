@@ -156,7 +156,7 @@ fn resolve_exe(raw_line: &[u8], exe: &Path) -> Option<String> {
     {
         return Some(text.to_owned());
     }
-    crate::wsl::drive_to_linux(exe)
+    None
 }
 
 fn parse_read_output(out: crate::wsl::Output, exe: &Path) -> Option<(Option<Vec<u8>>, String)> {
@@ -201,6 +201,11 @@ pub(crate) fn read_in(
         exe_str,
     ];
     let out = crate::wsl::run(Some(name), &args, b"", READ_LIMIT, WSL_TIMEOUT).ok()?;
+    if out.bytes.first() == Some(&b'\n') && !valid_abs_linux(exe_str) {
+        crate::wsl::mounts::refresh(name);
+        let mapped = crate::wsl::mounts::linux(Some(name), exe)?;
+        return parse_read_output(out, Path::new(&mapped));
+    }
     parse_read_output(out, exe)
 }
 
@@ -261,7 +266,13 @@ mod tests {
         ) else {
             return;
         };
-        let (content, resolved) = parse_read_output(missing, exe).unwrap();
+        let mapped = Path::new("/mnt/c/Program Files/CLI-Manager/cli-manager.exe");
+        assert!(resolve_exe(b"", exe).is_none());
+        assert_eq!(
+            resolve_exe(b"/mounts/host/c/demo.exe", exe).as_deref(),
+            Some("/mounts/host/c/demo.exe")
+        );
+        let (content, resolved) = parse_read_output(missing, mapped).unwrap();
         assert_eq!(content, None);
         assert_eq!(resolved, "/mnt/c/Program Files/CLI-Manager/cli-manager.exe");
 
@@ -291,7 +302,10 @@ mod tests {
             home.path(),
         )
         .unwrap();
-        assert_eq!(parse_read_output(read1, exe).unwrap().0.as_deref(), Some(payload1.as_slice()));
+        assert_eq!(
+            parse_read_output(read1, mapped).unwrap().0.as_deref(),
+            Some(payload1.as_slice())
+        );
 
         // Stale base must be rejected (exit 45).
         let payload2 = b"{\"hooks\":{\"Stop\":[]}}\n";
@@ -324,7 +338,7 @@ mod tests {
             home.path(),
         )
         .unwrap();
-        assert_eq!(parse_read_output(read_zero, exe).unwrap().0, None);
+        assert_eq!(parse_read_output(read_zero, mapped).unwrap().0, None);
         let write_over_zero = crate::wsl::posix_script(
             &[
                 "-c",

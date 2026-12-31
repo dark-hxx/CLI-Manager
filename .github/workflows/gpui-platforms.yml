@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   desktop:
-    if: github.repository == 'dark-hxx/CLI-Manager'
+    if: vars.GPUI_CI_ENABLED == 'true'
     strategy:
       fail-fast: false
       matrix:

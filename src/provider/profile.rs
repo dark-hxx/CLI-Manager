@@ -71,6 +71,8 @@ struct Draft<'a> {
     next: Table,
     id: &'a str,
     name: String,
+    legacy_file: String,
+    legacy_key: String,
     lang: Language,
 }
 
@@ -81,16 +83,25 @@ impl<'a> Draft<'a> {
         // 工作区 ID 是局部序号。区分工作区、供应商和实际路由，避免并发续聊串用端点。
         // 名称不含密钥、模型和项目目录，改模型、换密钥或切换项目不丢失审核决定。
         let root = crate::model::data_dir()?;
-        let mut digest = Sha256::new();
-        digest.update(root.as_os_str().as_encoded_bytes());
-        digest.update(provider.to_le_bytes());
-        for part in [id, endpoint, key_var] {
-            digest.update([0]);
-            digest.update(part.as_bytes());
-        }
-        let fingerprint = format!("{:x}", digest.finalize());
+        let fingerprint = |key: &str| {
+            let mut digest = Sha256::new();
+            digest.update(root.as_os_str().as_encoded_bytes());
+            digest.update(provider.to_le_bytes());
+            for part in [id, endpoint, key] {
+                digest.update([0]);
+                digest.update(part.as_bytes());
+            }
+            format!("{:x}", digest.finalize())
+        };
+        let legacy_key = if key_var == format!("CLI_MANAGER_PROVIDER_{provider:016X}_API_KEY") {
+            format!("FARDOCK_PROVIDER_{provider:016X}_API_KEY")
+        } else {
+            key_var.to_owned()
+        };
         Ok(Self {
-            name: format!("cli-manager-p-{fingerprint:.40}"),
+            name: format!("cli-manager-p-{:.40}", fingerprint(key_var)),
+            legacy_file: format!("fardock-p-{:.40}.config.toml", fingerprint(&legacy_key)),
+            legacy_key,
             next,
             id,
             lang,
@@ -98,10 +109,39 @@ impl<'a> Draft<'a> {
     }
 
     /// 返回待写入的内容；与现有文件等价时为 None。
-    fn merge(&mut self, before: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
+    fn merge(
+        &mut self,
+        before: Option<&[u8]>,
+        read_legacy: impl FnOnce(&str) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Option<Vec<u8>>> {
         let invalid = invalid(self.lang);
         let old = match before {
-            None => Table::new(),
+            // Never scan for old decisions or consult an older file when a new one exists.
+            None => match read_legacy(&self.legacy_file)? {
+                None => Table::new(),
+                Some(bytes) => {
+                    let mut doc: Table = toml::from_slice(&bytes).ok().context(invalid)?;
+                    let (url, _) = identity(&self.next, self.id).context(invalid)?;
+                    ensure!(
+                        identity(&doc, self.id) == Some((url, self.legacy_key.as_str())),
+                        invalid
+                    );
+                    // A changed hook command must be reviewed again. Never mint a trust hash.
+                    let hooks = |table: &Table| {
+                        let mut hooks = table
+                            .get("hooks")
+                            .and_then(Value::as_table)
+                            .cloned()
+                            .unwrap_or_default();
+                        hooks.remove("state");
+                        hooks
+                    };
+                    if hooks(&doc) != hooks(&self.next) {
+                        doc.remove("hooks");
+                    }
+                    doc
+                }
+            },
             Some(bytes) => {
                 let doc: Table = toml::from_slice(bytes).ok().context(invalid)?;
                 ensure!(
@@ -112,7 +152,7 @@ impl<'a> Draft<'a> {
             }
         };
         retain_decisions(&mut self.next, &old).context(invalid)?;
-        if old == self.next {
+        if before.is_some() && old == self.next {
             return Ok(None);
         }
         let bytes = toml::to_string_pretty(&self.next).ok().context(invalid)?;
@@ -160,7 +200,11 @@ pub(super) fn publish_wsl(
     let before = place
         .read(&path, local_fs::CODEX_PROFILE_LIMIT)
         .context(access(lang))?;
-    if let Some(bytes) = draft.merge(before.as_deref())? {
+    if let Some(bytes) = draft.merge(before.as_deref(), |file| {
+        place
+            .read(&format!("{dir}/{file}"), local_fs::CODEX_PROFILE_LIMIT)
+            .context(access(lang))
+    })? {
         place
             .replace(&path, before.as_deref(), &bytes)
             .map_err(|e| {
@@ -202,7 +246,16 @@ pub(super) fn publish(
             .context(access)
     };
     let before = read()?;
-    let Some(bytes) = draft.merge(before.as_deref())? else {
+    let Some(bytes) = draft.merge(before.as_deref(), |legacy| {
+        #[cfg(not(target_os = "macos"))]
+        return local_fs::inspect_cli_config(&dir.join(legacy))
+            .map_err(|_| anyhow::anyhow!(access));
+        #[cfg(target_os = "macos")]
+        parent
+            .read(std::ffi::OsStr::new(legacy), local_fs::CODEX_PROFILE_LIMIT)
+            .context(access)
+    })?
+    else {
         return Ok(name);
     };
     #[cfg(target_os = "macos")]
@@ -248,6 +301,34 @@ trusted_hash = 'not-local'
 trust_level = 'trusted'
 custom = 1
 "#;
+
+    #[test]
+    fn legacy_decisions_are_scoped_and_current_profile_wins() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let body = GENERATED.replace("TEST_KEY", "CLI_MANAGER_PROVIDER_0000000000000007_API_KEY");
+        let draft = Draft::new(7, "team", &body, Language::English)?;
+        let old = dir.join(&draft.legacy_file);
+        let saved = GENERATED
+            .replace("TEST_KEY", "FARDOCK_PROVIDER_0000000000000007_API_KEY")
+            .replace("not-local", "old-local");
+        let write = |text: &str| publish(dir, 7, "team", text, Language::English);
+        fs::write(&old, saved.replace(":9/", ":8/"))?;
+        assert!(write(&body).is_err());
+        fs::write(&old, &saved)?;
+        let path = dir.join(format!("{}.config.toml", write(&body)?));
+        let fresh = fs::read_to_string(&path)?;
+        assert!(fresh.contains("old-local") && fresh.contains("CLI_MANAGER_PROVIDER_"));
+        assert!(!fresh.contains("not-local") && !fresh.contains("FARDOCK_PROVIDER_"));
+        assert_eq!(fs::read_to_string(&old)?, saved);
+        fs::write(&path, fresh.replace("old-local", "current"))?;
+        write(&body)?;
+        assert!(fs::read_to_string(&path)?.contains("current"));
+        fs::remove_file(&path)?;
+        write(&format!("{body}\n[hooks.changed]\ncommand='different'"))?;
+        assert!(!fs::read_to_string(&path)?.contains("old-local"));
+        Ok(())
+    }
 
     #[test]
     fn only_native_decisions_survive_profile_refresh() -> Result<()> {

@@ -665,7 +665,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     Ok(sdk::serve_plugin(
-        "cli-manager.tap-code",
+        "fardock.tap-code",
         env!("CARGO_PKG_VERSION"),
         App::default(),
     )?)

@@ -20,7 +20,7 @@ use std::{
 const OUTPUT_LIMIT: usize = 384 * 1024;
 const FILE_LIMIT: usize = 4096;
 const LINE_LIMIT: usize = 3000;
-const COMMIT_LIMIT: usize = 200;
+pub(super) const COMMIT_LIMIT: usize = 200;
 const TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +98,8 @@ pub(super) struct History {
     pub branches: Vec<String>,
     pub worktrees: Vec<String>,
     pub commits: Vec<Commit>,
+    pub tip: String,
+    pub more: bool,
     pub clipped: bool,
 }
 
@@ -286,6 +288,20 @@ fn fields(out: &Output, separator: u8) -> Result<impl Iterator<Item = &[u8]>> {
 }
 
 pub(super) fn history(dir: &Path, branch: Option<&str>, stop: &AtomicBool) -> Result<History> {
+    history_page(dir, branch, None, 0, COMMIT_LIMIT, stop)
+}
+
+// Page offsets count complete records, not requested rows: the byte budget may
+// end a page early. Never apply a previous offset to a different branch tip.
+pub(super) fn history_page(
+    dir: &Path,
+    branch: Option<&str>,
+    expected: Option<&str>,
+    offset: usize,
+    size: usize,
+    stop: &AtomicBool,
+) -> Result<History> {
+    let size = size.clamp(1, COMMIT_LIMIT);
     check_repo(dir, stop)?;
     let refs = run(
         git(dir)?.args([
@@ -381,10 +397,15 @@ pub(super) fn history(dir: &Path, branch: Option<&str>, stop: &AtomicBool) -> Re
     if tip.code != Some(0) || tip.clipped || !valid_hash(hash) {
         return Err(Fault::Failed);
     }
+    if expected.is_some_and(|tip| tip != hash) {
+        return Err(Fault::Changed);
+    }
+    data.tip = hash.to_owned();
     let log = run(
         git(dir)?.args([
             "log",
-            &format!("--max-count={}", COMMIT_LIMIT + 1),
+            &format!("--skip={offset}"),
+            &format!("--max-count={}", size + 1),
             "--no-show-signature",
             "--no-textconv",
             "--no-ext-diff",
@@ -401,11 +422,11 @@ pub(super) fn history(dir: &Path, branch: Option<&str>, stop: &AtomicBool) -> Re
         ]),
         stop,
     )?;
-    data.clipped |= log.clipped;
+    data.more = log.clipped;
     let mut tokens = fields(&log, 0)?;
     while let Some(hash) = tokens.next() {
-        if data.commits.len() == COMMIT_LIMIT {
-            data.clipped = true;
+        if data.commits.len() == size {
+            data.more = true;
             break;
         }
         let (Some(parents), Some(author), Some(date), Some(subject)) =
@@ -442,6 +463,10 @@ pub(super) fn history(dir: &Path, branch: Option<&str>, stop: &AtomicBool) -> Re
             author: display(author),
             date: display(date),
         });
+    }
+    if data.commits.is_empty() && data.more {
+        data.more = false;
+        data.clipped = true;
     }
     Ok(data)
 }
@@ -1038,6 +1063,16 @@ mod tests {
         fs::write(project.join("file"), "updated").unwrap();
         setup(root, &["commit", "-qam", "next | 本地提交"]);
 
+        let first = history_page(&project, None, None, 0, 1, &stop).unwrap();
+        assert!(first.more && !first.clipped);
+        let second = history_page(&project, None, Some(&first.tip), 1, 1, &stop).unwrap();
+        assert!(!second.more);
+        assert_eq!(second.commits[0].subject, "seed");
+        assert_ne!(first.commits[0].hash, second.commits[0].hash);
+        assert_eq!(
+            history_page(&project, None, Some("changed"), 1, 1, &stop).unwrap_err(),
+            Fault::Changed
+        );
         let data = history(&project, None, &stop).unwrap();
         assert_eq!(
             data.branches,

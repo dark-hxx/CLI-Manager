@@ -279,6 +279,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn missing_install_relocates_wsl_only_for_missing_cli_manager() {
+        crate::wsl::mounts::fixture();
         let temp = tempfile::tempdir().unwrap();
         let old = temp.path().join("Old Dir").join("cli-manager.exe");
         let wsl_old = crate::wsl::drive_to_linux(&old).unwrap();

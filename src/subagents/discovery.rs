@@ -109,8 +109,8 @@ fn project_path(path: &Path) -> Option<&Path> {
 
 // `file` 是记录所在的文件；发行版内的记录写的是 Linux 路径，先换算再比较。
 pub(crate) fn same_cwd(raw: &str, file: &Path, expected: &Path) -> bool {
-    let normalized =
-        crate::wsl::unc(expected).and_then(|(_, dir)| crate::wsl::linux_to_drive(&dir));
+    let normalized = crate::wsl::unc(expected)
+        .and_then(|(name, dir)| crate::wsl::mounts::windows(Some(&name), &dir));
     let expected = normalized.as_deref().unwrap_or(expected);
     project_path(&crate::wsl::record_dir(file, raw.into()))
         .zip(project_path(expected))
@@ -290,9 +290,7 @@ pub(crate) fn locate(
 /// Claude Code 按工作目录命名的项目文件夹：字母数字以外都换成横线。
 fn claude_folder(root: &Path, cwd: &Path) -> Option<PathBuf> {
     let name = if crate::wsl::unc(root).is_some() {
-        crate::wsl::unc(cwd)
-            .map(|(_, dir)| dir)
-            .or_else(|| crate::wsl::drive_to_linux(cwd))?
+        crate::wsl::Place::of(root)?.translate(cwd)?
     } else {
         project_path(cwd)?.to_str()?.to_owned()
     };

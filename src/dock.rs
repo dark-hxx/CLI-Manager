@@ -23,7 +23,11 @@ pub(crate) const COMPACT_SIDEBAR: f32 = 64.;
 const RAIL: f32 = 38.;
 const RAIL_BUTTON: f32 = RAIL - 8.;
 const DOCK_MIN: f32 = 272.;
-const PANEL_MAX: u16 = 500;
+const TERMINAL_MIN: f32 = 420.;
+
+fn side_limit(view: f32) -> f32 {
+    (view * 0.45).min(f32::from(SIDEBAR_MAX))
+}
 pub(crate) const TREE_ROW: f32 = 26.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +101,7 @@ pub(crate) struct Widths {
 fn widths(view: f32, layout: WorkspaceLayout, project_width: u16, panel: Option<u16>) -> Widths {
     // 隐藏辅助面板时仍可通过竖向工具栏唤回它（与原版 frame 和 actions 的职责一致）。
     let panel = panel.filter(|_| !layout.panel_hidden);
-    let room = (view - RAIL - 420.).max(0.);
+    let room = (view - RAIL - TERMINAL_MIN).max(0.);
     let mut free = room;
     let sidebar_budget = room - panel.map_or(0., |w| DOCK_MIN.min(f32::from(w)) + GRIP);
     let sidebar = if layout.sidebar_hidden || sidebar_budget < COMPACT_SIDEBAR {
@@ -107,7 +111,9 @@ fn widths(view: f32, layout: WorkspaceLayout, project_width: u16, panel: Option<
     {
         COMPACT_SIDEBAR
     } else {
-        f32::from(project_width).min(sidebar_budget)
+        f32::from(project_width)
+            .min(sidebar_budget)
+            .min(side_limit(view))
     };
     free -= sidebar;
     let dock = if let Some(width) = panel {
@@ -148,9 +154,9 @@ impl Resize {
         }
     }
 
-    fn panel_at(&mut self, x: f32, extra: f32, min: u16) -> u16 {
+    fn panel_at(&mut self, x: f32, extra: f32, min: u16, limit: f32) -> u16 {
         let raw = self.width_at(x) - extra;
-        let width = raw.clamp(f32::from(min), f32::from(PANEL_MAX));
+        let width = raw.clamp(f32::from(min), limit.max(f32::from(min)));
         if width != raw {
             self.width = width + extra;
             self.start = x;
@@ -162,17 +168,23 @@ impl Resize {
 impl Settings {
     fn panel_size(&self, panel: Panel, view: SideView) -> (u16, u16) {
         if self.appearance.sidebar.merged {
-            return (self.right_width.clamp(300, PANEL_MAX), 300);
+            let min = if panel == Panel::Files {
+                PanelWidths::default().files
+            } else {
+                300
+            };
+            return (self.right_width.clamp(min, SIDEBAR_MAX), min);
         }
         let min = PanelWidths::default().get(panel, view);
         (
-            self.panel_widths.get(panel, view).clamp(min, PANEL_MAX),
+            self.panel_widths.get(panel, view).clamp(min, SIDEBAR_MAX),
             min,
         )
     }
 
     fn set_panel_size(&mut self, panel: Panel, view: SideView, width: u16) {
         if self.appearance.sidebar.merged {
+            self.panel_widths.merged_resized = true;
             self.right_width = width;
         } else {
             *self.panel_widths.slot(panel, view) = width;
@@ -267,7 +279,8 @@ impl Workspace {
             layout,
             self.prefs.left_width,
             panel.map(|p| {
-                self.prefs.panel_size(p, self.preferences.side_view).0 + self.extra_width()
+                let (width, min) = self.prefs.panel_size(p, self.preferences.side_view);
+                width.min((side_limit(available) as u16).max(min)) + self.extra_width()
             }),
         );
         // 缩窄窗口也不能把正在接收输入的目录编辑框挤出视口。
@@ -439,7 +452,7 @@ impl Workspace {
                 }),
             )
     }
-    pub fn resize_dock(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+    pub fn resize_dock(&mut self, e: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         let Some(mut drag) = self.dragging else {
             return;
         };
@@ -447,16 +460,40 @@ impl Workspace {
             self.finish_resize(cx);
             return;
         }
-        let width = drag.width_at(e.position.x.into());
+        let measured = self.workspace_widths(window);
+        let spare = (measured.terminal - TERMINAL_MIN).max(0.);
+        let available = f32::from(window.viewport_size().width)
+            - 2. * self.page.well_inset(window.is_fullscreen());
+        let cap = side_limit(available);
+        let x = e.position.x.into();
+        let width = drag.width_at(x);
         if drag.sidebar {
             self.prefs.workspace_layout.sidebar_collapsed = Some(width < 140.);
             if width >= 140. {
-                self.prefs.left_width = (width as u16).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+                let reserve = (measured.dock - DOCK_MIN).max(0.);
+                let max = cap.min(measured.sidebar + spare + reserve);
+                if width > max {
+                    self.prefs.left_width = drag.panel_at(x, 0., SIDEBAR_MIN, max);
+                    self.dragging = Some(drag);
+                } else {
+                    self.prefs.left_width = (width as u16).max(SIDEBAR_MIN);
+                }
             }
         } else if let Some(panel) = self.prefs.panel {
             let view = self.preferences.side_view;
             let (_, min) = self.prefs.panel_size(panel, view);
-            let width = drag.panel_at(e.position.x.into(), self.extra_width().into(), min);
+            let extra = f32::from(self.extra_width());
+            let effective_extra = if measured.dock >= extra + f32::from(min) {
+                extra
+            } else {
+                0.
+            };
+            let width = drag.panel_at(
+                x,
+                effective_extra,
+                min,
+                cap.min(measured.dock + spare - effective_extra),
+            );
             self.prefs.set_panel_size(panel, view, width);
             self.dragging = Some(drag);
         }
@@ -888,7 +925,7 @@ fn collapsing_does_not_replace_width_or_override_hiding() {
 fn file_width_migrates_without_inheriting_an_oversized_preview() -> anyhow::Result<()> {
     let mut prefs = Settings::from_bytes(br#"{"version":11,"right_width":696}"#)?;
     let view = SideView::Stats;
-    assert_eq!(prefs.panel_size(Panel::Files, view), (300, 300));
+    assert_eq!(prefs.panel_size(Panel::Files, view), (300, 220));
     prefs.set_panel_size(Panel::Files, view, 365);
     prefs.appearance.sidebar.merged = false;
     assert_eq!(prefs.panel_size(Panel::Files, view), (220, 220));
@@ -904,7 +941,7 @@ fn file_width_migrates_without_inheriting_an_oversized_preview() -> anyhow::Resu
     );
     assert_eq!(loaded.panel_size(Panel::Providers, view), (320, 320));
     loaded.appearance.sidebar.merged = true;
-    assert_eq!(loaded.panel_size(Panel::Files, view), (365, 300));
+    assert_eq!(loaded.panel_size(Panel::Files, view), (365, 220));
     Ok(())
 }
 
@@ -921,10 +958,10 @@ fn reverse_drag_responds_immediately_after_overshooting_either_edge() {
                 ..Default::default()
             },
         );
-        assert_eq!(drag.panel_at(400. * sign, 0., 220), 500);
-        assert_eq!(drag.panel_at(399. * sign, 0., 220), 499);
-        assert_eq!(drag.panel_at(-50. * sign, 0., 220), 220);
-        assert_eq!(drag.panel_at(-49. * sign, 0., 220), 221);
+        assert_eq!(drag.panel_at(400. * sign, 0., 220, 500.), 500);
+        assert_eq!(drag.panel_at(399. * sign, 0., 220, 500.), 499);
+        assert_eq!(drag.panel_at(-50. * sign, 0., 220, 500.), 220);
+        assert_eq!(drag.panel_at(-49. * sign, 0., 220, 500.), 221);
     }
 }
 
@@ -980,4 +1017,24 @@ fn narrow_dock_does_not_cover_terminal() {
             );
         }
     }
+}
+
+#[test]
+fn adaptive_docks_preserve_wide_choices_and_keep_terminal_space() -> anyhow::Result<()> {
+    let mut prefs = Settings::default();
+    prefs.left_width = 780;
+    let view = SideView::Stats;
+    for width in [230, 800] {
+        prefs.set_panel_size(Panel::Files, view, width);
+        let saved = Settings::from_bytes(&serde_json::to_vec(&prefs)?)?;
+        assert_eq!(saved.left_width, 780);
+        assert_eq!(saved.panel_size(Panel::Files, view), (width, 220));
+        assert!(saved.panel_size(Panel::Git, view).0 >= 300);
+    }
+    for view in [800., 1000., 1600., 2560.] {
+        let size = widths(view, prefs.workspace_layout, 780, Some(800));
+        assert!(size.sidebar <= side_limit(view) && size.terminal >= TERMINAL_MIN);
+    }
+    assert!(widths(2560., prefs.workspace_layout, 780, Some(800)).dock > 500.);
+    Ok(())
 }

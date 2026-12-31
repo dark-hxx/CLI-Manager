@@ -402,7 +402,14 @@ fn import_layout(settings: &mut Settings, data: &Value) {
         (&mut widths.resources, "systemResources", 300),
         (&mut widths.providers, "providers", 320),
     ] {
-        if let Some(n) = number(&data["terminalPanelWidths"][key], min, 500) {
+        if let Some(n) = number(
+            &data["terminalPanelWidths"][key],
+            min,
+            crate::model::SIDEBAR_MAX,
+        ) {
+            if key == "merged" {
+                widths.merged_resized = true;
+            }
             *field = n;
         }
     }

@@ -39,6 +39,7 @@ fn paste_prefers_files_then_bitmap_and_never_falls_back_to_unrelated_text() {
 
 #[test]
 fn attachment_paths_are_quoted_per_terminal() {
+    crate::wsl::mounts::fixture();
     let paths = [
         PathBuf::from(r"C:\图 片\a'b.png"),
         PathBuf::from(r"D:\b.png"),
@@ -285,6 +286,7 @@ trust_level = "trusted"
 #[cfg(windows)]
 #[test]
 fn image_paths_follow_the_session_into_its_distribution() {
+    crate::wsl::mounts::fixture();
     let place = crate::wsl::Place {
         distro: Some("Debian".into()),
         dir: "/srv/app".into(),

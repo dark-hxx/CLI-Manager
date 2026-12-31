@@ -124,7 +124,9 @@ impl Target {
         let raw = unprotect(&STANDARD.decode(&self.sealed).ok()?).ok()?;
         let (tag, id, provider, config): (String, String, Provider, Config) =
             serde_json::from_str(&raw).ok()?;
-        (tag == "CLI-Manager/Hook/v1" && id == self.id && provider == self.provider)
+        (matches!(tag.as_str(), "CLI-Manager/Hook/v1" | "FarDock/Hook/v1")
+            && id == self.id
+            && provider == self.provider)
             .then_some(config)
     }
 }
@@ -332,6 +334,11 @@ mod tests {
         let saved = serde_json::to_string(&t).unwrap();
         assert!(!saved.contains("test-secret"));
         let mut t: Targets = serde_json::from_str(&saved).unwrap();
+        assert_eq!(t.items[0].open().unwrap().get("url"), cfg.get("url"));
+        let legacy =
+            serde_json::to_string(&("FarDock/Hook/v1", &t.items[0].id, t.items[0].provider, &cfg))
+                .unwrap();
+        t.items[0].sealed = STANDARD.encode(protect(&legacy).unwrap());
         assert_eq!(t.items[0].open().unwrap().get("url"), cfg.get("url"));
         t.items[0].provider = Provider::WeCom;
         assert!(t.items[0].open().is_none());

@@ -71,11 +71,7 @@ impl Workspace {
                     _ => p.blue,
                 };
                 let path = file.path.display().to_string();
-                let label = if *depth == 24 {
-                    path.clone()
-                } else {
-                    file.path.file_name()?.to_string_lossy().into_owned()
-                };
+                let label = super::super::tree::file_label(&file.path, *depth);
                 let stats = file.added.zip(file.removed);
                 Some(
                     base.child(
@@ -209,7 +205,14 @@ impl Workspace {
         if data.files.is_empty() {
             return body.child(
                 text(
-                    self.t("此范围没有文件变更", "No changes in scope"),
+                    if data.clipped {
+                        self.t(
+                            "变更列表不完整，请用 Git 核对",
+                            "Incomplete file list. Check in Git.",
+                        )
+                    } else {
+                        self.t("此范围没有文件变更", "No changes in scope")
+                    },
                     12.,
                     p.sub,
                 )

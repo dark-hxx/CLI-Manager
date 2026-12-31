@@ -374,7 +374,7 @@ def preview_archive(rpc, cwd):
 def exercise(core, plugin, job, cwd, env, reader):
     rpc = Bridge(job, plugin, cwd, env)
     manifest = json.loads(Path(__file__).with_name("plugin.json").read_text(encoding="utf8"))
-    rpc.rpc("initialize", apiVersion=1, id="cli-manager.tap-code", version=manifest["version"])
+    rpc.rpc("initialize", apiVersion=1, id="fardock.tap-code", version=manifest["version"])
     check([cmd["id"] for cmd in manifest["contributes"]["commands"]] == ["manage"]
           and all(menu["command"] == "manage" for menu in manifest["contributes"]["menus"])
           and "terminal.provider.v1" not in manifest["requires"], "panel-only manifest")

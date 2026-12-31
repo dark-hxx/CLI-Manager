@@ -154,7 +154,10 @@ impl Workspace {
         self.picking = true;
         let generation = self.backups.begin();
         let prompt = if import {
-            self.t("选择 .climanager 备份文件", "Select a .climanager backup")
+            self.t(
+                "选择 .climanager 或 .fardock 备份文件",
+                "Select a .climanager or .fardock backup",
+            )
         } else {
             self.t("选择本地备份目录", "Choose a local backup folder")
         };
@@ -247,7 +250,7 @@ impl Workspace {
         match issue {
             Issue::Io => self.t("无法读取或创建备份，请检查权限和可用空间。", "Cannot read or create the backup. Check permissions and free space."),
             Issue::Location => self.t("请选择存在的本地文件或目录，不支持网络盘、链接和目录联接。", "Choose an existing local file or folder, not a network drive, link or junction."),
-            Issue::Format => self.t("备份格式或工作区配置无效，请选择兼容的 .climanager 文件。", "Invalid or unsupported workspace. Select a compatible .climanager backup."),
+            Issue::Format => self.t("备份格式或工作区配置无效，请选择兼容的 .climanager 或 .fardock 文件。", "Invalid or unsupported workspace. Select a compatible .climanager or .fardock backup."),
             Issue::Protection => self.t("无法加密或解密。请检查文件是否损坏，并使用原电脑上的 Windows 用户。", "Protection failed. Check the file and use the original Windows account on this PC."),
             Issue::TooLarge => self.t("备份超过 8 MiB 上限，未写入任何配置。", "The 8 MiB limit was exceeded. No settings were written."),
         }

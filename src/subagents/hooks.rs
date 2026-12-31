@@ -460,6 +460,7 @@ fn legacy_upgrade_only_changes_the_selected_module() {
 #[cfg(windows)]
 #[test]
 fn renamed_hook_repair_preserves_other_commands_and_review_indices() {
+    crate::wsl::mounts::fixture();
     let cfg = toml::from_str("[features]\nhooks = true").unwrap();
     let temp = tempfile::tempdir().unwrap();
     let old_win = temp.path().join("Old Install").join("cli-manager.exe");

@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'dark-hxx/CLI-Manager'
+    if: vars.GPUI_CI_ENABLED == 'true'
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -77,7 +77,7 @@ jobs:
 
   review:
     needs: build
-    if: github.repository == 'dark-hxx/CLI-Manager'
+    if: vars.GPUI_CI_ENABLED == 'true'
     outputs:
       digest: ${{ steps.reviewed.outputs.digest }}
     runs-on: ubuntu-latest
@@ -117,7 +117,7 @@ jobs:
   sign:
     needs: review
     if: >-
-      github.repository == 'dark-hxx/CLI-Manager' && github.ref == 'refs/heads/clim-gpui' &&
+      vars.GPUI_CI_ENABLED == 'true' && vars.PLUGIN_SOURCE_REPOSITORY == github.repository && github.ref == 'refs/heads/clim-gpui' &&
       github.event_name == 'workflow_dispatch' && inputs.publish
     environment: plugin-release
     runs-on: ubuntu-latest
@@ -161,7 +161,7 @@ jobs:
     needs: sign
     environment: plugin-publish
     if: >-
-      github.repository == 'dark-hxx/CLI-Manager' && github.ref == 'refs/heads/clim-gpui' &&
+      vars.GPUI_CI_ENABLED == 'true' && vars.PLUGIN_SOURCE_REPOSITORY == github.repository && github.ref == 'refs/heads/clim-gpui' &&
       github.event_name == 'workflow_dispatch' && inputs.publish
     permissions:
       contents: write
@@ -183,6 +183,7 @@ jobs:
         env:
           PLUGIN_STORE_REPOSITORY: ${{ vars.PLUGIN_STORE_REPOSITORY }}
           CONFIRM_REPOSITORY: ${{ inputs.confirm_repository }}
+          PLUGIN_SOURCE_REPOSITORY: ${{ vars.PLUGIN_SOURCE_REPOSITORY }}
           GH_TOKEN: ${{ vars.PLUGIN_STORE_REPOSITORY == github.repository && github.token || secrets.PLUGIN_STORE_RELEASE_TOKEN }}
           CLI_MANAGER_PLUGIN_PUBLIC_KEY: ${{ vars.CLI_MANAGER_PLUGIN_PUBLIC_KEY }}
           BOOTSTRAP: ${{ inputs.bootstrap }}

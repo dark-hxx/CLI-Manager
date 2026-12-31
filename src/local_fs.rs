@@ -506,11 +506,10 @@ pub(crate) fn lock_cli_publish_directory(path: &Path) -> Result<Vec<File>, Confi
 pub(crate) fn inspect_cli_config(path: &Path) -> Result<Option<Vec<u8>>, ConfigIssue> {
     let _parents = lock_root(&lock_anchor(path)?)?;
     // 托管 profile 包含合并后的两份供应商文档和 CLI 保存的状态，不是待编辑的 Hook 文件。
-    let limit = if path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.starts_with("cli-manager-p-") && s.ends_with(".config.toml"))
-    {
+    let limit = if path.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+        (s.starts_with("cli-manager-p-") || s.starts_with("fardock-p-"))
+            && s.ends_with(".config.toml")
+    }) {
         CODEX_PROFILE_LIMIT
     } else {
         MAX_BYTES

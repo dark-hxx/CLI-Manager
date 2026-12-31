@@ -724,13 +724,13 @@ impl Render for Workspace {
         let root = self
             .root(p, window)
             .track_focus(&self.focus)
-            .on_mouse_move(cx.listener(|ui, e: &gpui::MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|ui, e: &gpui::MouseMoveEvent, window, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
                     ui.slider_move(e.position.x.into(), cx);
                 } else {
                     ui.slider_end(cx);
                 }
-                ui.resize_dock(e, cx);
+                ui.resize_dock(e, window, cx);
                 ui.resize_sessions(e, cx);
                 ui.resize_chat_width(e, cx);
                 ui.chat_selection_move(e, cx);
