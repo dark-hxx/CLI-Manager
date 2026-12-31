@@ -20,11 +20,11 @@
 - Tap Code 插件 50 通过、8 忽略；市场 13 通过。隔离宿主验证同签名 0.12.2 → 0.12.3 保留私有数据；另用当前源码临时构建本地插件并验证面板载入、停用。不是新市场包发版验证。未操作用户内核、旧配置或签名私钥。
 - cargo check、Clippy 通过（主工作区仍有警告）；本次 Rust 文件通过 rustfmt，工作区全量格式检查仍有其他文件的既有差异。未测 macOS、真实用户原位升级或交互式卸载。
 
-# Windows · 2026-12-31 · 1.5.15 安装器旧标识兼容
+# Windows · 2026-12-31 · 1.5.15 安装器独立 GPUI 标识与旧登记迁移
 
-- `python scripts/test-installer.py` 隔离测试通过：常规安装/升级/卸载、同目录 FarDock 登记与旧数据标记迁移、不同目录双登记拒绝并保持登记、缺安装路径的损坏旧登记拒绝。所有测试注册表与安装文件都位于本次临时 QA 沙箱。
-- `scripts/package.ps1 -Profile release` 通过，NSIS 安装器与便携 ZIP 均完成包内版本、载荷和完整性校验。安装包 SHA-256：`83415037ED7476CDB84FD8DF0CDF2FC852F7775B2BB209D609B43169D2F2D91A`；便携包：`8DC70BC9DA20EA3FF49497ABDE459B1F4B80D58448BC8EECCB1A0C545A0B8810`。
-- 旧数据标记迁移后仍保留；未安装新包，未更改真实安装、真实注册表或用户数据。
+- Python 3.13 运行 `scripts/test-installer.py` 隔离测试通过：静态断言 GPUI `INSTALL_ID` 为 `CLI-Manager-GPUI` / `CLI-Manager-GPUI-Dev`（不占用 Tauri `Uninstall\CLI-Manager`）、常规安装/升级/卸载、旧 `FarDock` 登记无 `/D=` 自动识别并原位迁移、同目标旧 `FarDock` 右键菜单清理（非同目标保留）、旧 `FarDock` 登记直接卸载、迁移后仅含 `.fardock-install-data` 的删除数据卸载、早期 `CLI-Manager` 标记兼容与篡改标记拦截、双 GPUI 登记冲突与损坏登记拦截。所有测试注册表与文件均位于本次临时 QA 沙箱。
+- 使用现有 `release` 二进制（`cargo build --locked --bin cli-manager --profile release`）在临时目录独立编译 release 与 `/DDEV` 两套 NSIS 安装包，release 包经 `packaging/verify.py` 完成 NSIS CRC 与载荷校验（release 临时包 SHA-256：`C2933A7D53BE4FAB0A8908D4865F585FD87580FE355BDFBB657DD3BA87244BE8`）。因用户仍打开着旧 `target/dist/CLI-Manager_1.5.15_x64-setup.exe`（PID 28280），`scripts/package.ps1 -Profile release` 覆盖输出文件受阻，未强行结束用户进程，待用户关闭原安装窗口后重新打包刷新 `target/dist`。
+- 未在本机真实目录执行安装，未修改真实注册表、Tauri 安装或用户数据；未验证交互图形向导点击与 macOS。
 
 # Windows + WSL Ubuntu 24.04 · 2026-12-31 · WSL 供应商绑定与会话归档
 
