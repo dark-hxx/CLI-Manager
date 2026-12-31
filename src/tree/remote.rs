@@ -31,6 +31,16 @@ pub(super) fn state_label<'a>(state: RemoteHostState, zh: bool) -> &'a str {
     }
 }
 
+/// 按对方的系统显示图标，离线时变灰；还不知道系统时用通用的服务器图标。
+fn host_icon(host: &RemoteHost, p: Theme) -> gpui::Svg {
+    let online = host.state == RemoteHostState::Online;
+    let ink = if online { p.sub } else { p.muted };
+    match host.system().1 {
+        Some((key, color)) => icon(key, 15., color.filter(|_| online).unwrap_or(ink)),
+        None => p.status(symbols::SERVER, 15., ink),
+    }
+}
+
 pub(super) fn default_tool_id(proj: &RemoteProject) -> String {
     if let Some(ref pref) = proj.default_tool
         && !pref.is_empty()
@@ -205,7 +215,7 @@ impl Workspace {
                     .is_some_and(|(pid, hid)| *pid == plugin_id && *hid == host.host_id)
             });
             list = if let Some(edit) = edit {
-                list.child(self.remote_host_editor(edit, metrics, p, cx))
+                list.child(self.remote_host_editor(edit, &host, metrics, p, cx))
             } else {
                 list.child(self.remote_host_row(&plugin_id, &host, zh, narrow, metrics, p, cx))
             };
@@ -263,6 +273,7 @@ impl Workspace {
     fn remote_host_editor(
         &self,
         edit: &TreeEdit,
+        host: &RemoteHost,
         metrics: &TreeMetrics,
         p: Theme,
         cx: &Context<Self>,
@@ -276,7 +287,7 @@ impl Workspace {
             .ml(px(layout.margin))
             .pl(px(layout.padding))
             .pr(px(6.))
-            .child(p.status(symbols::SERVER, 15., p.sub))
+            .child(host_icon(host, p))
             .child(
                 self.line_field(
                     &edit.line,
@@ -329,12 +340,13 @@ impl Workspace {
         );
         let layout = metrics.layout(0, true, !narrow, if show_count { proj_count } else { 0 });
         let dot_color = state_color(host.state, p);
+        let (system, _) = host.system();
         let tip = match &host.error {
             Some(err) => format!(
                 "{} · {} · {} · {}\n{}",
                 host.endpoint_hint,
                 host.fingerprint_short,
-                host.os.badge(),
+                system,
                 state_label(host.state, zh),
                 err
             ),
@@ -342,7 +354,7 @@ impl Workspace {
                 "{} · {} · {} · {}",
                 host.endpoint_hint,
                 host.fingerprint_short,
-                host.os.badge(),
+                system,
                 state_label(host.state, zh)
             ),
         };
@@ -376,11 +388,7 @@ impl Workspace {
                 .relative()
                 .flex_none()
                 .justify_center()
-                .child(p.status(
-                    symbols::SERVER,
-                    15.,
-                    if is_online { p.sub } else { p.muted },
-                ))
+                .child(host_icon(host, p))
                 .child(
                     div()
                         .absolute()
@@ -423,7 +431,7 @@ impl Workspace {
                             light,
                             p,
                         )
-                        .child(text(host.os.badge(), 10., p.muted).flex_none()),
+                        .child(text(system, 10., p.muted).flex_none()),
                     )
                 }),
         )

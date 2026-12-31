@@ -26,6 +26,9 @@ The Claude Code, Codex and Antigravity names, logos and mascots are the property
 Anthropic, OpenAI and Google. They only identify the corresponding CLI and are not
 licensed under the Apache License 2.0. No affiliation or endorsement is implied.
 Git for Windows: Simple Icons (CC0-1.0).
+Operating system icons (Apple, Arch Linux, Debian, deepin, Fedora, Linux, Ubuntu):
+Simple Icons 15.22.0 (CC0-1.0). The Windows mark is a plain redrawing. These names and
+logos belong to their respective owners and only identify the remote system.
 History avatars: Avataaars and Bottts by Pablo Stanley, free for personal
 and commercial use. https://avataaars.com/ and https://bottts.com/
 

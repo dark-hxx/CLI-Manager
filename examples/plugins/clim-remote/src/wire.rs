@@ -47,6 +47,9 @@ pub struct ServerHello {
     pub features: Vec<String>,
     #[serde(default)]
     pub read_only: bool,
+    /// Linux 发行版编号，如 `ubuntu`、`deepin`；其他系统和旧版本不带。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distro: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -395,6 +398,23 @@ pub fn current_os_name() -> &'static str {
     }
 }
 
+/// 本机的 Linux 发行版编号，取自 os-release 的 `ID`；其他系统没有。
+pub fn current_distro() -> Option<String> {
+    cfg!(target_os = "linux")
+        .then(sysinfo::System::distribution_id)
+        .and_then(|id| clean_distro(&id))
+}
+
+/// 对方上报的编号会存盘并交给主程序，只接受 os-release 允许的字符。
+pub fn clean_distro(raw: &str) -> Option<String> {
+    let id = raw.trim().to_ascii_lowercase();
+    let valid = (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    valid.then_some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,12 +487,25 @@ mod tests {
     }
 
     #[test]
+    fn distro_ids_are_normalized_and_bounded() {
+        assert_eq!(clean_distro(" Ubuntu\n").as_deref(), Some("ubuntu"));
+        assert_eq!(
+            clean_distro("opensuse-leap").as_deref(),
+            Some("opensuse-leap")
+        );
+        for bad in ["", "a b", "a/b", "深度", &"x".repeat(33)] {
+            assert_eq!(clean_distro(bad), None, "{bad}");
+        }
+        assert_eq!(current_distro().is_some(), cfg!(target_os = "linux"));
+    }
+
+    #[test]
     fn older_peers_omit_features_and_read_only() {
         let hello: ServerHello = serde_json::from_str(
             r#"{"protocolVersion":1,"hostId":"h","hostLabel":"b","os":"windows","arch":"x86_64"}"#,
         )
         .unwrap();
-        assert!(hello.features.is_empty() && !hello.read_only);
+        assert!(hello.features.is_empty() && !hello.read_only && hello.distro.is_none());
         let req: WireRpcReq = serde_json::from_str(r#"{"id":1,"method":"m"}"#).unwrap();
         assert!(!req.read_only);
     }

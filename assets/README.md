@@ -12,7 +12,7 @@
 
 - `app.ico`、`app-32.png`、`app-128.png` 分别原样取自 `src-tauri/icons/icon.ico`、`src/assets/app-icon-32.png`、`src-tauri/icons/128x128.png`。Windows EXE 和 NSIS 用 ICO；标题栏与关于页分别用两种 PNG。
 - `catalog.rs`、`symbols.rs` 为静态生成的图标数据。按 `src/shared/ui/refinedSymbols.tsx`、`homeIcons.tsx`、`terminalActionIcons.tsx`、`projectTreeIcons.tsx`、`ListClockIcon.tsx`、`SettingsIcons.tsx` 及 `src/styles/components/refined-symbols.css` 导出 SVG 和明暗色。V7 符号保留原图的分层、透明度和偶奇填充；`v7/usage`、`v7/settings`、`v7/new` 为本仓库自绘，重新导出时不要覆盖。项目树目录按 GPUI 的可选强调色预计算渐变。包含 `CliCat.tsx` 的静态轮廓、`src/assets/shell` 和历史头像。
-- 经典及品牌图按 `master` 的 `package-lock.json` 使用 `lucide-react` 0.577.0、`@lobehub/icons` 5.10.1。按 `CliToolIcon.tsx`、`VendorIcon.tsx` 选择 Color / Mono 组件，使用 React `renderToStaticMarkup` 导出。单色 SVG 由 GPUI 遮罩着色，多色图走 `img`。项目标记还包括 `nodeAppearance.ts` 的三个品牌 SVG 与 Lucide Heart；工作树轮廓来自 `WorktreeIcon.tsx`。
+- 经典及品牌图按 `master` 的 `package-lock.json` 使用 `lucide-react` 0.577.0、`@lobehub/icons` 5.10.1。按 `CliToolIcon.tsx`、`VendorIcon.tsx` 选择 Color / Mono 组件，使用 React `renderToStaticMarkup` 导出。单色 SVG 由 GPUI 遮罩着色，多色图走 `img`。远程主机的系统图标（`os/`）取自 Simple Icons 15.22.0，Windows 图标为自绘四格。项目标记还包括 `nodeAppearance.ts` 的三个品牌 SVG 与 Lucide Heart；工作树轮廓来自 `WorktreeIcon.tsx`。
 - `material.rs` 是从 `@baybreezy/file-extension-icon` 0.0.5 的 Material 文件名、后缀和目录映射生成的有序静态表。用 `getMaterialFileIcon` 和 `getMaterialFolderIcon` 的两种展开状态解码 SVG，保留原始 viewBox，缺失时由原始宽高补齐，统一为 48 像素画布。文件与 Git 共用，状态徽标另画。
 
 上述生成数据按键排序，编译时直接嵌入，不从工作目录读取，也不需要 Node 或 `master` 分支参与构建。更新后运行 `cargo test --locked artwork::tests`，检查索引、非空像素和 GPUI 解码。
@@ -24,7 +24,7 @@
 | 插件 | 版本 | SHA-256 |
 | --- | --- | --- |
 | `cli-manager.themes` 内置主题 | 1.0.0 | `a2da4659a41407054216422bf31e727987b150f47428b706d17765e7841e24c1` |
-| `fardock.clim-remote` 局域网远程（仅 Windows x64，默认停用） | 0.1.4 | `cfabd2a3a7eb7e1e3047a74507ffdbf7acdb4a37864e268ea883846147af52de` |
+| `fardock.clim-remote` 局域网远程（仅 Windows x64，默认停用） | 0.1.5 | `bfa631e86cd305c44ff0269b92dd31d76964adc13d930204914ca9bded926a02` |
 
 主题的打包结果是确定的，可用同一份源码复核。更新时在插件仓库改好并提高版本号，重新打包后覆盖这里的文件，再同步 `bundled.rs` 与上表：
 

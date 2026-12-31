@@ -520,6 +520,7 @@ async fn handle_control_stream(
             arch: std::env::consts::ARCH.into(),
             features: rpc::features(),
             read_only: state.device_read_only(device_id.as_deref()),
+            distro: wire::current_distro(),
         }),
     )
     .await?;

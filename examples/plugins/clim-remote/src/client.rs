@@ -58,6 +58,15 @@ pub struct SavedHost {
     /// 用户起的备注名；`label` 每次连上都会换成对方上报的电脑名。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    /// 最近一次握手得到的系统，离线时仍能显示对应图标。
+    #[serde(default = "unknown_os")]
+    pub os: RemoteOs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distro: Option<String>,
+}
+
+fn unknown_os() -> RemoteOs {
+    RemoteOs::Other
 }
 
 impl SavedHost {
@@ -110,7 +119,6 @@ fn parse_remote_os(raw: &str) -> RemoteOs {
 struct HostRuntime {
     saved: SavedHost,
     state: RemoteHostState,
-    os: RemoteOs,
     arch: String,
     error: Option<String>,
     projects: Vec<RemoteProject>,
@@ -130,7 +138,6 @@ impl HostRuntime {
         Self {
             saved,
             state: RemoteHostState::Offline,
-            os: RemoteOs::Other,
             arch: String::new(),
             error: None,
             projects: Vec::new(),
@@ -150,7 +157,8 @@ impl HostRuntime {
             label: self.saved.display_name().to_owned(),
             endpoint_hint: self.saved.addr.clone(),
             state: self.state,
-            os: self.os,
+            os: self.saved.os,
+            distro: self.saved.distro.clone(),
             arch: self.arch.clone(),
             fingerprint_short: self.saved.fingerprint_short.clone(),
             error: self.error.clone(),
@@ -528,15 +536,18 @@ impl ClientEngine {
                 read_only,
                 last_connected_ms: now_ms(),
                 alias: None,
+                os: RemoteOs::Other,
+                distro: None,
             })
         })?;
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            // 重新配对同一台主机时保留备注名。
-            saved.alias = st
-                .hosts
-                .get(&saved.host_id)
-                .and_then(|h| h.saved.alias.clone());
+            // 重新配对同一台主机时保留备注名和已知的系统。
+            if let Some(old) = st.hosts.get(&saved.host_id) {
+                saved.alias = old.saved.alias.clone();
+                saved.os = old.saved.os;
+                saved.distro = old.saved.distro.clone();
+            }
             st.hosts
                 .insert(saved.host_id.clone(), HostRuntime::new(saved.clone()));
             st.save_hosts()?;
@@ -957,7 +968,8 @@ async fn connect_once(
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = st.running(&saved.host_id, run_id) {
             h.state = RemoteHostState::Online;
-            h.os = parse_remote_os(&server_hello.os);
+            h.saved.os = parse_remote_os(&server_hello.os);
+            h.saved.distro = server_hello.distro.as_deref().and_then(wire::clean_distro);
             h.arch = server_hello.arch;
             h.features = server_hello.features;
             h.denied_control = server_hello.read_only;

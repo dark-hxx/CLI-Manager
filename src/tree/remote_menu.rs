@@ -784,6 +784,7 @@ mod tests {
             endpoint_hint: "10.0.0.2:7443".into(),
             state,
             os: RemoteOs::Windows,
+            distro: None,
             arch: "x86_64".into(),
             fingerprint_short: "ab:cd".into(),
             error: error.map(str::to_owned),

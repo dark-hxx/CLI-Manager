@@ -28,6 +28,8 @@ async fn cancelling_a_retry_and_reconnecting_keeps_one_loop() -> Result<()> {
             read_only: false,
             last_connected_ms: 0,
             alias: None,
+            os: RemoteOs::Other,
+            distro: None,
         }),
     );
     engine.connect_host("h");
@@ -98,6 +100,16 @@ async fn client_engine_pairs_lists_projects_and_runs_shell_rpc() -> Result<()> {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+
+    // 系统信息随记录保存，重启后离线也能显示对应图标。
+    let dir = client_dir.path().to_owned();
+    let known = tokio::task::spawn_blocking(move || {
+        ClientEngine::load(&dir).map(|engine| engine.saved_hosts().remove(0))
+    })
+    .await??;
+    assert_eq!(known.state, RemoteHostState::Offline);
+    assert_eq!(known.os, parse_remote_os(wire::current_os_name()));
+    assert_eq!(known.distro, wire::current_distro());
 
     let res = engine
         .request(&saved.host_id, "workspace.list_projects", json!({}))

@@ -193,6 +193,9 @@ pub(crate) struct RemoteHost {
     pub endpoint_hint: String,
     pub state: RemoteHostState,
     pub os: RemoteOs,
+    /// Linux 发行版编号，如 `ubuntu`；其他系统或旧版对端为空。
+    #[serde(default)]
+    pub distro: Option<String>,
     pub arch: String,
     pub fingerprint_short: String,
     #[serde(default)]
@@ -208,6 +211,22 @@ pub(crate) struct RemoteHost {
 impl RemoteHost {
     pub(crate) fn supports(&self, feature: &str) -> bool {
         self.state == RemoteHostState::Online && self.features.iter().any(|f| f == feature)
+    }
+
+    /// 系统名称、图标和品牌色。没有品牌色的跟随文字颜色，认不出的系统没有图标。
+    pub(crate) fn system(&self) -> (&'static str, Option<(&'static str, Option<u32>)>) {
+        let (name, icon, color) = match (self.os, self.distro.as_deref()) {
+            (RemoteOs::Windows, _) => (self.os.badge(), "os/windows", Some(0x0078d4)),
+            (RemoteOs::Macos, _) => (self.os.badge(), "os/apple", None),
+            (RemoteOs::Linux, Some("ubuntu")) => ("Ubuntu", "os/ubuntu", Some(0xe95420)),
+            (RemoteOs::Linux, Some("deepin")) => ("deepin", "os/deepin", Some(0x007cff)),
+            (RemoteOs::Linux, Some("debian")) => ("Debian", "os/debian", Some(0xd70a53)),
+            (RemoteOs::Linux, Some("fedora")) => ("Fedora", "os/fedora", Some(0x51a2da)),
+            (RemoteOs::Linux, Some("arch")) => ("Arch", "os/archlinux", Some(0x1793d1)),
+            (RemoteOs::Linux, _) => (self.os.badge(), "os/linux", None),
+            (RemoteOs::Other, _) => return (self.os.badge(), None),
+        };
+        (name, Some((icon, color)))
     }
 }
 
@@ -510,6 +529,7 @@ fn sanitize_host(mut h: RemoteHost) -> Option<RemoteHost> {
     if h.error.as_deref().is_some_and(|e| !safe_text(e, 200)) {
         h.error = None;
     }
+    h.distro = h.distro.filter(|d| safe_text(d, 32));
     h.features.truncate(64);
     Some(h)
 }
@@ -857,6 +877,37 @@ mod tests {
     }
 
     #[test]
+    fn system_icons_follow_the_reported_os_and_distro() {
+        let host = |os: &str, distro: serde_json::Value| -> RemoteHost {
+            serde_json::from_value(serde_json::json!({
+                "hostId": "h", "label": "B", "endpointHint": "", "state": "offline",
+                "os": os, "distro": distro, "arch": "", "fingerprintShort": "",
+            }))
+            .unwrap()
+        };
+        for (os, distro, name, icon) in [
+            ("windows", None, "Win", Some("os/windows")),
+            ("macos", None, "macOS", Some("os/apple")),
+            ("linux", Some("ubuntu"), "Ubuntu", Some("os/ubuntu")),
+            ("linux", Some("deepin"), "deepin", Some("os/deepin")),
+            ("linux", Some("debian"), "Debian", Some("os/debian")),
+            ("linux", Some("fedora"), "Fedora", Some("os/fedora")),
+            ("linux", Some("arch"), "Arch", Some("os/archlinux")),
+            ("linux", Some("nixos"), "Linux", Some("os/linux")),
+            ("linux", None, "Linux", Some("os/linux")),
+            ("other", None, "OS", None),
+        ] {
+            let host = host(os, distro.into());
+            let (label, art) = host.system();
+            assert_eq!((label, art.map(|a| a.0)), (name, icon));
+            if let Some((icon, _)) = art {
+                use gpui::AssetSource;
+                assert!(crate::artwork::Artwork.load(icon).unwrap().is_some());
+            }
+        }
+    }
+
+    #[test]
     fn registry_filters_control_chars_and_enforces_limits() {
         let mut reg = RemoteRegistry::default();
         let bad = RemoteHost {
@@ -865,6 +916,7 @@ mod tests {
             endpoint_hint: "1:2".into(),
             state: RemoteHostState::Online,
             os: RemoteOs::Linux,
+            distro: None,
             arch: "x86_64".into(),
             fingerprint_short: "0123456789abcdef".into(),
             error: None,
@@ -877,6 +929,7 @@ mod tests {
             endpoint_hint: "192.168.1.20:7420".into(),
             state: RemoteHostState::Online,
             os: RemoteOs::Linux,
+            distro: None,
             arch: "x86_64".into(),
             fingerprint_short: "0123456789abcdef".into(),
             error: None,

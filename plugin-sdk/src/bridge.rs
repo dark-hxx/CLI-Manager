@@ -213,6 +213,9 @@ pub mod workspace {
         pub endpoint_hint: String,
         pub state: RemoteHostState,
         pub os: RemoteOs,
+        /// Linux 发行版编号（os-release 的 `ID`，如 `ubuntu`）；其他系统或旧版对端为空。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub distro: Option<String>,
         pub arch: String,
         pub fingerprint_short: String,
         #[serde(default)]

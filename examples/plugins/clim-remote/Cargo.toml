@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "clim-remote"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 publish = false
 description = "FarDock LAN remote development plugin and headless agent"

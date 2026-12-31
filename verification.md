@@ -1,3 +1,16 @@
+# Windows · 2027-01-01 · 远程主机按系统显示图标（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未推送、未发布。`clim-remote` 升到 0.1.5，握手多报一项可选的 Linux 发行版编号；主控端记住对方系统，离线也显示。
+- **自动化验证**：
+  - `cargo test --locked plugins::`：97 通过、8 忽略；其余宿主测试 1045 通过、18 忽略；`clim-remote` 94 通过。
+  - 跨进程 E2E（用内嵌的 0.1.5 包）：通过。
+  - 宿主与插件 `cargo fmt --check`：通过。宿主 `cargo clippy --workspace --all-targets --locked`：无错误，仍有告警，未逐条与改动前对比；插件未单独跑 clippy。
+  - `scripts/package.ps1 -Profile release`：通过。`scripts/test-installer.py`：通过；它用替身程序检查安装脚本，不是安装本次的安装包。
+- **实窗验证**：release 主程序，两个实例使用隔离数据，在独立桌面经 `127.0.0.1` 互连，浅色主题。
+  - 没有系统信息的旧记录先显示通用服务器图标；连接后，由对方真实上报变为蓝色 Windows 图标，断开后变灰，仍显示 Windows。
+  - macOS、Ubuntu、deepin、Debian、Fedora、Arch、其他 Linux：用合成的离线记录核对，图标和名称正确，状态点没有遮住图形。
+- **未验项**：macOS、Linux 真机上报系统，以及这些图标在线时的品牌色；深色主题；两台电脑联调；在真实安装上更新。
+
 # Windows · 2026-12-31 · 局域网远程改为内置插件（TEMP）
 
 - **范围**：分支 `feat/lan-remote-plugin`，未推送、未发布。`clim-remote` 0.1.4 嵌入 Windows x64 主程序，默认停用；点「启用」即启动，已启用的随主程序启动，不需要开发者模式。

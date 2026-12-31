@@ -34,7 +34,7 @@ pub(super) const BUNDLES: &[Bundle] = &[
     #[cfg(all(windows, target_arch = "x86_64"))]
     Bundle {
         id: "fardock.clim-remote",
-        version: "0.1.4",
+        version: "0.1.5",
         package: include_bytes!("../../assets/plugins/fardock.clim-remote.fdplug"),
         enabled: false,
     },
