@@ -87,6 +87,8 @@ fn settings_default_and_dropdown_navigation_stay_in_the_plugin_section() {
     assert_eq!(state.highlight, CATEGORIES.len() - 1);
     state.move_menu(Menu::Category, "down");
     assert_eq!(state.highlight, 0);
+    state.move_menu(Menu::Publisher, "end");
+    assert_eq!(PUBLISHERS[state.highlight].0, "community");
     state.category = "development";
     state.open_installed();
     assert!(state.tab == Tab::Installed && state.category.is_empty());

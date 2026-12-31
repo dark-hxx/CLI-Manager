@@ -241,9 +241,10 @@ struct Proof {
     signature: String,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Trust<'a> {
     pub official: Option<&'a Key>,
+    pub community: Option<&'a Key>,
     pub local: Option<&'a LocalTrust>,
 }
 
@@ -270,6 +271,9 @@ fn check_signature(dir: &Path, raw: &[u8], kind: Kind, trust: Trust<'_>) -> Resu
     };
     if trust.official.is_some_and(valid) {
         return Ok(Origin::Official);
+    }
+    if trust.community.is_some_and(valid) {
+        return Ok(Origin::Community);
     }
     if let Some(key) = trust.local.and_then(|l| l.keys.iter().find(|k| valid(k))) {
         return Ok(Origin::User(*key));
@@ -328,7 +332,10 @@ fn verify_inner(dir: &Path, trusted: Trust<'_>, installing: bool) -> Result<(Man
         validate_stored(&manifest)?;
     }
     let origin = check_signature(dir, &raw, manifest.kind, trusted)?;
-    let signed = matches!(origin, Origin::Official | Origin::User(_));
+    let signed = matches!(
+        origin,
+        Origin::Official | Origin::Community | Origin::User(_)
+    );
     let mut paths = expected(&manifest, signed)?;
     inspect_tree(dir, "", &mut paths, &manifest)?;
     ensure!(paths.is_empty(), "插件文件缺失");

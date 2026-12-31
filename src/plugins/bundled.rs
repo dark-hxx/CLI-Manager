@@ -25,6 +25,10 @@ pub(super) const BUNDLES: &[Bundle] = &[Bundle {
     package: include_bytes!("../../assets/plugins/cli-manager.themes.fdplug"),
 }];
 
+pub(crate) fn includes(id: &str) -> bool {
+    BUNDLES.iter().any(|bundle| bundle.id == id)
+}
+
 /// 对话模式曾是附带插件，现在是主程序自己的功能。
 const RETIRED: &str = "cli-manager.conversation";
 

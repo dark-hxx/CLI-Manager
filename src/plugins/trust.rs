@@ -19,10 +19,15 @@ pub(crate) enum Origin {
     #[default]
     Legacy,
     Official,
+    /// 列在社区目录里，由作者自己发布。源码没有经过官方审核。
+    Community,
     User(Key),
     Developer,
     UnsignedData,
 }
+
+/// 2026-12 之前签署官方插件的公钥。只用来认出并清理旧安装，不再授权任何新的包。
+pub(crate) const RETIRED_OFFICIAL: &str = "jHfxz7d7wBbsNvPIp9shAhtL+1ClcmNKYUwvNueMtKs=";
 
 impl Origin {
     pub(super) fn matches(self, actual: Self) -> bool {
@@ -32,6 +37,13 @@ impl Origin {
     pub(super) fn legacy(&self) -> bool {
         *self == Self::Legacy
     }
+}
+
+/// 能否用 `new` 来源的版本更新 `old` 来源的安装。来源必须相同，只有随程序附带的
+/// 数据插件例外：它们没有签名，可以换成官方签名的版本。
+pub(super) fn succeeds(id: &str, old: Origin, new: Origin) -> bool {
+    old.matches(new)
+        || (old == Origin::UnsignedData && new == Origin::Official && super::bundled::includes(id))
 }
 
 pub(crate) fn fingerprint(key: &Key) -> String {
@@ -90,7 +102,7 @@ impl LocalTrust {
         }
         Ok(())
     }
-    fn validate(&self, official: Option<Key>) -> Result<()> {
+    fn validate(&self, builtin: [Option<Key>; 2]) -> Result<()> {
         ensure!(
             self.keys.len() <= 16,
             "最多信任 16 个公钥 / Limit of 16 trusted keys"
@@ -98,7 +110,7 @@ impl LocalTrust {
         for (i, key) in self.keys.iter().enumerate() {
             validate_key(key)?;
             ensure!(
-                Some(*key) != official && !self.keys[..i].contains(key),
+                !builtin.contains(&Some(*key)) && !self.keys[..i].contains(key),
                 "公钥已受信任 / Key already trusted"
             );
         }
@@ -129,7 +141,7 @@ impl Store {
         file.take(8193).read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= 8192, error);
         let local: LocalTrust = serde_json::from_slice(&bytes).context(error)?;
-        local.validate(self.trusted)?;
+        local.validate([self.trusted, self.community])?;
         Ok(local)
     }
     pub(super) fn trust_current(&self) -> Result<()> {
@@ -153,7 +165,7 @@ impl Store {
                 next.keys.retain(|v| *v != key);
             }
         }
-        next.validate(self.trusted)?;
+        next.validate([self.trusted, self.community])?;
         self.subdir("staging")?;
         self.trust_current()?;
         let mut file = NamedTempFile::new_in(&self.root)?;

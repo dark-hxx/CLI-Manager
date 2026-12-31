@@ -141,6 +141,9 @@ impl Workspace {
         if self.market.tab != Tab::Installed || !installed {
             view = view.child(self.market_metadata(m, installed, p, cx));
         }
+        if let Some(repo) = latest.and_then(Candidate::author_repository) {
+            view = view.child(self.market_author(repo, p, cx));
+        }
         if let Some(info) = self.plugin_notices(m, p) {
             view = view.child(card(p).p(px(14.)).child(info));
         }
@@ -219,6 +222,30 @@ impl Workspace {
             view = view.child(history);
         }
         view
+    }
+
+    fn market_author(&self, repository: &str, p: Theme, cx: &Context<Self>) -> Div {
+        let url = format!("https://github.com/{repository}");
+        card(p)
+            .p(px(14.))
+            .gap(px(9.))
+            .child(message(
+                self.t(
+                    "社区插件由作者自己发布，源码没有经过官方审核。安装前请确认你信任作者。",
+                    "Community plugins are published by their authors and not reviewed by us. Make sure you trust the author.",
+                ),
+                p.accent,
+                p,
+            ))
+            .child(row().child(button(
+                p.button("market-author", "")
+                    .child(text(repository.to_owned(), 12., p.text))
+                    .child(icon(EXTERNAL, 13., p.sub))
+                    .tooltip(p.tip(url.clone())),
+                true,
+                cx,
+                move |_, cx| cx.open_url(&url),
+            )))
     }
 
     fn market_metadata(&self, m: &Manifest, installed: bool, p: Theme, cx: &Context<Self>) -> Div {

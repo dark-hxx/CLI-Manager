@@ -21,7 +21,10 @@ fn new_access(old: &Manifest, new: &Manifest) -> bool {
 fn compact_update(old: Option<&Item>, m: &Manifest, origin: Origin) -> bool {
     old.is_some_and(|it| {
         it.origin == origin
-            && matches!(origin, Origin::Official | Origin::User(_))
+            && matches!(
+                origin,
+                Origin::Official | Origin::Community | Origin::User(_)
+            )
             && !new_access(&it.manifest, m)
     })
 }
@@ -123,6 +126,16 @@ impl Workspace {
                         ))
                     }),
             );
+            if m.origin == Origin::Community {
+                body = body.child(message(
+                    self.t(
+                        "社区插件由作者自己发布，源码没有经过官方审核。请确认你信任来源里的作者。",
+                        "Published by its author and not reviewed by us. Make sure you trust the author shown under Source.",
+                    ),
+                    p.accent,
+                    p,
+                ));
+            }
             if native {
                 body = body.child(message(self.t(
                     "原生插件不受沙箱隔离，拥有当前用户的系统权限。请仅安装可信插件。",
@@ -210,8 +223,13 @@ impl Workspace {
                 Self::plugin_cancel,
             ));
         let origin = self.plugin_origin(m.origin);
-        let verified = matches!(m.origin, Origin::Official | Origin::User(_));
-        let color = if verified {
+        let verified = matches!(
+            m.origin,
+            Origin::Official | Origin::Community | Origin::User(_)
+        );
+        let color = if m.origin == Origin::Community {
+            p.accent
+        } else if verified {
             p.green
         } else if unsigned {
             p.red
@@ -256,6 +274,7 @@ impl Workspace {
                     .child(text(
                         match m.origin {
                             Origin::Official => self.t("官方签名", "Verified"),
+                            Origin::Community => self.t("社区", "Community"),
                             Origin::User(_) => self.t("本地签名", "Local signer"),
                             _ => &origin,
                         },

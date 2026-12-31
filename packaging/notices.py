@@ -67,6 +67,9 @@ def main(destination, executable, version, target="x86_64-pc-windows-msvc"):
         with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as binary:
             if binary.find(public) < 0:
                 raise ValueError("Executable lacks the official market key; rebuild before packaging")
+            community = Path(__file__).with_name("community.pub").read_bytes().strip()
+            if community and binary.find(community) < 0:
+                raise ValueError("Executable lacks the community market key; rebuild before packaging")
         if target == "aarch64-apple-darwin":
             label = "macOS arm64"
             if executable.name != "cli-manager" or stream.read(8) != bytes.fromhex("cffaedfe0c000001"):

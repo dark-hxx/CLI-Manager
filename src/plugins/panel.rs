@@ -512,9 +512,7 @@ impl Workspace {
             }
             _ => Default::default(),
         };
-        if let Job::PanelAction {
-            plugin, action, ..
-        } = &job
+        if let Job::PanelAction { plugin, action, .. } = &job
             && action.starts_with("component.")
         {
             let lang = self.lang();
@@ -674,16 +672,17 @@ impl Workspace {
                     .as_ref()
                     .is_none_or(|flag| !flag.load(Ordering::Acquire))
             };
-            let base = match &job {
+            let market = match &job {
                 Job::Source(source, _) => source,
                 _ => &service.source,
             }
-            .releases();
+            .repository
+            .clone();
             let get = |url: &str, limit: usize, active: &dyn Fn() -> bool| {
                 let proxy = proxy
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Not a transfer"))?;
-                crate::online::plugin_get(&base, proxy, url, limit, active)
+                crate::online::plugin_get(&market, proxy, url, limit, active)
             };
             let mut picture = None;
             let mut message = None;
