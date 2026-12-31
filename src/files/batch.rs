@@ -168,7 +168,38 @@ impl Replacements {
         )
     }
 
+    /// 远程只提供移到回收站，其他批量操作的入口不会出现。
+    fn run_remote(mut self, place: &Place, locked: &[PathBuf], owner: Weak<()>) -> Report {
+        let mut done = Vec::new();
+        let mut failed = Vec::new();
+        for item in std::mem::take(&mut self.items) {
+            if owner.strong_count() == 0 {
+                break;
+            }
+            let result = if !matches!(self.mode, Mode::Trash) {
+                Err(Issue::Outdated)
+            } else if locked.iter().any(|p| p.starts_with(&item.from)) {
+                Err(Issue::Unsaved)
+            } else {
+                remote::trash(place, &item.from)
+            };
+            match result {
+                Ok(()) => done.push(item),
+                Err(issue) => failed.push((item.to, issue)),
+            }
+        }
+        Report {
+            done,
+            skipped: Vec::new(),
+            failed,
+            retry: self,
+        }
+    }
+
     pub(super) fn run(mut self, locked: &[PathBuf], owner: Weak<()>) -> Report {
+        if let Some(place) = Place::parse(&self.root) {
+            return self.run_remote(&place, locked, owner);
+        }
         let items = std::mem::take(&mut self.items);
         let mut counts = HashMap::new();
         let mut done = Vec::new();

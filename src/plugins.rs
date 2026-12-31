@@ -3,9 +3,9 @@
 pub(crate) mod capabilities;
 pub(crate) mod catalog;
 mod contributions;
-mod exchange;
+pub(crate) mod exchange;
 pub(crate) use contributions::{
-    AGENT_ACTIVITY, CARD, Contributions, Setting, Shortcut, ThemeSpec, label,
+    AGENT_ACTIVITY, CARD, Contributions, PROJECTS_WRITE, Setting, Shortcut, ThemeSpec, label,
 };
 pub(crate) mod bundled;
 pub(crate) mod events;

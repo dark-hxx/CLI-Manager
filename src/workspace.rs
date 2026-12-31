@@ -53,6 +53,17 @@ pub enum Confirm {
         session_id: String,
         label: String,
     },
+    RemoveRemoteProject {
+        plugin_id: String,
+        host_id: String,
+        project_id: String,
+        label: String,
+    },
+    RemoveRemoteFolder {
+        plugin_id: String,
+        host_id: String,
+        path: Vec<String>,
+    },
     Remove(u64),
     RemoveProvider(u64),
     RemoveFolder(u64),
@@ -444,6 +455,7 @@ impl Workspace {
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
         ui.start_remote_usage(window, cx);
+        ui.start_remote_stats(window, cx);
         ui.start_quota(window, cx);
         // 旧的对话模式插件随后就会移除，先存下从它带过来的设置。
         if adopted {
@@ -541,7 +553,7 @@ impl Workspace {
             .unwrap_or_else(|| self.project_shell())
     }
 
-    fn reload_project(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_project(&mut self, cx: &mut Context<Self>) {
         self.branch = None;
         if let Some(path) = self.project_dir().map(Path::to_owned) {
             self.read_branch(path, cx);
@@ -1598,6 +1610,29 @@ impl Workspace {
             }) => {
                 self.remote_terminate_session(plugin_id, host_id, session_id, cx);
             }
+            Some(Confirm::RemoveRemoteProject {
+                plugin_id,
+                host_id,
+                project_id,
+                ..
+            }) => self.remote_edit_call(
+                &plugin_id,
+                &host_id,
+                "project.remove",
+                serde_json::json!({ "remoteProjectId": project_id }),
+                cx,
+            ),
+            Some(Confirm::RemoveRemoteFolder {
+                plugin_id,
+                host_id,
+                path,
+            }) => self.remote_edit_call(
+                &plugin_id,
+                &host_id,
+                "project.folder.remove",
+                serde_json::json!({ "path": path }),
+                cx,
+            ),
             Some(Confirm::Quit) => {
                 self.quit_with_snapshot(window, false, cx);
             }
@@ -1607,25 +1642,7 @@ impl Workspace {
                 }
             }
             Some(Confirm::Reopen) => unreachable!(),
-            Some(Confirm::Remove(id)) => {
-                let current = self.project_id() == Some(id);
-                for tab in self.tabs.iter().filter(|t| t.project == id) {
-                    self.desktop.remove(tab.id);
-                    self.agents.close(tab.id);
-                }
-                self.tabs.retain(|tab| tab.project != id);
-                self.templates.drop_project(id);
-                self.selected.remove(&id);
-                self.catalog.clear_target();
-                self.files.discard_project(id);
-                self.prefs.remove(id);
-                if current && let Some(next) = self.desktop.focus() {
-                    self.select_tab(next, cx);
-                } else if current {
-                    self.reload_project(cx);
-                }
-                self.save();
-            }
+            Some(Confirm::Remove(id)) => self.remove_project(id, cx),
             Some(Confirm::RemoveFolder(id)) => {
                 self.prefs.remove_folder(id);
                 self.save();
@@ -1654,6 +1671,27 @@ impl Workspace {
             Some(Confirm::AgentHooks(plan)) => self.apply_agent_hooks(*plan, cx),
             _ => {}
         }
+    }
+
+    /// 移除项目记录并关闭它的标签，不动磁盘文件。
+    pub(crate) fn remove_project(&mut self, id: u64, cx: &mut Context<Self>) {
+        let current = self.project_id() == Some(id);
+        for tab in self.tabs.iter().filter(|t| t.project == id) {
+            self.desktop.remove(tab.id);
+            self.agents.close(tab.id);
+        }
+        self.tabs.retain(|tab| tab.project != id);
+        self.templates.drop_project(id);
+        self.selected.remove(&id);
+        self.catalog.clear_target();
+        self.files.discard_project(id);
+        self.prefs.remove(id);
+        if current && let Some(next) = self.desktop.focus() {
+            self.select_tab(next, cx);
+        } else if current {
+            self.reload_project(cx);
+        }
+        self.save();
     }
 
     pub fn zoom(&mut self, delta: i8, cx: &mut Context<Self>) {

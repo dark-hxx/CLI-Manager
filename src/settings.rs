@@ -11,6 +11,7 @@ mod local_plugins;
 pub(crate) mod native;
 mod palettes;
 mod quota_bar;
+mod remote_stats;
 mod remote_usage;
 mod sidebar;
 use sidebar::CompositionFocus;

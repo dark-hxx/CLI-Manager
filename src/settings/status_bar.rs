@@ -142,7 +142,7 @@ impl Workspace {
         }
     }
 
-    fn wants_daily(&self) -> bool {
+    pub(super) fn wants_daily(&self) -> bool {
         (self.page == Page::Desk
             && self.is_stats_open()
             && self.preferences.side_view == super::SideView::Stats
@@ -166,6 +166,7 @@ impl Workspace {
         }
         self.preferences.daily_wanted = wanted;
         self.wake_remote_usage();
+        self.wake_remote_stats();
         self.wake_quota();
     }
 
@@ -371,7 +372,23 @@ impl Workspace {
             return self.app_memory_item(colors, cx);
         }
         let stats = self.preferences.stats;
+        // 远程标签显示对方电脑的数字，读不到时留空，不用本机的顶替。
+        let remote = self.remote_metric(id);
         let (path, value, percent) = match id {
+            _ if let Some(metric) = &remote => {
+                let path = match id {
+                    6 => CPU,
+                    7 => RAM,
+                    11..=14 => RATES[id - 11],
+                    _ => self.info_meta(id).0,
+                };
+                let percent = metric.value.filter(|_| matches!(id, 6 | 7));
+                let value = match percent {
+                    Some(n) => Some(format!("{n}%")),
+                    None => metric.value.map(rate),
+                };
+                (path, value, percent)
+            }
             6 => (CPU, stats.cpu.map(|n| format!("{n}%")), stats.cpu),
             7 => (
                 RAM,
@@ -403,9 +420,24 @@ impl Workspace {
             _ => self.t("系统使用率", "System usage"),
         };
         let display = value.as_deref().unwrap_or("—");
-        let mut title = format!("{label} · {display}\n{hint}");
+        let mut title = match &remote {
+            Some(metric) => {
+                let host = self
+                    .remote_tab_host()
+                    .map_or("", |host| host.label.as_str());
+                let from = self.t("对方电脑", "Remote computer");
+                let mut title = format!("{label} · {display}\n{from}: {host}");
+                if let Some(note) = &metric.note {
+                    title.push('\n');
+                    title.push_str(note);
+                }
+                title
+            }
+            None => format!("{label} · {display}\n{hint}"),
+        };
         let mut pressure = percent.unwrap_or_default();
         if id == 7
+            && remote.is_none()
             && let Some((used, limit)) = stats.committed
         {
             let name = self.t("系统提交", "Committed");
@@ -451,7 +483,9 @@ impl Workspace {
             return self.quota_item(colors, p, cx);
         }
         let (value, tip) = match id {
-            15..=18 => self.daily_metric(id),
+            15..=18 => self
+                .remote_daily_metric(id)
+                .unwrap_or_else(|| self.daily_metric(id)),
             19 | 20 => {
                 let (running, waiting) = self.task_summary();
                 let n = if id == 19 { running } else { waiting.len() };

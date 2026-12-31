@@ -11,6 +11,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let BridgeEvent { event, data } = ev;
+        if event == super::project_write::EVENT {
+            return self.on_project_write(plugin_id, data, cx);
+        }
         match event.split('.').next().unwrap_or_default() {
             "telemetry" => {
                 if let Ok(signal) = serde_json::from_value::<RemoteHookSignal>(data) {

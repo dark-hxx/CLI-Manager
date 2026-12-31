@@ -1,5 +1,5 @@
 //! Declarative form fields. The default's JSON scalar type selects the control.
-use super::{AGENT_ACTIVITY, Contributions, Kind, key, label};
+use super::{AGENT_ACTIVITY, Contributions, Kind, PROJECTS_WRITE, key, label};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -55,7 +55,8 @@ impl Setting {
     }
 
     pub(super) fn valid(&self, kind: Kind) -> bool {
-        if !label(&self.title, 144)
+        if self.key == PROJECTS_WRITE
+            || !label(&self.title, 144)
             || !(self.group.is_empty() || label(&self.group, 96))
             || !(self.description.is_empty() || label(&self.description, 360))
             || !self.accepts(&self.default)

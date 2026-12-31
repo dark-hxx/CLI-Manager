@@ -1,13 +1,16 @@
 //! 远程主机、目录和项目的右键菜单，以及菜单和行内按钮共用的动作。
-//! 只放远端协议真正支持的操作：远程项目不落盘，也还没有文件接口。
+//! 只放远端协议真正支持的操作：对方没有声明的能力不显示入口。
 use super::{
     remote::{default_tool_id, matches_remote_tab, state_color, state_label},
+    remote_edit::folder_paths,
     *,
 };
 use crate::{
     model::Panel,
     plugins::remote_terminal::TerminalOpenMode,
-    remote::{RemoteHost, RemoteHostState, RemoteProject, parse_remote_tool, place::Place},
+    remote::{
+        RemoteFolder, RemoteHost, RemoteHostState, RemoteProject, parse_remote_tool, place::Place,
+    },
     workspace::Confirm,
 };
 use gpui::{ElementId, Pixels, Point, Stateful, anchored, deferred};
@@ -70,21 +73,15 @@ pub(super) fn in_folder(proj: &RemoteProject, path_key: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// 主机下的全部目录，含只有子目录的中间层。
-fn folder_keys(projects: &[RemoteProject]) -> Vec<String> {
-    let mut keys = Vec::new();
-    for proj in projects {
-        for depth in 1..=proj.group.len() {
-            let key = proj.group[..depth].join("/");
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-    }
-    keys
+/// 主机下全部目录的折叠记录名，含空目录和只有子目录的中间层。
+fn folder_keys(projects: &[RemoteProject], folders: &[RemoteFolder]) -> Vec<String> {
+    folder_paths(projects, folders)
+        .iter()
+        .map(|path| path.join("/"))
+        .collect()
 }
 
-fn menu_row(id: impl Into<ElementId>, danger: bool, p: Theme) -> Stateful<Div> {
+pub(super) fn menu_row(id: impl Into<ElementId>, danger: bool, p: Theme) -> Stateful<Div> {
     let hover = if danger {
         mix(p.menu_surface(), p.red, 10)
     } else {
@@ -102,7 +99,7 @@ fn menu_row(id: impl Into<ElementId>, danger: bool, p: Theme) -> Stateful<Div> {
         .hover(move |s| s.bg(rgb(hover)))
 }
 
-fn separator(p: Theme) -> Div {
+pub(super) fn separator(p: Theme) -> Div {
     div()
         .flex_none()
         .h(px(1.))
@@ -118,7 +115,7 @@ fn caption(label: &str, p: Theme) -> Div {
 impl Workspace {
     /// 菜单项：先收起菜单再执行，动作里可以放心打开新的弹层。
     #[allow(clippy::too_many_arguments)]
-    fn remote_item(
+    pub(super) fn remote_item(
         &self,
         id: &'static str,
         glyph: &'static str,
@@ -404,7 +401,10 @@ impl Workspace {
                     move |ui, _| ui.remote.toggle_host(&pid, &hid),
                 ),
             );
-            let folders = folder_keys(self.remote.projects_for(plugin_id, host_id));
+            let folders = folder_keys(
+                self.remote.projects_for(plugin_id, host_id),
+                self.remote.folders_for(plugin_id, host_id),
+            );
             if !collapsed && !folders.is_empty() {
                 // 只要还有展开的目录就先全部折叠，否则全部展开。
                 let fold = folders
@@ -435,6 +435,7 @@ impl Workspace {
                 );
             }
         }
+        list = self.remote_create_items(list, plugin_id, host, "", p, cx);
         let (pid, hid) = ids();
         list = list.child(self.remote_item(
             "remote-menu-rename",
@@ -553,9 +554,12 @@ impl Workspace {
             cx,
             move |ui, _| ui.remote.toggle_folder(&pid, &hid, &key),
         );
-        list.child(start)
-            .child(toggle)
-            .children(self.remote_close_item(menu, p, cx))
+        let list = list.child(start).child(toggle);
+        let list = match self.remote.find_host(plugin_id, host_id) {
+            Some(host) => self.remote_folder_edits(list, plugin_id, host, path_key, p, cx),
+            None => list,
+        };
+        list.children(self.remote_close_item(menu, p, cx))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -634,7 +638,25 @@ impl Workspace {
                 move |ui, cx| ui.spawn_remote_default(&pid, &hid, &rpid, split, cx),
             ));
         }
-        if host.supports("git.v1") {
+        for (id, glyph, label, feature, panel) in [
+            (
+                "remote-menu-files",
+                FOLDER,
+                self.t("浏览文件", "Browse files"),
+                "files.v1",
+                Panel::Files,
+            ),
+            (
+                "remote-menu-git",
+                BRANCH,
+                self.t("Git 变更", "Git changes"),
+                "git.v1",
+                Panel::Git,
+            ),
+        ] {
+            if !host.supports(feature) {
+                continue;
+            }
             let place = Place {
                 plugin_id: plugin_id.to_owned(),
                 host_id: host_id.to_owned(),
@@ -642,13 +664,13 @@ impl Workspace {
                 rel: String::new(),
             };
             list = list.child(self.remote_item(
-                "remote-menu-git",
-                BRANCH,
+                id,
+                glyph,
                 None,
-                self.t("Git 变更", "Git changes").to_owned(),
+                label.to_owned(),
                 p,
                 cx,
-                move |ui, cx| ui.open_remote_panel(place.clone(), Panel::Git, cx),
+                move |ui, cx| ui.open_remote_panel(place.clone(), panel, cx),
             ));
         }
         if !proj.display_path.is_empty() {
@@ -660,6 +682,7 @@ impl Workspace {
                 cx,
             ));
         }
+        list = self.remote_project_edits(list, plugin_id, host, proj, p, cx);
         if !proj.available_tools.is_empty() {
             list = list
                 .child(separator(p))
@@ -841,6 +864,11 @@ mod tests {
             project("b", &["Work"]),
             project("c", &[]),
         ];
-        assert_eq!(folder_keys(&list), ["Work", "Work/Rust"]);
+        let empty = RemoteFolder {
+            path: vec!["Empty".into()],
+            icon: None,
+            color: None,
+        };
+        assert_eq!(folder_keys(&list, &[empty]), ["Empty", "Work", "Work/Rust"]);
     }
 }

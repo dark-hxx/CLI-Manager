@@ -3,9 +3,12 @@
 //! Runs `AgentState` + local admin IPC + a hot-rebindable TLS 1.3 listener in
 //! the background without requiring any CLI invocation. Rebinding IP/port only
 //! swaps the `TcpListener`; active PTY sessions stay alive untouched.
-use super::{AgentState, admin_ipc, devices::PasswordMode, serve_listener_until};
+use super::{
+    AgentState, admin_ipc, devices::PasswordMode, projects::host::HostTree, serve_listener_until,
+};
 use crate::{net_if, tls::write_secret_file, wire::PairUri};
 use anyhow::{Context, Result, bail};
+use clim_plugin_sdk::bridge::RpcError;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -334,20 +337,19 @@ impl EmbeddedAgent {
         shared.len()
     }
 
-    /// 本机项目树变化后更新已共享的项目，有变化才通知已连接的设备。
-    pub fn follow_host(
-        &self,
-        rows: &[clim_plugin_sdk::ProjectRef],
-    ) -> Result<bool, clim_plugin_sdk::bridge::RpcError> {
-        let state = {
-            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.state.clone()
-        };
+    pub fn state(&self) -> Arc<AgentState> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.state.clone()
+    }
+
+    /// 本机项目树变化后更新已共享的部分，有变化才通知已连接的设备。
+    pub fn follow_tree(&self, tree: &HostTree, asked: &[u64]) -> Result<bool, RpcError> {
+        let state = self.state();
         let changed = state
             .projects
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .follow_host(rows)?;
+            .follow_tree(tree, asked)?;
         if changed {
             state.announce_projects();
         }
@@ -355,16 +357,15 @@ impl EmbeddedAgent {
     }
 
     pub fn bound_project_ids(&self) -> Vec<u64> {
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner
-            .state
-            .projects
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .list()
-            .iter()
-            .filter_map(|p| p.host_project_id)
-            .collect()
+        let state = self.state();
+        let store = state.projects.lock().unwrap_or_else(|e| e.into_inner());
+        store.bound_projects()
+    }
+
+    pub fn bound_folder_ids(&self) -> Vec<u64> {
+        let state = self.state();
+        let store = state.projects.lock().unwrap_or_else(|e| e.into_inner());
+        store.bound_folders()
     }
 
     pub fn clear_projects(&self) -> Result<usize> {
@@ -629,14 +630,15 @@ mod tests {
         assert_eq!(agent.add_projects_with_meta(&rows), 2);
         assert_eq!(names(changed), ["Work/api", "Work/old"]);
         // 本机移动、改名、换顺序后自动跟上；没有共享的项目不会因此出现。
-        let moved = [
-            row(1, "renamed", "Home"),
-            row(2, "api", "Work"),
-            row(3, "private", "Work"),
-        ];
-        assert!(agent.follow_host(&moved).unwrap());
+        let moved = serde_json::json!({ "projects": [
+            { "id": 1, "name": "renamed", "group": ["Home"] },
+            { "id": 2, "name": "api", "group": ["Work"] },
+            { "id": 3, "name": "private", "group": ["Work"] },
+        ] });
+        let moved = HostTree::parse(&moved).unwrap();
+        assert!(agent.follow_tree(&moved, &[]).unwrap());
         assert_eq!(names(changed), ["Home/renamed", "Work/api"]);
-        assert!(!agent.follow_host(&moved).unwrap());
+        assert!(!agent.follow_tree(&moved, &[]).unwrap());
         assert!(agent.inner.lock().unwrap().state.hooks_tx.is_empty());
         assert_eq!(agent.clear_projects().unwrap(), 2);
         assert!(names(changed).is_empty());

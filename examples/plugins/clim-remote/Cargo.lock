@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "clim-remote"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "anyhow",
  "clim-plugin-sdk",
@@ -111,6 +111,8 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "uuid",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "yamux",
  "zeroize",

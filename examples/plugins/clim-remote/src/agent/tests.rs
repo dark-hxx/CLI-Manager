@@ -620,7 +620,7 @@ async fn server_enforces_read_only_and_blocks_takeover_for_device_or_global_poli
             shell.into(),
             80,
             24,
-            Vec::new(),
+            Default::default(),
         )?
         .session_id
         .clone();

@@ -19,6 +19,8 @@ pub struct Menu {
     pub(crate) remote: Option<crate::tree::RemoteMenu>,
     pub(crate) position: Point<Pixels>,
     colors: bool,
+    /// 远程菜单里展开的选项。
+    pub(crate) remote_open: Option<crate::tree::remote_edit::MenuOpen>,
     launch: Option<launch::Launcher>,
 }
 
@@ -35,6 +37,7 @@ impl Menu {
             remote: None,
             position: Point::default(),
             colors: false,
+            remote_open: None,
             launch: None,
         }
     }
@@ -334,6 +337,7 @@ impl Workspace {
             remote: None,
             position,
             colors: false,
+            remote_open: None,
             launch: None,
         });
         cx.notify();

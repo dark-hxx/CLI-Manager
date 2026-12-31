@@ -1,11 +1,11 @@
 {
   "id": "fardock.clim-remote",
   "name": "LAN Remote · 局域网远程",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "apiVersion": 1,
   "type": "native",
   "permissions": [],
-  "optional": ["ui.presentation.v1"],
+  "optional": ["ui.presentation.v1", "workspace.projects.write.v1"],
   "requires": [
     "commands.v2",
     "host.context.v1",

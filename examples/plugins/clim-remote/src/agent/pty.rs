@@ -2,6 +2,7 @@
 //! single-writer / multi-reader takeover state machine, and CLI process probing.
 #![allow(dead_code)]
 
+use super::launch::Launch;
 use anyhow::{Result, ensure};
 use clim_plugin_sdk::bridge::{
     ErrorCode, RpcError,
@@ -143,7 +144,7 @@ impl PtySession {
         tool: String,
         cols: u16,
         rows: u16,
-        extra_env: Vec<(String, String)>,
+        launch: Launch,
     ) -> Result<Arc<Self>> {
         ensure!(cols > 0 && rows > 0, "invalid terminal dimensions");
         let session_id = format!("s-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
@@ -152,10 +153,14 @@ impl PtySession {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let mut env = extra_env;
+        let Launch {
+            args,
+            mut env,
+            startup,
+        } = launch;
         env.push(("CLIM_REMOTE_HOOK_CHANNEL".into(), hook_token.clone()));
-        let (backend, mut reader, wait_rx, root_pid) =
-            platform::spawn_pty(cwd, &tool, cols, rows, env)?;
+        let (mut backend, mut reader, wait_rx, root_pid) =
+            platform::spawn_pty(cwd, &tool, &args, cols, rows, env)?;
 
         let created_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -209,6 +214,9 @@ impl PtySession {
                 }
             })?;
 
+        if let Some(input) = startup {
+            backend.write_input(&input)?;
+        }
         Ok(Arc::new(Self {
             session_id,
             remote_project_id,
@@ -528,11 +536,11 @@ impl PtyManager {
         tool: String,
         cols: u16,
         rows: u16,
-        extra_env: Vec<(String, String)>,
+        launch: Launch,
     ) -> Result<Arc<PtySession>> {
         self.prune_exited();
         ensure!(self.sessions.len() < MAX_SESSIONS, "session limit reached");
-        let sess = PtySession::spawn(remote_project_id, cwd, tool, cols, rows, extra_env)?;
+        let sess = PtySession::spawn(remote_project_id, cwd, tool, cols, rows, launch)?;
         self.sessions.insert(sess.session_id.clone(), sess.clone());
         Ok(sess)
     }
@@ -701,12 +709,34 @@ mod platform {
             .collect()
     }
 
+    /// 参数已排除引号和 cmd 控制符；`=`、`,`、`;` 会被批处理当成分隔符，也要加引号。
+    fn quoted(arg: &str) -> String {
+        let plain = |c: char| c.is_alphanumeric() || "-_./:\\@+".contains(c);
+        if !arg.is_empty() && arg.chars().all(plain) {
+            return arg.to_owned();
+        }
+        // 结尾的反斜线会转义右引号，要写成两个。
+        let tail = arg.len() - arg.trim_end_matches('\\').len();
+        format!("\"{arg}{}\"", "\\".repeat(tail))
+    }
+
     /// `path` 是登录环境的 PATH；cmd 总在系统目录里，不用查找。
-    pub(super) fn tool_command_line(tool: &str, path: &std::ffi::OsStr) -> Result<String> {
+    pub(super) fn tool_command_line(
+        tool: &str,
+        args: &[String],
+        path: &std::ffi::OsStr,
+    ) -> Result<String> {
         let args = match tool {
             "powershell" | "pwsh" => " -NoLogo",
             "bash" => "",
-            "claude" | "codex" | "agy" => return Ok(format!("cmd.exe /k {tool}")),
+            "claude" | "codex" | "agy" => {
+                let mut line = format!("cmd.exe /k {tool}");
+                for arg in args {
+                    line.push(' ');
+                    line.push_str(&quoted(arg));
+                }
+                return Ok(line);
+            }
             _ => return Ok("cmd.exe".into()),
         };
         // 这段说明会原样显示在主控端。
@@ -737,12 +767,13 @@ mod platform {
     pub(super) fn spawn_pty(
         cwd: &Path,
         tool: &str,
+        args: &[String],
         cols: u16,
         rows: u16,
         extra_env: Vec<(String, String)>,
     ) -> Result<SpawnedPty> {
         // 先确定要启动什么，找不到时还没有创建任何需要回收的句柄。
-        let command = tool_command_line(tool, &crate::user_env::path().unwrap_or_default())?;
+        let command = tool_command_line(tool, args, &crate::user_env::path().unwrap_or_default())?;
         let mut in_read: HANDLE = ptr::null_mut();
         let mut in_write: HANDLE = ptr::null_mut();
         let mut out_read: HANDLE = ptr::null_mut();
@@ -932,6 +963,7 @@ mod platform {
     pub(super) fn spawn_pty(
         cwd: &Path,
         tool: &str,
+        args: &[String],
         cols: u16,
         rows: u16,
         extra_env: Vec<(String, String)>,
@@ -956,6 +988,9 @@ mod platform {
         {
             return Err(io::Error::last_os_error().into());
         }
+        // fork 之后不能再分配内存，命令也在这之前备好。
+        let words = std::iter::once(tool).chain(args.iter().map(String::as_str));
+        let command = CString::new(format!("{}; exec sh", shlex::try_join(words)?))?;
         let prog = match tool {
             "bash" | "zsh" | "sh" => tool,
             _ => "sh",
@@ -998,9 +1033,8 @@ mod platform {
                 environ = env_ptrs.as_ptr();
                 if matches!(tool, "claude" | "codex" | "agy") {
                     let arg_c = CString::new("-c").unwrap();
-                    let cmd_c = CString::new(format!("{tool}; exec sh")).unwrap();
                     let sh_c = CString::new("sh").unwrap();
-                    let argv = [sh_c.as_ptr(), arg_c.as_ptr(), cmd_c.as_ptr(), ptr::null()];
+                    let argv = [sh_c.as_ptr(), arg_c.as_ptr(), command.as_ptr(), ptr::null()];
                     libc::execvp(sh_c.as_ptr(), argv.as_ptr());
                 } else {
                     let argv = [prog_c.as_ptr(), ptr::null()];
@@ -1053,6 +1087,17 @@ mod tests {
         assert_eq!(ring.slice_from(99), (b"456789abcd".to_vec(), true));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn cli_arguments_are_quoted_for_cmd() {
+        let args = ["--model", "opus 4", "a=b", "C:\\x y\\", ""].map(String::from);
+        let line = platform::tool_command_line("claude", &args, "".as_ref()).unwrap();
+        assert_eq!(
+            line,
+            r#"cmd.exe /k claude --model "opus 4" "a=b" "C:\x y\\" """#
+        );
+    }
+
     /// 插件的 PATH 只有系统目录，Shell 必须按登录环境解析成完整路径再启动。
     #[cfg(windows)]
     #[test]
@@ -1062,7 +1107,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("pwsh.exe"), b"").unwrap();
         std::fs::write(dir.join("bash.cmd"), b"").unwrap();
-        let line = |tool: &str| platform::tool_command_line(tool, dir.as_os_str());
+        let line = |tool: &str| platform::tool_command_line(tool, &[], dir.as_os_str());
         assert_eq!(
             line("pwsh").unwrap(),
             format!("\"{}\" -NoLogo", dir.join("pwsh.exe").display())
@@ -1087,7 +1132,7 @@ mod tests {
             "powershell".into(),
             100,
             30,
-            Vec::new(),
+            Launch::default(),
         )
         .unwrap();
         let mut seat = sess.attach(None);
@@ -1114,8 +1159,15 @@ mod tests {
         let shell = "cmd";
         #[cfg(not(windows))]
         let shell = "sh";
-        let sess =
-            PtySession::spawn("p-1".into(), dir.path(), shell.into(), 100, 30, Vec::new()).unwrap();
+        let sess = PtySession::spawn(
+            "p-1".into(),
+            dir.path(),
+            shell.into(),
+            100,
+            30,
+            Launch::default(),
+        )
+        .unwrap();
 
         let mut g1 = sess.attach(None);
         let mut g2 = sess.attach(None);

@@ -1,5 +1,5 @@
 //! Project-relative operations. Mutations are single-entry only and never replace an existing name.
-use super::{Entry, Issue, Listing, MAX_ROWS, is_link, list_folder, resolve};
+use super::{Entry, Issue, Listing, MAX_ROWS, Place, is_link, list_folder, remote, resolve};
 #[cfg(target_os = "macos")]
 pub(super) use crate::platform::files::{create_dir, create_file, rename_exclusive};
 #[cfg(any(test, not(target_os = "macos")))]
@@ -205,6 +205,9 @@ pub(super) fn rename_exclusive(_from: &Path, _to: &Path) -> io::Result<()> {
 }
 
 pub(super) fn change(root: &Path, action: &Action, name: &str) -> Result<PathBuf, Issue> {
+    if let Some(place) = Place::parse(root) {
+        return remote::change(&place, action, name);
+    }
     if !allowed_name(OsStr::new(name)) {
         return Err(Issue::InvalidName);
     }
@@ -250,6 +253,9 @@ pub(super) fn change(root: &Path, action: &Action, name: &str) -> Result<PathBuf
 // Walk breadth first so a large vendored subtree does not hide all top-level matches.
 // Only names are indexed, never file contents, and only while the search is open.
 pub(super) fn search_index(root: &Path, cancel: &AtomicBool) -> Result<Listing, Issue> {
+    if let Some(place) = Place::parse(root) {
+        return remote::index(&place, cancel);
+    }
     let mut queue = VecDeque::from([PathBuf::new()]);
     let mut rows = Vec::new();
     let mut limited = false;

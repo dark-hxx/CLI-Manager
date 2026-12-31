@@ -427,3 +427,91 @@ fn browsing_lists_folders_only_and_can_create_one() {
     let err = browse::list(&cancelled, &json!({ "path": root })).unwrap_err();
     assert_eq!(err.code, ErrorCode::Cancelled as i32);
 }
+
+/// 桌面版的改动由宿主执行，清单只跟着更新；主控端只能碰已共享的部分。
+#[test]
+fn a_desktop_host_applies_changes_and_the_shared_copy_follows() {
+    let host = Host::new();
+    host.state.desktop.store(true, Ordering::Release);
+    host.state.host.set_supported();
+    let (state, dir) = (
+        Arc::downgrade(&host.state),
+        host.work.path().display().to_string(),
+    );
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    host.state.host.attach_with(move |ask| {
+        let op = ask["op"].as_str().unwrap().to_owned();
+        let row = json!({ "id": 7, "name": "api", "group": ["Work"], "tool": "claude" });
+        let folder = json!({ "id": 3, "path": ["Work"], "color": 255 });
+        let result = match op.as_str() {
+            "check" => json!({}),
+            "project.get" => json!({ "project": { "name": "api", "revision": "r1" } }),
+            "project.folder.create" => {
+                json!({ "folderId": 3, "tree": { "projects": [], "folders": [folder] } })
+            }
+            "project.create" | "project.update" => json!({
+                "projectId": 7, "path": dir,
+                "tree": { "projects": [row], "pinned": [7], "folders": [folder] },
+            }),
+            _ => json!({ "tree": { "projects": [], "folders": [folder] } }),
+        };
+        log.lock().unwrap().push(ask.clone());
+        let id = &ask["requestId"];
+        let state = state.upgrade().unwrap();
+        state
+            .host
+            .complete(json!({ "requestId": id, "result": result }));
+        true
+    });
+    host.ok("project.folder.create", json!({ "path": ["Work"] }));
+    assert_eq!(host.folders(), ["Work"]);
+    let made = host.create(json!({ "name": "api", "group": ["Work"] }));
+    assert_eq!(made["revision"], "r1");
+    let tree = host.ok("workspace.list_projects", json!({}));
+    assert_eq!(tree["projects"][0]["remoteProjectId"], made["id"]);
+    assert_eq!(tree["projects"][0]["pinned"], true);
+    assert_eq!(tree["folders"][0]["color"], 255);
+
+    // 没有共享的项目和目录在到达宿主之前就被挡下。
+    let sent = seen.lock().unwrap().len();
+    let code = host.code("project.remove", json!({ "remoteProjectId": "7" }));
+    assert_eq!(code, ErrorCode::NotFound as i32);
+    let code = host.code("project.folder.remove", json!({ "path": ["Private"] }));
+    assert_eq!(code, ErrorCode::NotFound as i32);
+    let patch = json!({ "group": ["Private"] });
+    let edit = json!({ "remoteProjectId": made["id"], "revision": "r1", "patch": patch });
+    assert_eq!(
+        host.code("project.update", edit),
+        ErrorCode::NotFound as i32
+    );
+    let edit = json!({ "path": ["Work"], "patch": { "parent": ["Private"] } });
+    let code = host.code("project.folder.update", edit);
+    assert_eq!(code, ErrorCode::NotFound as i32);
+    let rest = seen.lock().unwrap()[sent..].to_vec();
+    assert!(rest.iter().all(|ask| ask["op"] == "check"));
+
+    host.ok("project.remove", json!({ "remoteProjectId": made["id"] }));
+    assert_eq!(seen.lock().unwrap().last().unwrap()["projectId"], 7);
+    assert!(!host.saved().contains("\"api\""));
+}
+
+#[test]
+fn a_desktop_host_without_permission_says_so() {
+    let host = Host::new();
+    host.state.desktop.store(true, Ordering::Release);
+    host.state.host.set_supported();
+    let state = Arc::downgrade(&host.state);
+    host.state.host.attach_with(move |ask| {
+        let error = RpcError::new(ErrorCode::Unauthorized, "no");
+        let reply = json!({ "requestId": ask["requestId"], "error": error });
+        state.upgrade().unwrap().host.complete(reply);
+        true
+    });
+    let options = host.ok("project.options", json!({}))["options"].clone();
+    assert_eq!(options["reason"], "not_authorized");
+    for method in &METHODS[1..] {
+        let code = host.code(method, json!({ "path": ["a"] }));
+        assert_eq!(code, ErrorCode::Internal as i32, "{method}");
+    }
+}

@@ -68,12 +68,12 @@ B 有界面时，改动写进 B 的真实项目树（主程序执行，需要用
   "tools": [{ "id": "claude", "label": "Claude Code", "installed": true }],
   "shells": [{ "id": "pwsh", "label": "PowerShell 7" }],
   "providers": { "codex": [{ "id": "3", "name": "团队" }], "claude": [] },
-  "supports": ["startupCmd", "env", "proxy", "providers", "pinned"]
+  "supports": ["startupCmd", "env", "pinned"]
 }
 ```
 
-- `writable: false` 时 `reason` 给出原因编号（`not_authorized`：B 尚未授权写项目），表单只读并说明去哪里授权。
-- `supports` 列出这台 B 能保存的可选字段；无界面模式没有供应商和代理，A 隐藏对应输入项。
+- `writable: false` 时 `reason` 给出原因编号（`not_authorized`：B 尚未授权写项目；`host_outdated`：B 的主程序较旧，没有写入通路），表单只读并说明去哪里授权。
+- `supports` 列出这台 B 能保存的可选字段。目前只有启动命令、环境变量和置顶；`proxy`、`providers` 的字段格式已约定但还不能远程修改，两种模式都不报告，A 不显示对应输入项。
 
 `project.browse` 只列目录：`entries: [{name, path, hidden}]`，`roots: [{name, path}]` 是盘符或 `/`、主目录。不给 `path` 时从主目录开始。最多 1000 项，超出时 `truncated: true`。它能看到共享项目以外的目录名，因此只读设备不可用。
 
@@ -83,15 +83,24 @@ B 有界面时，改动写进 B 的真实项目树（主程序执行，需要用
 
 B 有界面时，已共享项目的显示信息以主程序为准，由本机桥接请求 `workspace.shared_projects` 同步，不经过网络：
 
-- 不带参数时返回 `{projectIds}`，即已共享且带本机项目号的项目。主程序据此只发送这些项目：`{projects: [{id, name, group, tool, icon, color}]}`，不含目录。
-- 插件只更新编号相同的记录并按收到的顺序重排；不新增项目，不改目录，缺少的 `tool`、`icon`、`color` 表示已清除。有变化才推送 `workspace.projects_changed`。
+- 询问时返回 `{projectIds, folderIds}`，即已共享且带本机编号的项目和目录。主程序据此只发送这些内容：`{projects: [{id, name, group, tool, icon, color}], pinned, folders: [{id, path, icon, color}], askedFolders, projectWrite}`，不含磁盘路径。`folders` 包括共享项目所在的各级目录；`askedFolders` 是这次询问过的目录编号，其中没有返回的表示已在 B 上删除。
+- `projectWrite: true` 表示主程序有写入通路。旧主程序不带它，插件据此报告 `host_outdated`。
+- 插件只更新编号相同的记录并按收到的顺序重排；不新增项目，不改磁盘路径，缺少的 `tool`、`icon`、`color` 表示已清除。有变化才推送 `workspace.projects_changed`。
 - 主程序在插件连上和工作区版本变化后各同步一次。旧版插件返回错误时忽略。
+
+B 有界面时的写入通路，同样不经过网络：
+
+- 插件发事件 `workspace.project_write` `{requestId, op, …}`，主程序用 `workspace.project_write_result` `{requestId, result | error}` 答复。授权由主程序在每次请求时核对，插件自己的判断只用来提前给出说明。
+- 请求里的 `shared` 是已共享的项目和目录编号，主程序拒绝范围以外的目标。
+- 改动先落在项目树的副本上，全部成功才替换。修订号用随机密钥计算，A 不能由它反推环境变量的值；主程序重启后旧修订号失效，按 `Conflict` 处理。
+- 错误说明会原样显示在 A 上，不能带用户填写的值。
+- 还有运行中的终端时，拒绝移除项目或更改它的磁盘路径。
 
 B 启动程序时先在登录环境的 PATH 里找到完整路径，不依赖插件进程自己的 PATH；找不到时错误里写明工具名。
 
 ## 启动
 
-`Spawn` 的 `tool` 与项目默认工具一致时，B 按项目自己的配置启动：参数、环境变量、Shell、启动命令、代理和供应商都在 B 端取得，A 不传也不知道其中的密钥。`resumeNativeId` 用于续聊，只接受该项目自己的历史会话编号。
+`Spawn` 的 `tool` 与项目默认工具一致时，B 按项目自己的配置启动：参数、环境变量、Shell 和启动命令都在 B 端取得，A 不传也不知道其中的密钥。项目的代理和供应商设置还没有应用到远程启动的终端。`resumeNativeId` 用于续聊，只接受该项目自己的历史会话编号。
 
 ## 会话日志（`telemetry.subscribe_log`）
 
@@ -108,14 +117,45 @@ B 把 CLI 原生日志推给 A，统计和对话模式都从中读取。日志�
 
 | 方法 | 权限 | 参数 | 结果 |
 |---|---|---|---|
-| `usage.today` | View | `{remoteProjectId, startMs, endMs}` | `{sessions, rows: {模型: [输入, 输出, 缓存命中, 缓存写入]}, partial}` |
+| `usage.today` | View | `{remoteProjectId, startMs, endMs}` | `{sessions, rows: {模型: [输入, 输出, 缓存命中, 缓存写入]}, tools: {codex?, claude?}, partial}` |
 
 - **来源**：远程标签的「今日项目用量」只用这个结果，不得用 A 本机历史里的数字顶替。
 - **时间**：「今日」按 A 的本地时区，由 A 给出起止时间；B 只接受不超过 26 小时的跨度。
 - **范围**：B 统计自己的 Codex 与 Claude Code 日志，会话目录必须就是项目根，子目录不算。项目里由 B 本人运行的会话也计入。结果不含路径、会话编号和正文。
 - **不完整**：有日志读不了、记录损坏或缺少时间时，`partial` 为 `true`，已读到的照常返回。
+- **按工具**：`tools` 是各工具的 Token 合计，与 `rows` 是同一批记录，供信息栏分项显示。旧版 B 不带它，A 说明「对方版本不支持」，不当成 0。
 - **费用**：由 A 按本机价格表估算，B 不传价格。
-- **读取时机**：窗口在前台、统计侧栏打开且卡片启用时每 60 秒读一次，切换项目或重新连上时立即读；离开后取消。B 缓存没有变化的日志。读取失败时 A 保留当天的上次结果，并在悬停提示里说明原因。
+- **读取时机**：窗口在前台，且统计卡片或信息栏的今日用量看得见时每 60 秒读一次，切换项目或重新连上时立即读；离开后取消。B 缓存没有变化的日志。读取失败时 A 保留当天的上次结果，并在悬停提示里说明原因。
+
+## `system.*`（能力 `system.v1`）
+
+| 方法 | 权限 | 参数 | 结果 |
+|---|---|---|---|
+| `system.stats` | View | `{}` | `{cpu, memory: [已用, 总量], network: [发送, 接收], disk: [读, 写]}` |
+
+- `cpu` 是百分比，`memory` 是字节，`network` 和 `disk` 是每秒字节数。取不到的项为 `null`。结果只有数字，不含进程、网卡或磁盘名。
+- B 在 1 秒内共用同一份结果；距上次采样超过 20 秒时先补采一次，不给出长时间的平均值。
+- **信息栏**：前台是远程标签时，信息栏的这些项、分支和今日用量都取自 B；读不到就留空并说明原因，不得用 A 本机的数字顶替。账号额度属于本机账号，远程标签下不显示。
+- **读取时机**：窗口在前台且信息栏显示这些项时，资源每 4 秒读一次，分支每 15 秒读一次；切换主机或离开后取消。
+
+## `files.*`（能力 `files.v1`）
+
+| 方法 | 权限 | 参数（另带 `remoteProjectId`） | 结果 |
+|---|---|---|---|
+| `files.list` | View | `{path}` | `{entries: [{name, folder}], limited}`，只列一层，最多 2000 项 |
+| `files.index` | View | `{}` | `{entries: [{path, folder}], limited}`，按名称查找用，最多 10000 项 |
+| `files.read` | View | `{path, limit?}` | `{revision}`，内容在正文，最多 5 MiB |
+| `files.stat` | View | `{paths}` | `{revisions}`，不存在的是 `null`，读不了的是空串 |
+| `files.write` | Control | `{path, revision}`，内容在正文，最多 1 MiB | `{revision}` |
+| `files.create` | Control | `{path, name, folder}`，`path` 是上级目录 | `{path}` |
+| `files.rename` | Control | `{path, name}` | `{path}` |
+| `files.trash` | Control | `{paths}` | `{}` |
+
+- **范围**：路径相对共享项目的根，用 `/` 分隔，空串是根。沿途有链接、解析后落到项目外或 `.git` 里的都拒绝。
+- **失败**：文件本身的问题在结果里用 `fault` 返回：`missing`、`unavailable`、`outside`、`unsupported`、`large`、`too_many`、`invalid_name`、`conflict`、`changed`、`write_failed`、`no_trash`。权限、断线和取消仍用 `RpcError`。
+- **并发修改**：`revision` 是内容的 SHA-256。写入时与 B 当前内容不一致返回 `changed`，A 保留未保存的内容，由用户决定。
+- **删除**：只移到系统回收站。没有回收站接口的系统返回 `no_trash`，不得改成永久删除。
+- **A 端**：各本机入口按 `Place::parse` 分流到 `src/files/remote.rs`，界面共用一份。复制、剪切、粘贴、忽略、在资源管理器中显示和用外部程序打开只用于本机文件。
 
 ## `git.*`（能力 `git.v1`）
 
@@ -141,4 +181,4 @@ B 用自己电脑上的 git 执行。A 只能指定文件、分支和提交编�
 - **分支**：只在共享项目就是仓库根时可用，否则返回 `branch_scope`，因为切换会改写项目以外的文件。`head`、`branch` 与 B 当前不一致时返回 `changed`；合并、变基等过程中返回 `commit_state`。切换从不强制：会覆盖未提交、未跟踪或已忽略的文件时返回 `switch_failed`，其余改动随切换保留。处于分离状态且当前提交没有任何引用指向时也拒绝，避免丢失提交。只差大小写的分支名视为重名。
 - **写工作区文件**：放弃改动和切换分支会额外读取 B 全局配置里的 `core.autocrlf`、`core.eol`、`core.longpaths`，只为写出的换行与用户自己执行 git 时相同。涉及过滤器（如 Git LFS）的文件返回 `filters`，否则写出的会是指针。
 - **取消**：查询随时可以取消，git 及其子进程一起结束。改动类一旦开始写入就不再响应取消，避免留下锁或改了一半的文件。一次请求总时限 20 秒；放弃改动和切换分支写文件的时限是 120 秒，A 要等得更久。
-- **A 端面板**：选中 Git 面板且当前是远程项目时才读远程，其他时候状态仍供本机文件树使用。远程快照不能标到本机文件上，远程分支名只写进远程标签。本机文件变化走 `refresh_local_git`，不触发远程调用；远程只在窗口前台且面板可见时每 15 秒读一次。离线、能力缺失、未共享时不发起调用，状态变化后再读。
+- **A 端面板**：当前是远程项目，且 Git 面板或文件树看得见时才读远程。快照只标到它所属项目的文件上，远程分支名只写进远程标签。本机文件变化走 `refresh_local_git`，不触发远程调用；远程只在窗口前台且面板可见时每 15 秒读一次。离线、能力缺失、未共享时不发起调用，状态变化后再读。

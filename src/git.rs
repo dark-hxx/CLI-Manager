@@ -114,15 +114,18 @@ fn remote_gate(host: Option<&RemoteHost>, shared: bool) -> Option<Fault> {
 }
 
 impl GitPanel {
+    /// 状态只能标到它所属项目的文件树上。
+    fn covers(&self, root: &Path) -> bool {
+        self.owner.as_ref().is_some_and(|(_, at)| at == root)
+    }
     fn remote(&self) -> bool {
         self.owner.as_ref().is_some_and(|(_, root)| is_remote(root))
     }
     pub(crate) fn scanning(&self) -> bool {
         self.scan.is_some()
     }
-    /// 供本机文件树使用，远程项目的状态不能标到本机文件上。
-    fn file_change(&self, path: &Path) -> Option<&Change> {
-        if self.remote() {
+    fn file_change(&self, root: &Path, path: &Path) -> Option<&Change> {
+        if !self.covers(root) {
             return None;
         }
         // The file tree reflects the working file when it also has staged changes.
@@ -135,15 +138,14 @@ impl GitPanel {
                 _ => None,
             })
     }
-    pub(crate) fn can_diff(&self, path: &Path) -> bool {
-        self.file_change(path).is_some()
+    pub(crate) fn can_diff(&self, root: &Path, path: &Path) -> bool {
+        self.file_change(root, path).is_some()
     }
     pub(crate) fn reviewing(&self) -> bool {
         self.commit.is_some() || ((self.edit.is_some() || self.branch.is_some()) && !self.updating)
     }
-    /// 供本机文件树使用。
-    pub(crate) fn mark(&self, relative: &Path) -> Option<&'static str> {
-        if self.remote() {
+    pub(crate) fn mark(&self, root: &Path, relative: &Path) -> Option<&'static str> {
+        if !self.covers(root) {
             return None;
         }
         self.status()?
@@ -218,7 +220,10 @@ impl GitPanel {
 
 impl Workspace {
     pub(crate) fn open_file_diff(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(change) = self.git.file_change(path).cloned() else {
+        let change = self
+            .work_scope()
+            .and_then(|(_, root)| self.git.file_change(&root, path).cloned());
+        let Some(change) = change else {
             self.show(
                 self.t("变更已失效，请刷新", "Change unavailable. Refresh first."),
                 cx,
@@ -239,16 +244,18 @@ impl Workspace {
 
     /// Keep the current panel while refreshing its backing status. Coalesce bursts
     /// to one trailing read, without cancelling an existing user interaction.
-    /// 本机文件变化后调用。面板对着远程项目时与它无关，不去打扰对方。
+    /// 文件变化后调用。远程项目的状态没有显示时不去打扰对方。
     pub(crate) fn refresh_local_git(&mut self, cx: &mut Context<Self>) {
-        if self.git_place().is_none() {
+        // 远程项目的状态没有显示在任何地方时不必读取。
+        if self.remote_scope().is_none() || self.git_place().is_some() {
             self.refresh_file_git(cx);
         }
     }
 
-    /// 只有选中 Git 面板时才读远程项目；其他时候状态供本机文件树使用。
+    /// 只在 Git 面板或文件树要显示状态时读远程项目。
     fn git_place(&self) -> Option<Place> {
-        (self.prefs.panel == Some(crate::model::Panel::Git))
+        use crate::model::Panel;
+        (self.files.sidebar || matches!(self.prefs.panel, Some(Panel::Git | Panel::Files)))
             .then(|| self.remote_scope())
             .flatten()
     }
@@ -347,7 +354,7 @@ impl Workspace {
     }
 
     /// 分支名记到所属项目上：远程的记在它的标签里，不能写进本机项目的分支。
-    fn set_scope_branch(&mut self, root: &Path, name: Option<&str>) -> bool {
+    pub(crate) fn set_scope_branch(&mut self, root: &Path, name: Option<&str>) -> bool {
         if !is_remote(root) {
             let renamed = self.branch.as_deref() != name;
             if renamed {
@@ -409,16 +416,10 @@ impl Workspace {
         Some(self.remote_scope()?.path())
     }
 
-    /// 打开工作区文件。远程项目不能落到本机的同名文件。
+    /// 打开工作区文件。对方读不了时说明原因，不能落到本机的同名文件。
     fn open_working_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.remote_scope().is_some() {
-            self.show(
-                self.t(
-                    "暂不支持打开远程文件，请先暂存再查看差异",
-                    "Remote files cannot be opened yet. Stage the file to view its diff.",
-                ),
-                cx,
-            );
+        if let Some(issue) = self.files_gate() {
+            self.show(issue.message(self), cx);
             return;
         }
         self.open_document(path, cx);
@@ -764,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_status_never_marks_local_files() {
+    fn status_only_marks_files_of_its_own_project() {
         let mut data = Snapshot::default();
         data.marks.insert("src/a.rs".into(), "M");
         data.items.push(reader::Item::File(Change {
@@ -776,19 +777,23 @@ mod tests {
         let folders = folder_marks(&data);
         let mut panel = GitPanel::default();
         panel.accept_status(Ok(data), folders);
-        panel.owner = Some((1, "local".into()));
-        assert!(panel.can_diff(Path::new("src/a.rs")));
-        assert_eq!(panel.mark(Path::new("src")), Some("M"));
+        let local = Path::new("local");
+        panel.owner = Some((1, local.into()));
+        assert!(panel.can_diff(local, Path::new("src/a.rs")));
+        assert_eq!(panel.mark(local, Path::new("src")), Some("M"));
         let place = crate::remote::place::Place {
             plugin_id: "p".into(),
             host_id: "h".into(),
             project_id: "x".into(),
             rel: String::new(),
         };
-        panel.owner = Some((0, place.path()));
-        assert!(!panel.can_diff(Path::new("src/a.rs")));
-        assert_eq!(panel.mark(Path::new("src/a.rs")), None);
-        assert_eq!(panel.mark(Path::new("src")), None);
+        let remote = place.path();
+        panel.owner = Some((0, remote.clone()));
+        assert!(!panel.can_diff(local, Path::new("src/a.rs")));
+        assert_eq!(panel.mark(local, Path::new("src/a.rs")), None);
+        assert_eq!(panel.mark(local, Path::new("src")), None);
+        assert!(panel.can_diff(&remote, Path::new("src/a.rs")));
+        assert_eq!(panel.mark(&remote, Path::new("src")), Some("M"));
         assert!(panel.status().is_some());
     }
 
@@ -859,17 +864,19 @@ mod tests {
         };
         let data = status();
         let folders = folder_marks(&data);
+        let root = Path::new("root");
+        panel.owner = Some((1, root.into()));
         assert!(panel.accept_status(Ok(data), folders));
-        assert_eq!(panel.file_change(path), Some(&change));
-        assert_eq!(panel.mark(Path::new("src")), Some("M"));
+        assert_eq!(panel.file_change(root, path), Some(&change));
+        assert_eq!(panel.mark(root, Path::new("src")), Some("M"));
         panel.detail = Some(Detail {
             change: change.clone(),
             data: None,
         });
         assert!(!panel.accept_status(Ok(status()), HashMap::new()));
-        assert_eq!(panel.mark(Path::new("src")), Some("M"));
+        assert_eq!(panel.mark(root, Path::new("src")), Some("M"));
         assert!(panel.accept_status(Ok(Snapshot::default()), HashMap::new()));
-        assert_eq!(panel.mark(Path::new("src")), None);
+        assert_eq!(panel.mark(root, Path::new("src")), None);
         assert_eq!(panel.detail.as_ref().unwrap().change, change);
         assert!(panel.accept_status(Err(Fault::NoRepository), HashMap::new()));
         assert!(!panel.accept_status(Err(Fault::NoRepository), HashMap::new()));

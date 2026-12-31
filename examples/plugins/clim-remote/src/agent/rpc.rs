@@ -2,8 +2,10 @@
 //!
 //! 权限只在这里判断，主控端的按钮置灰只是提示。新增方法时先给出 [`Access`]，
 //! 没有声明的方法一律拒绝。
+mod files;
 mod git;
 mod project;
+pub mod system;
 mod telemetry;
 #[cfg(test)]
 pub mod testing;
@@ -97,10 +99,22 @@ const GROUPS: &[Group] = &[
         call: git::call,
     },
     Group {
+        prefix: "files.",
+        feature: Some("files.v1"),
+        access: files::access,
+        call: files::call,
+    },
+    Group {
         prefix: "usage.",
         feature: Some("usage.v1"),
         access: usage::access,
         call: usage::call,
+    },
+    Group {
+        prefix: "system.",
+        feature: Some("system.v1"),
+        access: system::access,
+        call: system::call,
     },
     #[cfg(test)]
     Group {

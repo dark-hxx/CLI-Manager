@@ -65,13 +65,12 @@ impl Workspace {
             || self.files.writing
             || self.files.pending.is_some()
             || self.confirm.is_some()
-            || self.project_id() != Some(batch.project)
-            || self.project_dir() != Some(&batch.root)
+            || !self.in_work_scope(batch.project, &batch.root)
             || batch.items.is_empty()
         {
             return;
         }
-        if self.project().is_some_and(|p| p.ssh.is_some()) {
+        if !is_remote(&batch.root) && self.project().is_some_and(|p| p.ssh.is_some()) {
             self.show(
                 self.t("仅支持本地文件操作", "Local file operations only"),
                 cx,
@@ -110,7 +109,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (job, report, listing) = task.await;
             let _ = this.update(cx, |ui, cx| {
-                let current = job.matches(ui.files.serial, ui.project_id(), ui.project_dir());
+                let current = job.matches(ui.files.serial, ui.work_scope());
                 if current {
                     ui.files.writing = false;
                 }

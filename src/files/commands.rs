@@ -9,11 +9,22 @@ pub(crate) struct Selection {
     pub(super) paths: Vec<PathBuf>,
 }
 
+/// 要用到本机文件的命令，远程项目不提供。
+pub(super) fn local_only(cmd: Command) -> bool {
+    matches!(
+        cmd,
+        Command::Paste
+            | Command::Copy
+            | Command::Cut
+            | Command::Ignore
+            | Command::Reveal
+            | Command::Open
+    )
+}
+
 impl Selection {
     pub(super) fn current(&self, ui: &Workspace) -> bool {
-        ui.in_files()
-            && ui.project_id() == Some(self.project)
-            && ui.project_dir() == Some(&self.root)
+        ui.in_files() && ui.in_work_scope(self.project, &self.root)
     }
 
     pub(crate) fn description(&self, ui: &Workspace) -> String {
@@ -165,6 +176,16 @@ impl Workspace {
         if !menu.target.current(self) || self.files.writing {
             return;
         }
+        if is_remote(&menu.target.root) && local_only(cmd) {
+            self.show(
+                self.t(
+                    "远程文件不支持此操作",
+                    "This action is unavailable for remote files",
+                ),
+                cx,
+            );
+            return;
+        }
         let FileMenu {
             target,
             path,
@@ -205,7 +226,18 @@ impl Workspace {
                 self.paste_entries(dest, cx);
             }
             Command::Trash => {
-                if !transfer::CAN_TRASH || self.files.pending.is_some() {
+                if self.files.pending.is_some() {
+                    return;
+                }
+                if !self.files_trashable() {
+                    if is_remote(&target.root) {
+                        let issue = self.files_gate().unwrap_or(if self.files_writable() {
+                            Issue::NoTrash
+                        } else {
+                            Issue::ReadOnly
+                        });
+                        self.show(issue.message(self), cx);
+                    }
                     return;
                 }
                 if target.paths.iter().any(|p| self.file_in_use(p)) {
@@ -227,7 +259,11 @@ impl Workspace {
                 }
             }
             Command::Absolute => self.copy_file_text(
-                paths::absolute(&target.root, &path),
+                if is_remote(&target.root) {
+                    paths::join(&self.work_scope_path(), &path)
+                } else {
+                    paths::absolute(&target.root, &path)
+                },
                 self.t("已复制路径", "Path copied"),
                 cx,
             ),
@@ -242,7 +278,7 @@ impl Workspace {
                 cx,
             ),
             Command::Tree => {
-                let Some(project) = self.project().map(|p| p.name.clone()) else {
+                let Some(project) = self.scope_project_name() else {
                     return;
                 };
                 let serial = self.files.serial;

@@ -72,20 +72,26 @@ impl Workspace {
                 let reply = asking
                     .call(
                         SHARED_PROJECTS,
-                        serde_json::json!({}),
+                        serde_json::json!({ "projectWrite": true }),
                         Duration::from_secs(5),
                     )
                     .ok()?;
-                serde_json::from_value::<Vec<u64>>(reply["projectIds"].clone()).ok()
+                let ids = |key: &str| {
+                    serde_json::from_value::<Vec<u64>>(reply[key].clone()).unwrap_or_default()
+                };
+                Some((ids("projectIds"), ids("folderIds")))
             });
             cx.spawn(async move |view, cx| {
-                if let Some(shared) = ask.await.filter(|ids| !ids.is_empty())
-                    && let Ok(rows) = view.read_with(cx, |ui, _| {
-                        crate::plugins::exchange::shared_listing(&ui.prefs, &shared)
+                if let Some((projects, folders)) = ask
+                    .await
+                    .filter(|(projects, folders)| !projects.is_empty() || !folders.is_empty())
+                    && let Ok(mut params) = view.read_with(cx, |ui, _| {
+                        crate::plugins::exchange::shared_tree(&ui.prefs, &projects, &folders)
                     })
                 {
+                    // 插件据此区分「目录已删除」和「询问之后才新建」。
+                    params["askedFolders"] = serde_json::json!(folders);
                     cx.background_spawn(async move {
-                        let params = serde_json::json!({ "projects": rows });
                         let _ = bridge.call(SHARED_PROJECTS, params, Duration::from_secs(10));
                     })
                     .await;
@@ -233,7 +239,9 @@ impl Workspace {
             .tree_edit
             .as_ref()
             .and_then(|e| e.remote.as_ref())
-            .is_some_and(|(pid, hid)| pid == plugin_id && self.remote.find_host(pid, hid).is_none())
+            .is_some_and(|e| {
+                e.plugin_id == plugin_id && self.remote.find_host(plugin_id, &e.host_id).is_none()
+            })
         {
             self.tree_edit = None;
             self.preedit.clear();

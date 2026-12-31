@@ -60,6 +60,65 @@ pub(super) fn shared_listing(prefs: &Settings, shared: &[u64]) -> Vec<Value> {
         .collect()
 }
 
+/// 从顶层开始的各级目录名称，空为顶层。
+pub(crate) fn folder_path(prefs: &Settings, folder: Option<u64>) -> Vec<String> {
+    let mut path = Vec::new();
+    let mut cur = folder;
+    for _ in 0..prefs.folders.len() {
+        let Some(folder) = cur.and_then(|id| prefs.folder(id)) else {
+            break;
+        };
+        path.push(folder.name.clone());
+        cur = folder.parent;
+    }
+    path.reverse();
+    path
+}
+
+/// 已共享的项目，加上它们所在的目录和单独共享的目录，父目录在前。
+pub(crate) fn shared_tree(prefs: &Settings, projects: &[u64], folders: &[u64]) -> Value {
+    let mut rows = shared_listing(prefs, projects);
+    let mut wanted = std::collections::HashSet::new();
+    let mut pinned = Vec::new();
+    let parents: Vec<_> = projects
+        .iter()
+        .filter_map(|id| prefs.project(*id)?.parent)
+        .collect();
+    for id in folders.iter().chain(&parents) {
+        let mut cur = Some(*id);
+        while let Some(folder) = cur.and_then(|id| prefs.folder(id)) {
+            if !wanted.insert(folder.id) {
+                break;
+            }
+            cur = folder.parent;
+        }
+    }
+    for row in &mut rows {
+        let Some(p) = row["id"].as_u64().and_then(|id| prefs.project(id)) else {
+            continue;
+        };
+        if p.parent.is_some() {
+            row["group"] = json!(folder_path(prefs, p.parent));
+        }
+        if p.pinned {
+            pinned.push(p.id);
+        }
+    }
+    let folders: Vec<_> = crate::tree::picker::ordered(prefs, None, false)
+        .into_iter()
+        .filter_map(|item| match item.node {
+            crate::tree::picker::Node::Folder(f) if wanted.contains(&f.id) => Some(json!({
+                "id": f.id,
+                "path": folder_path(prefs, Some(f.id)),
+                "icon": f.icon,
+                "color": f.color,
+            })),
+            _ => None,
+        })
+        .collect();
+    json!({ "projects": rows, "pinned": pinned, "folders": folders })
+}
+
 pub(super) struct ProjectChoice {
     pub bound: bool,
     pub available: Option<bool>,

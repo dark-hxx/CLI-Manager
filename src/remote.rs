@@ -8,6 +8,7 @@
 pub(crate) mod events;
 pub(crate) mod link;
 pub(crate) mod place;
+mod project_write;
 pub(crate) mod scope;
 
 use crate::{model::Tool, plugins::remote_terminal::RemoteProcessState};

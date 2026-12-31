@@ -49,6 +49,13 @@ impl Workspace {
         targets: Vec<(PathBuf, Option<usize>)>,
         cx: &mut Context<Self>,
     ) {
+        // 终端里的路径属于这个标签所在的机器，不能到面板固定着的远程项目里打开。
+        if self.remote.pinned.take().is_some() {
+            cx.notify();
+        }
+        if self.remote_scope().is_some() {
+            return;
+        }
         let project = self
             .project_id()
             .zip(self.project_dir().map(Path::to_owned));
@@ -61,6 +68,7 @@ impl Workspace {
                 if ui.active() != Some(id)
                     || ui.page != crate::workspace::Page::Desk
                     || ui.confirm.is_some()
+                    || ui.remote_scope().is_some()
                     || ui.project_id().zip(ui.project_dir().map(Path::to_owned)) != project
                 {
                     return;

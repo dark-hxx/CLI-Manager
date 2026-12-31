@@ -7,6 +7,8 @@ pub mod devices;
 pub mod embedded;
 pub mod helpers;
 pub mod hooks;
+pub mod host;
+pub mod launch;
 mod locate;
 mod log_stream;
 pub mod projects;
@@ -56,10 +58,12 @@ pub struct AgentState {
     pub ptys: Mutex<pty::PtyManager>,
     pub attachments: helpers::AttachmentStore,
     usage: usage::Cache,
+    system: rpc::system::Sampler,
     pub admin_endpoint: String,
     pub default_read_only: Arc<AtomicBool>,
     /// 由桌面版带起：项目树归宿主管，不能直接改 `projects.json`。
     pub desktop: AtomicBool,
+    pub host: host::HostLink,
     pub hooks_tx: broadcast::Sender<WireEvent>,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
@@ -95,9 +99,11 @@ impl AgentState {
             ptys: Mutex::new(pty::PtyManager::default()),
             attachments: helpers::AttachmentStore::new(data_dir),
             usage: usage::Cache::default(),
+            system: rpc::system::Sampler::default(),
             admin_endpoint,
             default_read_only: Arc::new(AtomicBool::new(false)),
             desktop: AtomicBool::new(false),
+            host: host::HostLink::default(),
             hooks_tx,
             shutdown_tx,
         }))

@@ -24,6 +24,7 @@ mod pane;
 use diff::DiffTab;
 pub(crate) use diff::{DiffGroup, DiffKey};
 mod picture;
+mod remote;
 mod residency;
 mod search;
 mod sync;
@@ -60,6 +61,7 @@ use gpui::{
 };
 
 use crate::{
+    remote::place::{Place, is_remote},
     style::{CHEVRON, DOWN, FILE, FOLDER, REFRESH, Theme, col, icon, row, symbols, text},
     workspace::Workspace,
 };
@@ -89,6 +91,12 @@ pub(crate) enum Issue {
     WriteFailed,
     Changed,
     Unsaved,
+    Offline,
+    ReadOnly,
+    Outdated,
+    Unshared,
+    NoTrash,
+    RemoteFailed,
 }
 
 impl From<io::Error> for Issue {
@@ -98,8 +106,29 @@ impl From<io::Error> for Issue {
 }
 
 impl Issue {
-    fn message(self, ui: &Workspace) -> &'static str {
+    pub(crate) fn message(self, ui: &Workspace) -> &'static str {
         match self {
+            Self::Offline => ui.t("对方主机已离线", "The remote host is offline"),
+            Self::ReadOnly => ui.t(
+                "对方只允许查看，不能更改",
+                "The remote host only allows viewing",
+            ),
+            Self::Outdated => ui.t(
+                "对方版本不支持文件，请更新对方的局域网远程插件",
+                "The remote version has no file support. Update its LAN Remote plugin.",
+            ),
+            Self::Unshared => ui.t(
+                "对方未共享此项目，或已撤销授权",
+                "This project is not shared, or access was revoked",
+            ),
+            Self::NoTrash => ui.t(
+                "对方系统不支持移到回收站，未删除",
+                "The remote system cannot use Trash. Nothing was deleted.",
+            ),
+            Self::RemoteFailed => ui.t(
+                "远程操作未完成，请刷新后重试",
+                "The remote operation did not finish. Refresh and retry.",
+            ),
             Self::Changed => ui.t(
                 "原文件已变化，未覆盖。请复制草稿后再重载。",
                 "File changed. Copy your draft before reloading.",
@@ -242,6 +271,9 @@ struct Listing {
 }
 
 fn list_folder(root: &Path, relative: &Path) -> Result<Listing, Issue> {
+    if let Some(place) = Place::parse(root) {
+        return remote::list(&place, relative);
+    }
     let dir = resolve(root, relative)?;
     // 发行版没有 GNU find 时退回 UNC 枚举。
     if crate::wsl::unc(&dir).is_some()
@@ -322,7 +354,13 @@ fn read_branch(root: &Path, parent: &Path) -> Result<(PathBuf, Listing), Issue> 
 }
 
 fn read_text(root: &Path, relative: &Path) -> Result<text_buffer::Snapshot, Issue> {
-    let snapshot = text_buffer::Snapshot::read(&resolve(root, relative)?)?;
+    let snapshot = match Place::parse(root) {
+        Some(place) => {
+            let (stamp, bytes) = remote::read(&place, relative, MAX_BYTES)?;
+            text_buffer::Snapshot::decode(stamp, bytes)?
+        }
+        None => text_buffer::Snapshot::read(&resolve(root, relative)?)?,
+    };
     text_buffer::validate(&snapshot.raw)?;
     Ok(snapshot)
 }
@@ -335,8 +373,9 @@ struct Request {
 }
 
 impl Request {
-    fn matches(&self, serial: u64, project: Option<u64>, root: Option<&Path>) -> bool {
-        serial == self.serial && project == Some(self.project) && root == Some(self.root.as_path())
+    fn matches(&self, serial: u64, scope: Option<(u64, PathBuf)>) -> bool {
+        serial == self.serial
+            && scope.is_some_and(|(project, root)| project == self.project && root == self.root)
     }
 }
 
@@ -358,6 +397,9 @@ pub(crate) struct Files {
     writing: bool,
     batch_owner: std::sync::Arc<()>,
     project: Option<u64>,
+    /// 远程项目编号都是 0，要连同目录一起区分。
+    root: Option<PathBuf>,
+    gate: Option<Issue>,
     serial: u64,
     sender: Option<async_channel::Sender<Request>>,
     pending: Option<PathBuf>,
@@ -386,7 +428,14 @@ impl Files {
         Some((path, entry.folder))
     }
 
-    fn reset(&mut self, project: Option<u64>) {
+    fn owns(&self, project: u64, root: &Path) -> bool {
+        self.project == Some(project) && self.root.as_deref() == Some(root)
+    }
+
+    fn reset(&mut self, scope: Option<(u64, PathBuf)>) {
+        let (project, root) = scope.unzip();
+        let same = |id: u64, at: &Path| Some(id) == project && Some(at) == root.as_deref();
+        let remote = root.as_deref().is_some_and(is_remote);
         *self = Self {
             sidebar: self.sidebar,
             monitor: std::mem::take(&mut self.monitor),
@@ -394,29 +443,30 @@ impl Files {
             preview: self.preview.take().filter(|_| {
                 self.active_draft
                     .as_ref()
-                    .is_some_and(|k| Some(k.project) == project)
+                    .is_some_and(|k| same(k.project, &k.root))
             }),
             typing: self.typing
                 && (self
                     .active_draft
                     .as_ref()
-                    .is_some_and(|k| Some(k.project) == project)
+                    .is_some_and(|k| same(k.project, &k.root))
                     || self
                         .active_diff
                         .as_ref()
-                        .is_some_and(|k| Some(k.project) == project)),
+                        .is_some_and(|k| same(k.project, &k.root))),
             active_draft: self
                 .active_draft
                 .take()
-                .filter(|key| Some(key.project) == project),
+                .filter(|key| same(key.project, &key.root)),
+            // 本机与远程标签来回切换不丢已打开的差异，只在换本机项目时清掉上一个项目的。
             diff_tabs: std::mem::take(&mut self.diff_tabs)
                 .into_iter()
-                .filter(|(key, _)| Some(key.project) == project)
+                .filter(|(key, _)| remote || is_remote(&key.root) || Some(key.project) == project)
                 .collect(),
             active_diff: self
                 .active_diff
                 .take()
-                .filter(|key| Some(key.project) == project),
+                .filter(|key| same(key.project, &key.root)),
             next_diff_request: self.next_diff_request,
             tab_scroll: self.tab_scroll.clone(),
             open_serial: self.open_serial + 1,
@@ -425,6 +475,7 @@ impl Files {
                 .take()
                 .filter(|clip| Some(clip.source.project) == project),
             project,
+            root: root.clone(),
             drafts: std::mem::take(&mut self.drafts),
             serial: self.serial + 1,
             sender: self.sender.take(),
@@ -486,7 +537,7 @@ impl Workspace {
         let layout = self.prefs.workspace_layout;
         self.files.sidebar
             && self.page == crate::workspace::Page::Desk
-            && self.project_id().is_some()
+            && self.work_scope().is_some()
             && !self.immersive
             && !layout.sidebar_hidden
             && layout.sidebar_collapsed != Some(true)
@@ -514,18 +565,47 @@ impl Workspace {
     }
 
     pub(crate) fn load_files(&mut self, cx: &mut Context<Self>) {
-        self.files.reset(self.project_id());
+        self.files.reset(self.work_scope());
+        self.files.gate = self.files_gate();
         self.read_files(PathBuf::new(), cx);
     }
 
-    // 远程标签活动时照常读取本机项目，由 files_panel 决定是否显示；跳过会让切回后的树一直为空。
+    /// 标签、固定的远程项目或主机状态变化后让文件树跟上。本机项目之间的切换由 `reload_panel` 负责。
+    fn sync_file_scope(&mut self, cx: &mut Context<Self>) {
+        let scope = self.work_scope();
+        let remote = [
+            &self.files.root,
+            &scope.as_ref().map(|(_, root)| root.clone()),
+        ]
+        .into_iter()
+        .any(|root| root.as_deref().is_some_and(is_remote));
+        let moved = match &scope {
+            Some((project, root)) => !self.files.owns(*project, root),
+            None => self.files.project.is_some(),
+        };
+        let gate = self.files_gate();
+        if !remote || (!moved && gate == self.files.gate) {
+            return;
+        }
+        if self.files.sidebar || self.prefs.panel == Some(crate::model::Panel::Files) {
+            self.load_files(cx);
+        } else {
+            self.files.reset(scope);
+            self.files.gate = gate;
+            cx.notify();
+        }
+    }
+
     fn read_files(&mut self, relative: PathBuf, cx: &mut Context<Self>) {
-        let (Some(project), Some(root)) =
-            (self.project_id(), self.project_dir().map(Path::to_owned))
-        else {
+        let Some((project, root)) = self.work_scope() else {
             cx.notify();
             return;
         };
+        if let Some(issue) = self.files_gate() {
+            self.files.error = Some(issue);
+            cx.notify();
+            return;
+        }
         // 最多一个进行中的读取和一个最新请求，快速切换项目不积累后台任务。
         let sender = self.files.sender.get_or_insert_with(|| {
             let (sender, receiver) = async_channel::bounded::<Request>(1);
@@ -576,7 +656,7 @@ impl Workspace {
     }
 
     fn accept_files(&mut self, job: Request, result: ListingResult, cx: &mut Context<Self>) {
-        if !job.matches(self.files.serial, self.project_id(), self.project_dir()) {
+        if !job.matches(self.files.serial, self.work_scope()) {
             return;
         }
         self.files.pending = None;
@@ -656,7 +736,10 @@ impl Workspace {
         let mark = if self.files.unsaved_below(&path) {
             Some("*")
         } else {
-            self.git.mark(&path)
+            self.files
+                .root
+                .as_deref()
+                .and_then(|root| self.git.mark(root, &path))
         };
         let selected =
             self.files.selected.as_ref() == Some(&path) || self.files.marked.contains(&path);
@@ -765,39 +848,27 @@ impl Workspace {
 
     pub(crate) fn files_panel(&self, p: Theme, cx: &Context<Self>) -> Div {
         let panel = col().flex_1().min_w_0().min_h_0().overflow_hidden();
-        if self
-            .active()
-            .and_then(|id| self.tab(id))
-            .is_some_and(|t| t.is_remote())
-        {
-            return panel.child(p.panel_message(
-                FOLDER,
-                self.t(
-                    "远程终端暂不支持本地文件树",
-                    "Local Files panel is unavailable for remote tabs",
-                ),
-                p.muted,
-            ));
-        }
-        let Some(root) = self.project_dir() else {
+        let Some((_, root)) = self.work_scope() else {
             return panel.child(p.panel_message(
                 FOLDER,
                 self.t("请先打开项目", "Open a project first"),
                 p.muted,
             ));
         };
-        let title = root
-            .file_name()
-            .unwrap_or(root.as_os_str())
-            .to_string_lossy()
-            .into_owned();
-        let target = root.to_owned();
+        // 虚拟路径不给用户看，对方目录两种分隔符都可能出现。
+        let target = self.work_scope_path();
+        let title = target
+            .rsplit(['/', '\\'])
+            .find(|part| !part.is_empty())
+            .unwrap_or(&target)
+            .to_owned();
+        let name = self.work_scope_name().unwrap_or_else(|| title.clone());
         let selected = self
             .files
             .marked
             .len()
             .max(usize::from(self.files.selected.is_some()));
-        let folder = root.to_owned();
+        let folder = (!is_remote(&root)).then_some(root);
         let busy = self.files.writing || self.files.loading_document;
         let subtitle = if busy {
             self.t("正在处理文件…", "Working…")
@@ -814,19 +885,16 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        text(
-                            self.project()
-                                .map_or(title.as_str(), |project| &project.name),
-                            12.,
-                            p.text,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate(),
+                        text(name, 12., p.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
                     )
                     .cursor_pointer()
                     .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
-                        if event.click_count() == 2 {
-                            cx.open_with_system(&folder);
+                        if event.click_count() == 2
+                            && let Some(folder) = &folder
+                        {
+                            cx.open_with_system(folder);
                         }
                     }))
                     .child(
@@ -849,7 +917,7 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .tooltip(p.tip(target.display().to_string())),
+                    .tooltip(p.tip(target)),
             )
             .child(self.file_search_button(p, cx))
             .child(
@@ -1112,11 +1180,11 @@ mod tests {
             root: PathBuf::from("project"),
             relative: PathBuf::from("README.md"),
         };
-        let root = Some(job.root.as_path());
-        assert!(job.matches(3, Some(4), root));
-        assert!(!job.matches(4, Some(4), root));
-        assert!(!job.matches(3, Some(5), root));
-        assert!(!job.matches(3, Some(4), Some(Path::new("different"))));
-        assert!(!job.matches(3, None, None));
+        let root = job.root.as_path();
+        assert!(job.matches(3, Some((4, root.into()))));
+        assert!(!job.matches(4, Some((4, root.into()))));
+        assert!(!job.matches(3, Some((5, root.into()))));
+        assert!(!job.matches(3, Some((4, "different".into()))));
+        assert!(!job.matches(3, None));
     }
 }

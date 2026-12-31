@@ -542,8 +542,7 @@ impl Workspace {
     fn dock_content(&self, panel: Panel, width: f32, p: Theme, cx: &Context<Self>) -> Div {
         let empty = self.project_id().is_none()
             && match panel {
-                Panel::Files => true,
-                Panel::Git => self.remote_scope().is_none(),
+                Panel::Files | Panel::Git => self.remote_scope().is_none(),
                 _ => false,
             };
         let body = if empty {
@@ -576,7 +575,7 @@ impl Workspace {
             .overflow_hidden()
             .bg(rgb(p.bg));
         // 独立面板自带标题栏时仅在合并模式保留切换入口。
-        let files_header = panel == Panel::Files && self.project_id().is_some();
+        let files_header = panel == Panel::Files && self.work_scope().is_some();
         if !self.prefs.appearance.sidebar.merged && (files_header || panel == Panel::Stats) {
             return dock.child(body);
         }

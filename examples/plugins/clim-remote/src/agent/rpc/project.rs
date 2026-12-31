@@ -1,7 +1,9 @@
 //! `project.*`：新增、编辑、克隆、移动、移除被控端的项目与目录。
 //!
-//! 命令行运行的被控端直接改插件自己的 `projects.json`；由桌面版带起时项目树归宿主管。
+//! 命令行运行的被控端直接改插件自己的 `projects.json`；由桌面版带起时项目树归宿主管，
+//! 见 `desktop`。
 mod browse;
+mod desktop;
 
 use super::{Access, Caller, Reply, str_param};
 use crate::agent::{
@@ -43,11 +45,25 @@ pub(super) fn call(
     if method == "project.options" {
         return Ok(json!({ "options": options(reason) }).into());
     }
-    if reason.is_some() {
-        return Err(RpcError::new(
-            ErrorCode::Unsupported,
-            "the remote FarDock does not support editing projects remotely",
-        ));
+    match reason {
+        None => {}
+        Some("not_authorized") => {
+            return Err(rules::refused(
+                "对方尚未允许远程编辑项目",
+                "Remote project editing is off on the remote computer",
+            ));
+        }
+        Some(_) => {
+            return Err(RpcError::new(
+                ErrorCode::Unsupported,
+                "the remote FarDock does not support editing projects remotely",
+            ));
+        }
+    }
+    if state.desktop.load(Ordering::Acquire)
+        && !matches!(method, "project.browse" | "project.mkdir")
+    {
+        return desktop::call(state, method, params).map(Reply::from);
     }
     let result = match method {
         "project.get" => {
@@ -143,10 +159,17 @@ fn running(state: &AgentState, id: &str) -> bool {
 
 /// 现在不能改项目的原因编号。
 fn refusal(state: &AgentState) -> Option<&'static str> {
-    state
-        .desktop
-        .load(Ordering::Acquire)
-        .then_some("host_outdated")
+    if !state.desktop.load(Ordering::Acquire) {
+        return None;
+    }
+    if !state.host.supported() {
+        return Some("host_outdated");
+    }
+    match state.host.call("check", json!({})) {
+        Ok(_) => None,
+        Err(e) if e.code == ErrorCode::Unauthorized as i32 => Some("not_authorized"),
+        Err(_) => Some("host_outdated"),
+    }
 }
 
 fn options(reason: Option<&str>) -> Value {
@@ -169,7 +192,7 @@ fn options(reason: Option<&str>) -> Value {
         "tools": tools,
         "shells": shells,
         "providers": { "codex": [], "claude": [] },
-        // 命令行运行的被控端没有供应商与代理设置。
+        // 供应商与代理设置还不能远程修改。
         "supports": ["startupCmd", "env", "pinned"],
     })
 }

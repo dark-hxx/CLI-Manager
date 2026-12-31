@@ -31,10 +31,21 @@ pub enum Tool {
     Claude,
 }
 
+impl Tool {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Usage {
     pub sessions: usize,
     pub rows: Rows,
+    /// 各工具的合计，与 `rows` 是同一批记录。
+    pub tools: BTreeMap<&'static str, u64>,
     /// 有记录没读到或看不懂，数字可能偏少。
     pub partial: bool,
 }
@@ -105,7 +116,12 @@ impl Cache {
                     names.insert(path.file_name());
                     usage.sessions += 1;
                     for (model, tokens) in counts.rows {
-                        usage.partial |= !add(&mut usage.rows, model, tokens);
+                        let total: u64 = tokens.iter().sum();
+                        if add(&mut usage.rows, model, tokens) {
+                            *usage.tools.entry(tool.id()).or_default() += total;
+                        } else {
+                            usage.partial = true;
+                        }
                     }
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => return None,

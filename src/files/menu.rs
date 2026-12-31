@@ -72,10 +72,11 @@ impl Workspace {
     }
 
     fn file_target(&self, folder: bool) -> Option<FileMenu> {
+        let (project, root) = self.work_scope()?;
         Some(FileMenu {
             target: Selection {
-                project: self.project_id()?,
-                root: self.project_dir()?.to_owned(),
+                project,
+                root,
                 paths: self.files.selected_paths(),
             },
             path: self.files.selected.clone().unwrap_or_default(),
@@ -188,7 +189,7 @@ impl Workspace {
             }
         }
         if !root {
-            if !menu.folder && self.git.can_diff(&menu.path) {
+            if !menu.folder && self.git.can_diff(&menu.target.root, &menu.path) {
                 add(
                     Diff,
                     self.t("查看 Diff", "View diff").into(),
@@ -218,7 +219,7 @@ impl Workspace {
                     },
                     glyph,
                     false,
-                    cmd != Trash || (transfer::CAN_TRASH && ready),
+                    cmd != Trash || (self.files_trashable() && ready),
                 );
             }
             if !menu.folder {
@@ -260,6 +261,19 @@ impl Workspace {
                 false,
                 true,
             );
+        }
+        // 剩下的入口都要在本机打开文件，插件收到的也是本机路径。
+        if is_remote(&menu.target.root) {
+            let (writable, trash) = (self.files_writable(), self.files_trashable());
+            items.retain(|item| match item.action {
+                MenuAction::Builtin(cmd) => {
+                    !commands::local_only(cmd)
+                        && (writable || !matches!(cmd, File | Folder | Rename))
+                        && (trash || cmd != Trash)
+                }
+                MenuAction::Plugin(_) => false,
+            });
+            return items;
         }
         for (i, shortcut) in self
             .plugins

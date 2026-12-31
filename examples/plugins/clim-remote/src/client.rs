@@ -7,7 +7,7 @@ mod streams;
 mod terminal;
 
 use crate::{
-    agent::{devices::clean_alias, embedded::EmbeddedAgent},
+    agent::{devices::clean_alias, embedded::EmbeddedAgent, projects::host::HostTree},
     tls::{self, IdentityKey, pubkey_fingerprint_short, write_secret_file},
     wire::{
         self, ClientHello, ControlMsg, PairReq, PairResp, PairUri, ServerHello, WireRpcReq,
@@ -15,12 +15,9 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail};
-use clim_plugin_sdk::{
-    ProjectRef,
-    bridge::{
-        BridgeClient, BridgeInput, BridgeSender, ErrorCode, FLAG_END_STREAM, REMOTE_CALL, RpcError,
-        workspace::{RemoteFolder, RemoteHost, RemoteHostState, RemoteOs, RemoteProject},
-    },
+use clim_plugin_sdk::bridge::{
+    BridgeClient, BridgeInput, BridgeSender, ErrorCode, FLAG_END_STREAM, REMOTE_CALL, RpcError,
+    workspace::{RemoteFolder, RemoteHost, RemoteHostState, RemoteOs, RemoteProject},
 };
 use futures_util::AsyncWriteExt;
 use serde::{Deserialize, Serialize};
@@ -313,12 +310,17 @@ impl ClientEngine {
             .shared
             .get()
             .ok_or_else(|| RpcError::new(ErrorCode::Unsupported, "no shared projects here"))?;
-        if let Some(rows) = params.get("projects") {
-            let rows = Vec::<ProjectRef>::deserialize(rows)
-                .map_err(|_| RpcError::new(ErrorCode::Internal, "invalid project list"))?;
-            agent.follow_host(&rows)?;
+        if params["projectWrite"] == true {
+            agent.state().host.set_supported();
         }
-        Ok(json!({ "projectIds": agent.bound_project_ids() }))
+        if params.get("projects").is_some() {
+            let asked = Vec::<u64>::deserialize(&params["askedFolders"]).unwrap_or_default();
+            agent.follow_tree(&HostTree::parse(params)?, &asked)?;
+        }
+        Ok(json!({
+            "projectIds": agent.bound_project_ids(),
+            "folderIds": agent.bound_folder_ids(),
+        }))
     }
 
     pub fn saved_hosts(&self) -> Vec<RemoteHost> {
@@ -643,6 +645,9 @@ impl ClientEngine {
 
     pub fn serve_bridge_loop(&self, mut client: BridgeClient) {
         let sender = client.sender();
+        if let Some(agent) = self.shared.get() {
+            agent.state().host.attach(sender.clone());
+        }
         self.attach_bridge(sender.clone());
         loop {
             match client.next_input() {
@@ -727,6 +732,12 @@ impl ClientEngine {
                 Ok(st.project_tree(host_id))
             }
             "workspace.shared_projects" => self.shared_projects(&params),
+            "workspace.project_write_result" => {
+                if let Some(agent) = self.shared.get() {
+                    agent.state().host.complete(params);
+                }
+                Ok(json!({}))
+            }
             "workspace.connect_host" => {
                 let host_id = params["hostId"].as_str().unwrap_or("");
                 self.connect_host(host_id);

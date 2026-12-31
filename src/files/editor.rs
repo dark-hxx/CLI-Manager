@@ -93,7 +93,7 @@ impl Files {
     }
     pub(super) fn unsaved_below(&self, path: &Path) -> bool {
         self.drafts.iter().any(|(key, d)| {
-            Some(key.project) == self.project
+            self.owns(key.project, &key.root)
                 && key.path.starts_with(path)
                 && (d.saving() || d.dirty())
         })
@@ -110,7 +110,7 @@ impl Files {
 
 impl Workspace {
     pub(super) fn file_in_use(&self, path: &Path) -> bool {
-        let Some(root) = self.project_dir() else {
+        let Some((_, root)) = self.work_scope() else {
             return true;
         };
         let target = root.join(path);
@@ -119,9 +119,10 @@ impl Workspace {
         })
     }
     pub(super) fn text_file_key(&self, path: &Path) -> Option<Key> {
+        let (project, root) = self.work_scope()?;
         Some(Key {
-            project: self.project_id()?,
-            root: self.project_dir()?.to_owned(),
+            project,
+            root,
             path: path.to_owned(),
         })
     }
@@ -494,13 +495,13 @@ mod tests {
         let draft = document.draft_mut().unwrap();
         draft.buffer.edit("unsaved").unwrap();
         let mut files = Files::default();
-        files.reset(Some(5));
+        files.reset(Some((5, key.root.clone())));
         files.drafts.insert(key.clone(), document);
         files.active_draft = Some(key.clone());
         files.blur();
         assert!(files.has_unsaved(None));
         assert!(files.unsaved_below(&key.path));
-        files.reset(Some(6));
+        files.reset(Some((6, key.root.clone())));
         assert!(files.current_draft().is_none());
         assert!(!files.has_unsaved(Some(6)));
         assert!(!files.unsaved_below(&key.path));

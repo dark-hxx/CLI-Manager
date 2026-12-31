@@ -395,7 +395,12 @@ impl Workspace {
             2 => session.map_or_else(none, |s| format!("{} × {}", s.size.cols, s.size.rows)),
             3 => format!("{} px", self.prefs.font_size),
             4 => self.tabs.iter().filter(|t| t.live()).count().to_string(),
-            5 => self.branch.clone().unwrap_or_else(none),
+            // 远程标签只显示对方项目的分支。
+            5 => match tab.and_then(|t| t.remote.as_ref()) {
+                Some(meta) => meta.git_branch.clone(),
+                None => self.branch.clone(),
+            }
+            .unwrap_or_else(none),
             6 => stats.cpu.map_or_else(none, |v| format!("{v}%")),
             7 => stats.memory.map_or_else(none, |v| format!("{v}%")),
             8 => stats

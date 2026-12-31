@@ -32,6 +32,8 @@ pub(super) const MANAGED: &str = "runtime.component.v2";
 pub(super) const LEGACY_MANAGED: &str = "runtime.component.v1";
 pub(super) const SELECTION: &str = "workspace.selection.v1";
 pub(super) const PROJECTS: &str = "workspace.projects.v1";
+/// 替已配对的设备修改本机项目树；另需用户在插件设置里授权。
+pub(super) const WRITE_PROJECTS: &str = "workspace.projects.write.v1";
 pub(super) const BINDING: &str = "workspace.binding.v1";
 
 pub(crate) fn supports(name: &str) -> bool {
@@ -57,6 +59,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | UPGRADE
             | SELECTION
             | PROJECTS
+            | WRITE_PROJECTS
             | BINDING
             | PRESENTATION
             | "ui.locales.v1"
@@ -107,6 +110,10 @@ impl Manifest {
                 .any(|s| s.key == AGENT_ACTIVITY)
     }
 
+    pub(crate) fn writes_projects(&self) -> bool {
+        self.requests(WRITE_PROJECTS)
+    }
+
     pub(crate) fn needs_grant(&self, granted: bool) -> bool {
         self.requires
             .iter()
@@ -145,6 +152,10 @@ impl Manifest {
         ensure!(
             !self.requests(PROJECTS) || (self.requests(BINDING) && self.requests(PANEL)),
             "Project exchange requires binding and panel"
+        );
+        ensure!(
+            !self.requests(WRITE_PROJECTS) || self.requests(REMOTE_WORKSPACE),
+            "Project editing requires a remote workspace"
         );
         ensure!(
             !self.requests(PACKAGE)

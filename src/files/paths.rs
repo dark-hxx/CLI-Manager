@@ -27,7 +27,11 @@ pub(super) fn absolute(root: &Path, path: &Path) -> Result<String, Issue> {
     if !root.is_absolute() {
         return Err(Issue::Outside);
     }
-    let root = root.to_str().ok_or(Issue::Unsupported)?;
+    join(root.to_str().ok_or(Issue::Unsupported)?, path)
+}
+
+/// `root` 可以是另一个系统上的目录，按它自己的分隔符拼接。
+pub(super) fn join(root: &str, path: &Path) -> Result<String, Issue> {
     if path.as_os_str().is_empty() {
         return Ok(root.to_owned());
     }
@@ -41,6 +45,9 @@ const MAX_NODES: usize = 50;
 
 // 仅检查第二层目录是否还有被省略的子项，不为标记截断而枚举、排序整个第三层。
 fn has_children(root: &Path, dir: &Path) -> Result<bool, Issue> {
+    if crate::remote::place::is_remote(root) {
+        return list_folder(root, dir).map(|found| !found.entries.is_empty());
+    }
     for item in fs::read_dir(resolve(root, dir)?)?.take(super::MAX_CHILDREN) {
         let item = item?;
         if allowed_name(&item.file_name()) && !super::is_link(&item.metadata()?) {

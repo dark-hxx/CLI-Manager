@@ -401,7 +401,7 @@ async fn host_can_refresh_shared_projects_over_the_bridge() -> Result<()> {
         let agent = EmbeddedAgent::start_auto(dir.path()).unwrap();
         agent.stop_listener();
         let row = |group: &str| json!({ "id": 7, "name": "api", "group": [group] });
-        let mut first = ProjectRef::deserialize(row("Old")).unwrap();
+        let mut first = clim_plugin_sdk::ProjectRef::deserialize(row("Old")).unwrap();
         first.path = work.path().display().to_string();
         assert_eq!(agent.add_projects_with_meta(&[first]), 1);
         t.engine.attach_agent(agent);

@@ -65,6 +65,10 @@ impl Record {
                 self.activity_granted().into(),
             );
         }
+        if self.manifest.writes_projects() {
+            let granted = self.values.get(super::PROJECTS_WRITE) == Some(&Value::Bool(true));
+            values.insert(super::PROJECTS_WRITE.to_owned(), granted.into());
+        }
         values
     }
     pub(super) fn activity_granted(&self) -> bool {
@@ -79,6 +83,8 @@ impl Record {
     fn accepts(&self, key: &str, value: &Value) -> bool {
         if key == super::AGENT_ACTIVITY {
             self.manifest.shares_activity() && value.is_boolean()
+        } else if key == super::PROJECTS_WRITE {
+            self.manifest.writes_projects() && value.is_boolean()
         } else {
             self.manifest
                 .contributes
@@ -91,7 +97,7 @@ impl Record {
     fn retain_compatible_settings(&mut self) {
         // Version changes revoke consent. A renamed option or narrower range uses the new default.
         self.values.retain(|k, v| {
-            k != super::AGENT_ACTIVITY
+            !consent(k)
                 && self
                     .manifest
                     .contributes
@@ -100,6 +106,11 @@ impl Record {
                     .any(|s| &s.key == k && s.accepts(v))
         });
     }
+}
+
+/// 由用户单独授权的键，不随插件设置一起修改、重置或保留到新版本。
+fn consent(key: &str) -> bool {
+    matches!(key, super::AGENT_ACTIVITY | super::PROJECTS_WRITE)
 }
 
 impl Default for Registry {
@@ -493,7 +504,7 @@ impl Store {
         value: Value,
     ) -> Result<()> {
         ensure!(
-            key != super::AGENT_ACTIVITY,
+            !consent(key),
             "不能通过表单修改授权 / Consent is not a form field"
         );
         self.write_setting(current, id, key, value)
@@ -528,7 +539,7 @@ impl Store {
             .find(|r| r.manifest.id == id)
             .context("Plugin not installed")?;
         ensure!(r.enabled, "设置不可用 / Setting unavailable");
-        r.values.retain(|k, _| k == super::AGENT_ACTIVITY);
+        r.values.retain(|k, _| consent(k));
         self.commit(current, next)
     }
 
@@ -630,7 +641,9 @@ fn form_values_persist_reset_and_drop_stale_overrides_without_granting() -> Resu
     let manifest = serde_json::from_value(json!({
         "id":id, "name":"Form", "type":"native","apiVersion":1,"version":"1.0.0",
         "target":package::target(), "entry":entry, "files":{(entry.clone()):"0".repeat(64)},
-        "requires":["settings.form.v1"], "optional":["agent.activity.v1"],"permissions":["agent.activity"],
+        "requires":["settings.form.v1","host.context.v1","host.services.v1",
+            "remote.bridge.v1","remote.workspace.v1"],
+        "optional":["agent.activity.v1","workspace.projects.write.v1"],"permissions":["agent.activity"],
         "contributes":{"settings":[
             {"key":"compact","title":"Compact","default":false},
             {"key":"size","title":"Size","default":8,"min":2,"max":12,"step":2},
@@ -658,11 +671,14 @@ fn form_values_persist_reset_and_drop_stale_overrides_without_granting() -> Resu
         ("size", json!(9)),
         ("mode", json!("unknown")),
         (super::AGENT_ACTIVITY, json!(true)),
+        (super::PROJECTS_WRITE, json!(true)),
     ] {
         assert!(store.set_field(&mut registry, id, key, value).is_err());
     }
     assert!(!registry.find(id)?.activity_granted());
+    assert_eq!(registry.find(id)?.settings()[super::PROJECTS_WRITE], false);
     store.configure(&mut registry, id, super::AGENT_ACTIVITY, true)?;
+    store.configure(&mut registry, id, super::PROJECTS_WRITE, true)?;
     store.configure(&mut registry, id, "compact", true)?;
     store.set_field(&mut registry, id, "size", json!(12))?;
     store.set_field(&mut registry, id, "mode", json!("light"))?;
@@ -675,12 +691,14 @@ fn form_values_persist_reset_and_drop_stale_overrides_without_granting() -> Resu
     updated.manifest.contributes.settings[1].max = Some(10);
     updated.retain_compatible_settings();
     assert!(!updated.activity_granted());
+    assert_eq!(updated.settings()[super::PROJECTS_WRITE], false);
     assert_eq!(updated.settings()["size"], 8);
     assert_eq!(updated.settings()["mode"], "light");
     store.reset_fields(&mut reopened, id)?;
     let reopened = store.load()?;
     assert!(reopened.find(id)?.activity_granted());
     let values = reopened.find(id)?.settings();
+    assert_eq!(values[super::PROJECTS_WRITE], true);
     assert_eq!(values["size"], 8);
     assert_eq!(values["mode"], "dark");
     assert_eq!(values["compact"], json!(false));

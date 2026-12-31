@@ -7,8 +7,8 @@ use gpui::{
     prelude::*, px, rgb, rgba, size,
 };
 
-const DIALOG_WIDTH: f32 = 540.;
-const FORM_INSET: f32 = 20.;
+pub(super) const DIALOG_WIDTH: f32 = 540.;
+pub(super) const FORM_INSET: f32 = 20.;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Picker {
@@ -497,7 +497,7 @@ impl Workspace {
             })
     }
 
-    fn editor_colors(&self, e: &Editor, p: Theme, cx: &Context<Self>) -> Div {
+    pub(super) fn editor_colors(&self, e: &Editor, p: Theme, cx: &Context<Self>) -> Div {
         row().gap(px(7.)).children(
             std::iter::once(None)
                 .chain(NODE_COLORS.into_iter().map(Some))
@@ -556,6 +556,7 @@ impl Workspace {
             }
             Draft::Reference { .. } => self.t("编辑配置引用", "Edit configuration reference"),
             Draft::Managed(ref form) => return self.managed_view(e, form, p, cx),
+            Draft::Remote(ref form) => return self.remote_form_view(e, form, p, cx),
         };
         let section = |label: &'static str, required: bool| {
             col().flex_none().gap(px(5.)).child(

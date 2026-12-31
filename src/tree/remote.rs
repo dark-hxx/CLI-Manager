@@ -1,10 +1,11 @@
 //! 侧栏「远程主机」分区，与「已置顶」「本机」共用 `chrome.rs`、`TreeMetrics`
 //! 和原生 `floating_menu`。只读 `self.remote`，绝不触碰 `prefs.projects` 或 `local_fs.rs`。
 use super::{
+    remote_edit::{RemoteEdit, RemoteNode},
     remote_menu::{HostLink, RemoteMenu},
     *,
 };
-use crate::remote::{RemoteHost, RemoteHostState, RemoteProject, parse_remote_tool};
+use crate::remote::{RemoteFolder, RemoteHost, RemoteHostState, RemoteProject, parse_remote_tool};
 use gpui::{Pixels, Point, Stateful, relative};
 
 pub(super) fn state_color(state: RemoteHostState, p: Theme) -> u32 {
@@ -60,9 +61,28 @@ pub(super) fn default_tool_id(proj: &RemoteProject) -> String {
 struct RemoteFolderNode<'a> {
     subfolders: Vec<(String, RemoteFolderNode<'a>)>,
     projects: Vec<&'a RemoteProject>,
+    icon: Option<&'a str>,
+    color: Option<u32>,
 }
 
 impl<'a> RemoteFolderNode<'a> {
+    fn declare(&mut self, path: &[String], folder: &'a RemoteFolder) {
+        let Some((head, tail)) = path.split_first() else {
+            self.icon = folder.icon.as_deref();
+            self.color = folder.color;
+            return;
+        };
+        let index = self
+            .subfolders
+            .iter()
+            .position(|(n, _)| n == head)
+            .unwrap_or_else(|| {
+                self.subfolders.push((head.clone(), Self::default()));
+                self.subfolders.len() - 1
+            });
+        self.subfolders[index].1.declare(tail, folder);
+    }
+
     fn insert(&mut self, path: &[String], proj: &'a RemoteProject) {
         if let Some((head, tail)) = path.split_first() {
             if let Some((_, child)) = self.subfolders.iter_mut().find(|(n, _)| n == head) {
@@ -87,9 +107,17 @@ impl<'a> RemoteFolderNode<'a> {
     }
 }
 
-fn build_remote_tree(projects: &[RemoteProject]) -> RemoteFolderNode<'_> {
+/// `folders` 是对方声明的目录，没有项目的目录也要显示。同一目录内置顶的项目在前。
+fn build_remote_tree<'a>(
+    projects: &'a [RemoteProject],
+    folders: &'a [RemoteFolder],
+) -> RemoteFolderNode<'a> {
     let mut root = RemoteFolderNode::default();
-    for p in projects {
+    for f in folders.iter().filter(|f| !f.path.is_empty()) {
+        root.declare(&f.path, f);
+    }
+    let (pinned, rest): (Vec<_>, Vec<_>) = projects.iter().partition(|p| p.pinned);
+    for p in pinned.into_iter().chain(rest) {
         root.insert(&p.group, p);
     }
     root
@@ -212,7 +240,7 @@ impl Workspace {
             let edit = self.tree_edit.as_ref().filter(|e| {
                 e.remote
                     .as_ref()
-                    .is_some_and(|(pid, hid)| *pid == plugin_id && *hid == host.host_id)
+                    .is_some_and(|r| r.node == RemoteNode::Host && r.on(&plugin_id, &host.host_id))
             });
             list = if let Some(edit) = edit {
                 list.child(self.remote_host_editor(edit, &host, metrics, p, cx))
@@ -222,7 +250,10 @@ impl Workspace {
             if host.state == RemoteHostState::Online
                 && !self.remote.is_host_collapsed(&plugin_id, &host.host_id)
             {
-                let tree = build_remote_tree(self.remote.projects_for(&plugin_id, &host.host_id));
+                let tree = build_remote_tree(
+                    self.remote.projects_for(&plugin_id, &host.host_id),
+                    self.remote.folders_for(&plugin_id, &host.host_id),
+                );
                 self.push_remote_tree_rows(
                     &mut list, &plugin_id, &host, &tree, "", 1, metrics, p, cx,
                 );
@@ -265,7 +296,11 @@ impl Workspace {
             tab: None,
             rename: None,
             parent: None,
-            remote: Some((plugin_id, host_id)),
+            remote: Some(RemoteEdit {
+                plugin_id,
+                host_id,
+                node: RemoteNode::Host,
+            }),
         });
         cx.notify();
     }
@@ -278,25 +313,42 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let layout = metrics.layout(0, true, false, 0);
+        self.remote_line_editor(
+            edit,
+            host_icon(host, p).into_any_element(),
+            self.t("留空恢复电脑名", "Blank restores the computer name"),
+            metrics.layout(0, true, false, 0),
+            metrics,
+            p,
+            cx,
+        )
+    }
+
+    /// 远程树里的行内输入框：主机、项目、目录改名和新建目录共用。
+    #[allow(clippy::too_many_arguments)]
+    fn remote_line_editor(
+        &self,
+        edit: &TreeEdit,
+        glyph: gpui::AnyElement,
+        hint: &'static str,
+        layout: RowLayout,
+        metrics: &TreeMetrics,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         row()
-            .id("remote-host-rename")
+            .id("remote-row-rename")
             .flex_none()
             .h(px(metrics.height))
             .gap(px(6.))
             .ml(px(layout.margin))
             .pl(px(layout.padding))
             .pr(px(6.))
-            .child(host_icon(host, p))
+            .child(glyph)
             .child(
-                self.line_field(
-                    &edit.line,
-                    self.t("留空恢复电脑名", "Blank restores the computer name"),
-                    p,
-                    cx,
-                )
-                .h(px(28.))
-                .rounded_lg(),
+                self.line_field(&edit.line, hint, p, cx)
+                    .h(px(28.))
+                    .rounded_lg(),
             )
             .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
                 ui.tree_edit = None;
@@ -523,6 +575,30 @@ impl Workspace {
         cx: &Context<Self>,
     ) {
         let mut cur = std::mem::replace(list, div().id("tmp-remote"));
+        let edit = self.tree_edit.as_ref().and_then(|e| {
+            let remote = e.remote.as_ref()?;
+            remote
+                .on(plugin_id, &host.host_id)
+                .then_some((e, &remote.node))
+        });
+        let folder_hint = self.t("目录名称", "Folder name");
+        if let Some((edit, RemoteNode::NewFolder(parent))) = edit
+            && parent.join("/") == prefix
+        {
+            cur = cur.child(
+                self.remote_line_editor(
+                    edit,
+                    node_icon(true, None, None, None, p)
+                        .size(px(19.))
+                        .into_any_element(),
+                    folder_hint,
+                    metrics.layout(level, true, false, 0),
+                    metrics,
+                    p,
+                    cx,
+                ),
+            );
+        }
         for (name, child) in &node.subfolders {
             let path_key = if prefix.is_empty() {
                 name.clone()
@@ -569,7 +645,7 @@ impl Workspace {
                     .child(p.tree_icon(if collapsed { CHEVRON } else { DOWN }, 12., p.muted)),
             )
             .child(
-                node_icon(true, None, None, None, p)
+                node_icon(true, child.color, child.icon, None, p)
                     .size(px(19.))
                     .flex_none(),
             )
@@ -630,7 +706,22 @@ impl Workspace {
                 ui.remote.toggle_folder(&pid_click, &hid_click, &pk_click);
                 cx.notify();
             }));
-            cur = cur.child(folder_row);
+            cur = match edit {
+                Some((edit, RemoteNode::Folder(path))) if path.join("/") == path_key => cur.child(
+                    self.remote_line_editor(
+                        edit,
+                        node_icon(true, child.color, child.icon, None, p)
+                            .size(px(19.))
+                            .into_any_element(),
+                        folder_hint,
+                        layout,
+                        metrics,
+                        p,
+                        cx,
+                    ),
+                ),
+                _ => cur.child(folder_row),
+            };
             if !collapsed {
                 self.push_remote_tree_rows(
                     &mut cur,
@@ -646,6 +737,25 @@ impl Workspace {
             }
         }
         for proj in &node.projects {
+            if let Some((edit, RemoteNode::Project(id))) = edit
+                && *id == proj.remote_project_id
+            {
+                let tool = parse_remote_tool(&default_tool_id(proj));
+                cur = cur.child(
+                    self.remote_line_editor(
+                        edit,
+                        node_icon(false, proj.color, proj.icon.as_deref(), Some(tool), p)
+                            .size(px(19.))
+                            .into_any_element(),
+                        self.t("项目名称", "Project name"),
+                        metrics.layout(level, false, false, 0),
+                        metrics,
+                        p,
+                        cx,
+                    ),
+                );
+                continue;
+            }
             cur = cur.child(self.remote_project_row(plugin_id, host, proj, level, metrics, p, cx));
         }
         *list = cur;
@@ -894,7 +1004,20 @@ mod tests {
         p3.name = "sub-b".into();
         p3.group = vec!["Work".into()];
         let list = [p1, p2, p3];
-        let tree = build_remote_tree(&list);
+        let folder = |path: &[&str], color| RemoteFolder {
+            path: path.iter().map(|s| (*s).to_owned()).collect(),
+            icon: None,
+            color,
+        };
+        let folders = [
+            folder(&["Work"], Some(0x112233)),
+            folder(&["Work", "Empty"], None),
+        ];
+        let empty = build_remote_tree(&[], &folders);
+        assert_eq!(empty.subfolders[0].1.color, Some(0x112233));
+        assert_eq!(empty.subfolders[0].1.subfolders[0].0, "Empty");
+        assert_eq!(empty.count_projects(), 0);
+        let tree = build_remote_tree(&list, &[]);
         assert_eq!(tree.projects.len(), 1);
         assert_eq!(tree.subfolders.len(), 1);
         assert_eq!(tree.subfolders[0].0, "Work");

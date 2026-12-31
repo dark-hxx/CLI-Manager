@@ -75,6 +75,7 @@ impl Files {
 impl Workspace {
     pub(crate) fn files_draggable(&self) -> bool {
         self.in_files()
+            && self.remote_scope().is_none()
             && self.project().is_some_and(|project| project.ssh.is_none())
             && self.menu.is_none()
             && self.confirm.is_none()

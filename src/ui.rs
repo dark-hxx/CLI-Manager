@@ -370,6 +370,29 @@ impl Workspace {
                 ),
                 self.t("结束远端会话", "Terminate session"),
             ),
+            Confirm::RemoveRemoteProject { label, .. } => (
+                self.t("移除远程项目？", "Remove remote project?"),
+                format!(
+                    "{label} · {}",
+                    self.t(
+                        "会从对方电脑的项目列表移除，不会删除磁盘文件。",
+                        "Removes it from the project list on the remote computer. Files on disk are kept.",
+                    )
+                ),
+                self.t("移除项目", "Remove project"),
+            ),
+            Confirm::RemoveRemoteFolder { path, .. } => (
+                self.t("解散远程目录？", "Remove remote folder?"),
+                format!(
+                    "{} · {}",
+                    path.join(" / "),
+                    self.t(
+                        "里面的项目和子目录移到上一级，磁盘文件不变。",
+                        "Its projects and subfolders move up one level. Files on disk are kept.",
+                    )
+                ),
+                self.t("解散目录", "Remove folder"),
+            ),
             Confirm::Quit if self.files.has_unsaved(None) => (
                 self.t("仍有文件未保存","Unsaved files"),
                 self.t("退出会丢弃所有未保存的文件草稿，并关闭活动终端。","Quitting discards unsaved file edits and closes running terminals.").to_owned(),

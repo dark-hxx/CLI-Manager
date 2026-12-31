@@ -1,6 +1,6 @@
 //! 主控端对共享清单的改动：项目的新建、修改、克隆，目录的新建、改名、移动、解散。
 //!
-//! 这些改动只用于没有界面的被控端；桌面版的项目树归宿主管，只借用 `commit` 保存宿主同步来的信息。
+//! 这些改动只用于没有界面的被控端；桌面版的项目树归宿主管，改动见 `rpc/project/desktop.rs`。
 //! 每次改动先写文件，成功后才替换内存里的清单。
 use super::{
     EnvVars, MAX_PROJECTS, ProjectFile, ProjectStore, StoredFolder, StoredProject, dir_name,
@@ -296,6 +296,7 @@ impl ProjectStore {
                         path: part.to_vec(),
                         icon: None,
                         color: None,
+                        host_folder_id: None,
                     }));
                 }
             }
@@ -466,6 +467,7 @@ impl ProjectStore {
             path,
             icon: patch.icon.flatten(),
             color: patch.color.flatten(),
+            host_folder_id: None,
         });
         self.commit(self.projects.clone(), folders)
     }

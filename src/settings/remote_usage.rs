@@ -1,9 +1,10 @@
 //! 远程标签的「今日项目用量」：由被控端统计它自己的会话记录，本机只按价格表估算费用。
-use super::status_bar::ProjectUsage;
+use super::status_bar::{ProjectUsage, compact_tokens};
 use crate::{
     plugins::remote_bridge::{ErrorCode, RpcError},
+    pricing::Pricing,
     remote::{RemoteHost, RemoteHostState, link, place::Place},
-    workspace::{Page, Workspace},
+    workspace::Workspace,
 };
 use gpui::{Context, Window};
 use serde::Deserialize;
@@ -28,6 +29,9 @@ const MAX_COUNT: u64 = 100_000_000_000_000_000;
 struct Counts {
     sessions: usize,
     rows: BTreeMap<String, [u64; 4]>,
+    /// 各工具的合计，编号同 `Tool`；旧版对端没有。
+    #[serde(default)]
+    tools: Option<BTreeMap<String, u64>>,
     #[serde(default)]
     partial: bool,
 }
@@ -40,6 +44,11 @@ impl Counts {
                 (name.is_empty() || crate::provider::model_name(name))
                     && counts.iter().all(|&n| n <= MAX_COUNT)
             })
+            && self
+                .tools
+                .iter()
+                .flatten()
+                .all(|(name, &n)| name.len() <= 32 && n <= MAX_COUNT)
     }
 }
 
@@ -149,12 +158,6 @@ fn fetch(place: &Place, now: &jiff::Zoned, stop: &AtomicBool) -> Result<Counts, 
 }
 
 impl Workspace {
-    /// 前台远程标签所在的项目；本机标签返回 `None`。
-    fn remote_usage_place(&self) -> Option<Place> {
-        let tab = self.active().and_then(|id| self.tab(id))?;
-        Some(tab.remote.as_ref()?.place())
-    }
-
     fn remote_usage_gate(&self, place: &Place) -> Option<ErrorCode> {
         gate(
             self.remote.find_host(&place.plugin_id, &place.host_id),
@@ -164,14 +167,11 @@ impl Workspace {
         )
     }
 
-    /// 每次绘制时调用，只在卡片看得见时才读对方。
+    /// 每次绘制时调用，只在统计卡片或信息栏看得见用量时才读对方。
     pub(super) fn wake_remote_usage(&mut self) {
-        let shown = self.page == Page::Desk
-            && self.is_stats_open()
-            && self.preferences.side_view == super::SideView::Stats
-            && self.prefs.appearance.sidebar.shows_today();
+        let shown = self.wants_daily();
         let target = shown
-            .then(|| self.remote_usage_place())
+            .then(|| self.remote_tab_place())
             .flatten()
             .filter(|place| self.remote_usage_gate(place).is_none());
         self.preferences.remote_usage.aim(target);
@@ -230,7 +230,7 @@ impl Workspace {
 
     /// 前台是远程标签时，返回它的今日用量和要提示的说明；本机标签返回 `None`。
     pub(super) fn remote_project_usage(&self) -> Option<(Option<ProjectUsage>, Option<String>)> {
-        let place = self.remote_usage_place()?;
+        let place = self.remote_tab_place()?;
         let entry = self.preferences.remote_usage.entries.get(&place);
         let error = self
             .remote_usage_gate(&place)
@@ -260,6 +260,68 @@ impl Workspace {
         };
         Some((usage, note))
     }
+
+    /// 信息栏的今日用量（15..=18）：前台是远程标签时，返回对方项目的数值与说明。
+    pub(super) fn remote_daily_metric(&self, id: usize) -> Option<(String, String)> {
+        let place = self.remote_tab_place()?;
+        let (usage, note) = self.remote_project_usage()?;
+        let label = self.labels()[id];
+        let counts = self
+            .preferences
+            .remote_usage
+            .entries
+            .get(&place)
+            .and_then(|entry| entry.counts.as_ref());
+        let tool = match id {
+            17 => Some("claude"),
+            18 => Some("codex"),
+            _ => None,
+        };
+        let total = |tools: &BTreeMap<String, u64>, key| tools.get(key).copied().unwrap_or(0);
+        let amount = match (tool, counts) {
+            (_, None) => None,
+            (Some(key), Some(counts)) => match &counts.tools {
+                Some(tools) => Some(total(tools, key)),
+                None => {
+                    let why = self.t(
+                        "对方版本不支持按工具统计",
+                        "The remote version cannot split usage by tool",
+                    );
+                    return Some(("—".into(), format!("{label}\n{why}")));
+                }
+            },
+            (None, Some(counts)) => Some(
+                counts
+                    .rows
+                    .values()
+                    .flatten()
+                    .fold(0u64, |sum, &n| sum.saturating_add(n)),
+            ),
+        };
+        let partial = if usage.as_ref().is_some_and(|u| u.partial) {
+            self.t("（部分统计）", " (partial)")
+        } else {
+            ""
+        };
+        let scope = self.t(
+            "对方电脑上的当前项目，按本机日期统计，含缓存",
+            "This project on the remote computer, today in local time, including cached tokens",
+        );
+        let (value, full) = match amount {
+            None => ("—".into(), "—".into()),
+            Some(_) if id == 16 => {
+                let cost = usage.map_or_else(|| Pricing::format_usd_e14(0), |usage| usage.cost);
+                (cost.clone(), cost)
+            }
+            Some(n) => (compact_tokens(n), n.to_string()),
+        };
+        let mut tip = format!("{label} · {full}{partial}\n{scope}");
+        if let Some(note) = note {
+            tip.push('\n');
+            tip.push_str(&note);
+        }
+        Some((value, tip))
+    }
 }
 
 #[cfg(test)]
@@ -281,6 +343,7 @@ mod tests {
         Counts {
             sessions: 1,
             rows: BTreeMap::from([("m".into(), [n; 4])]),
+            tools: None,
             partial: false,
         }
     }
@@ -312,6 +375,11 @@ mod tests {
             assert!(answer(json!({ "sessions": 1, "rows": rows })).is_err());
         }
         assert!(answer(json!({})).is_err());
+        let split = json!({ "sessions": 1, "rows": {}, "tools": { "claude": 7 } });
+        let tools = answer(split).unwrap().tools.unwrap();
+        assert_eq!(tools.get("claude"), Some(&7));
+        let huge = json!({ "sessions": 1, "rows": {}, "tools": { "claude": u64::MAX } });
+        assert!(answer(huge).is_err());
     }
 
     #[test]

@@ -1,5 +1,9 @@
 //! `STREAM_TERMINAL`：启动或接回被控端 PTY，并转发输入、输出与控制权。
-use super::{AgentState, hooks, pty, rpc};
+use super::{
+    AgentState, hooks,
+    launch::{self, Launch},
+    pty, rpc,
+};
 use crate::wire;
 use anyhow::Result;
 use clim_plugin_sdk::bridge::{
@@ -17,7 +21,16 @@ pub(super) async fn handle(
 ) -> Result<()> {
     let req: TerminalOpenReq = wire::read_wire_json(&mut stream).await?;
     let read_only = req.read_only || state.device_read_only(device_id.as_deref());
-    let (sess, mut grant) = match open(&state, req, read_only) {
+    let launch = match &req.mode {
+        // 桌面版要问宿主取启动配置，不能占着异步线程等。
+        TerminalOpenMode::Spawn { tool, .. } if !read_only => {
+            let (state, id, tool) = (state.clone(), req.remote_project_id.clone(), tool.clone());
+            tokio::task::spawn_blocking(move || launch::prepare(&state, &id, &tool)).await?
+        }
+        _ => Ok(Launch::default()),
+    };
+    let opened = launch.and_then(|launch| open(&state, req, read_only, launch));
+    let (sess, mut grant) = match opened {
         Ok(opened) => opened,
         Err(error) => {
             wire::write_wire_json(&mut stream, &json!({ "error": error })).await?;
@@ -129,6 +142,7 @@ fn open(
     state: &AgentState,
     req: TerminalOpenReq,
     read_only: bool,
+    mut launch: Launch,
 ) -> Result<(Arc<pty::PtySession>, pty::AttachGrant), RpcError> {
     let (tool, session_id, last_acked_seq) = match req.mode {
         TerminalOpenMode::Attach {
@@ -156,11 +170,11 @@ fn open(
         .find(&req.remote_project_id)
         .map(|p| p.path.clone())
         .ok_or_else(|| RpcError::new(ErrorCode::NotFound, "project not found"))?;
-    let extra_env = if state.admin_endpoint.is_empty() {
-        Vec::new()
-    } else {
-        vec![(hooks::ENV_ADMIN_IPC.into(), state.admin_endpoint.clone())]
-    };
+    if !state.admin_endpoint.is_empty() {
+        launch
+            .env
+            .push((hooks::ENV_ADMIN_IPC.into(), state.admin_endpoint.clone()));
+    }
     let sess = ptys
         .spawn(
             req.remote_project_id,
@@ -168,7 +182,7 @@ fn open(
             tool.unwrap_or_default(),
             req.cols,
             req.rows,
-            extra_env,
+            launch,
         )
         .map_err(|e| RpcError::new(ErrorCode::Internal, format!("{e:#}")))?;
     let grant = sess.attach_with_mode(None, read_only);

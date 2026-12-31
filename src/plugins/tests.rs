@@ -1321,9 +1321,12 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // The desktop host starts plugins with only System32 on PATH.
+        // The desktop host starts plugins with only System32 on PATH; git is added for `git.*`.
         let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
-        agent_cmd.env("PATH", system);
+        let git = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .find(|dir| dir.join("git.exe").is_file())
+            .expect("git is required");
+        agent_cmd.env("PATH", std::env::join_paths([system, git])?);
         agent_cmd.creation_flags(0x0800_0000);
     }
     let _agent = ChildGuard(agent_cmd.spawn()?);
@@ -1830,6 +1833,85 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
             usage.result["rows"],
             serde_json::json!({"gpt-e2e": [20, 5, 10, 0]})
         );
+
+        // 文件、Git、系统状态和项目编辑经真实进程走一遍。
+        let call = |method: &str, params: serde_json::Value, body: &[u8]| -> Result<_> {
+            let reply = place.call(method, params, body, Duration::from_secs(20))?;
+            anyhow::ensure!(
+                reply.result.get("fault").is_none(),
+                "{method}: {}",
+                reply.result
+            );
+            Ok(reply)
+        };
+        let read = call("files.read", serde_json::json!({"path": "hello.txt"}), &[])?;
+        assert_eq!(read.body, b"remote fixture");
+        let save = serde_json::json!({
+            "path": "hello.txt", "revision": read.result["revision"]});
+        call("files.write", save.clone(), b"edited remotely")?;
+        assert_eq!(
+            fs::read(proj_dir.path().join("hello.txt"))?,
+            b"edited remotely"
+        );
+        // 旧修订号不能覆盖新内容，项目外的路径不可读。
+        assert!(call("files.write", save, b"stale").is_err());
+        let outside = serde_json::json!({"path": "../secret"});
+        assert!(call("files.read", outside, &[]).is_err());
+        let made = serde_json::json!({"path": "", "name": "new.txt", "folder": false});
+        call("files.create", made, &[])?;
+        let renamed = serde_json::json!({"path": "new.txt", "name": "note.txt"});
+        call("files.rename", renamed, &[])?;
+        let listed = call("files.list", serde_json::json!({"path": ""}), &[])?;
+        assert!(listed.result.to_string().contains("note.txt"));
+
+        let git = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(proj_dir.path())
+            .status()?;
+        assert!(git.success());
+        let status = call("git.status", serde_json::json!({}), &[])?;
+        let text = format!("{}{}", status.result, String::from_utf8_lossy(&status.body));
+        assert!(text.contains("note.txt"), "{text}");
+        let stats = call("system.stats", serde_json::json!({}), &[])?;
+        assert!(stats.result.to_string().contains("memory"));
+
+        let shown = call("project.get", serde_json::json!({}), &[])?.result;
+        let patch = serde_json::json!({
+            "revision": shown["project"]["revision"],
+            "patch": {"name": "e2e-renamed", "env": {"set": {"E2E_MODE": "e2e-value"}, "keep": []}},
+        });
+        call("project.update", patch, &[])?;
+        let shown = call("project.get", serde_json::json!({}), &[])?.result;
+        assert_eq!(shown["project"]["name"], "e2e-renamed");
+        assert!(shown.to_string().contains("E2E_MODE"));
+        assert!(!shown.to_string().contains("e2e-value"));
+        // 新终端用上项目的环境变量。
+        let (stream, _) = host.open_remote_terminal(
+            &plugin_id,
+            TerminalOpenReq {
+                host_id: host_id.clone(),
+                remote_project_id: remote_project_id.clone(),
+                mode: TerminalOpenMode::Spawn {
+                    tool: "cmd".into(),
+                    resume_native_id: None,
+                },
+                cols: 100,
+                rows: 30,
+                read_only: false,
+            },
+        )?;
+        let (shell, _rx) = crate::terminal::Session::attach_remote_plugin(stream, 1002)?;
+        assert!(shell.input(b"echo [%E2E_MODE%]\r\n".to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text: String = shell.screen().0.iter().map(String::as_str).collect();
+            if text.contains("[e2e-value]") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "project env missing: {text}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        shell.input(b"exit\r\n".to_vec());
     }
 
     // 5b. Normal interactive terminal, reader attach, and writer takeover.

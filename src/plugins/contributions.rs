@@ -130,6 +130,8 @@ impl Shortcut {
 }
 
 pub(crate) const AGENT_ACTIVITY: &str = "host.agentActivity";
+/// 用户是否允许插件替对端设备修改项目树，由宿主保存，插件不能自己声明或改动。
+pub(crate) const PROJECTS_WRITE: &str = "host.projectsWrite";
 
 fn key(s: &str) -> bool {
     (1..=48).contains(&s.len())

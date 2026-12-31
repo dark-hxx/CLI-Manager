@@ -2,16 +2,14 @@
 //! and local Shell/CLI tool probing.
 #![allow(dead_code)]
 pub mod edit;
+pub mod host;
 pub mod rules;
 
 use crate::tls::write_secret_file;
 use anyhow::{Result, bail, ensure};
-use clim_plugin_sdk::{
-    ProjectRef,
-    bridge::{
-        ErrorCode, RpcError,
-        workspace::{RemoteProject, RemoteTool},
-    },
+use clim_plugin_sdk::bridge::{
+    ErrorCode, RpcError,
+    workspace::{RemoteProject, RemoteTool},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -70,6 +68,9 @@ pub struct StoredFolder {
     pub icon: Option<String>,
     #[serde(default)]
     pub color: Option<u32>,
+    /// 桌面版项目树里的目录编号，无界面的被控端没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_folder_id: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -231,43 +232,6 @@ impl ProjectStore {
         self.projects.push(entry.clone());
         self.save()?;
         Ok(entry)
-    }
-
-    /// 让已共享的本机项目跟上本机项目树：名称、所在文件夹、默认工具、图标、颜色和顺序。
-    ///
-    /// 只改本机项目号相同的记录，不新增、不改目录；以本机为准，取消了的图标等也一并清除。
-    /// 这批记录按给定顺序占用它们原有的位置，其余记录不动。返回是否有变化。
-    pub fn follow_host(&mut self, rows: &[ProjectRef]) -> Result<bool, RpcError> {
-        let rank = |p: &StoredProject| {
-            let id = p.host_project_id?;
-            rows.iter().position(|r| r.id == id)
-        };
-        let mut projects = self.projects.clone();
-        let slots: Vec<usize> = (0..projects.len())
-            .filter(|&i| rank(&projects[i]).is_some())
-            .collect();
-        let mut batch: Vec<_> = slots.iter().map(|&i| projects[i].clone()).collect();
-        let mut changed = !batch.is_sorted_by_key(rank);
-        batch.sort_by_key(rank);
-        for project in &mut batch {
-            let Some(row) = rank(project).map(|i| &rows[i]) else {
-                continue;
-            };
-            let clean = |s: &Option<String>, max| s.as_deref().and_then(|s| clean_label(s, max));
-            let name = clean_label(&row.name, 80).unwrap_or_else(|| project.name.clone());
-            changed |= replace(&mut project.name, name);
-            changed |= replace(&mut project.group, clean_group(&row.group));
-            changed |= replace(&mut project.default_tool, clean(&row.tool, 32));
-            changed |= replace(&mut project.icon, clean(&row.icon, 64));
-            changed |= replace(&mut project.color, row.color);
-        }
-        if changed {
-            for (slot, project) in slots.into_iter().zip(batch) {
-                projects[slot] = project;
-            }
-            self.commit(projects, self.folders.clone())?;
-        }
-        Ok(changed)
     }
 
     pub fn clear(&mut self) -> Result<usize> {
@@ -539,6 +503,7 @@ pub fn detect_available_tools() -> Vec<RemoteTool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clim_plugin_sdk::ProjectRef;
 
     #[test]
     fn resolve_blocks_traversal_absolute_and_control_chars() {

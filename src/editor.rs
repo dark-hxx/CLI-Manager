@@ -1,5 +1,6 @@
 mod form;
 pub(crate) mod provider;
+mod remote;
 use crate::{
     find::Line,
     model::{self, Project, Provider, Tool},
@@ -18,6 +19,7 @@ enum Draft {
     Folder(u64),
     Reference { tool: Tool, id: Option<u64> },
     Managed(Box<provider::Form>),
+    Remote(Box<remote::RemoteForm>),
 }
 
 pub struct Editor {
@@ -97,7 +99,12 @@ impl Editor {
         let row = match index {
             2 => 4,
             4 => 5,
-            3 if self.tool.is_some() || self.startup_visible() => 6,
+            3 if self.tool.is_some()
+                || self.startup_visible()
+                || matches!(self.draft, Draft::Remote(_)) =>
+            {
+                6
+            }
             3 => 5,
             n => n,
         };
@@ -515,6 +522,10 @@ impl Workspace {
             self.check_project(editor, cx);
             return;
         }
+        if matches!(editor.draft, Draft::Remote(_)) {
+            self.submit_remote(editor, cx);
+            return;
+        }
         if let Err(error) = self.apply_edit(&editor, cx) {
             editor.error = Some(error);
             self.editor = Some(editor);
@@ -533,7 +544,9 @@ impl Workspace {
         }
         let missing = lang.t("此项已不存在", "This item no longer exists");
         match editor.draft {
-            Draft::New | Draft::Project { .. } | Draft::Managed(_) => return Err(missing.into()),
+            Draft::New | Draft::Project { .. } | Draft::Managed(_) | Draft::Remote(_) => {
+                return Err(missing.into());
+            }
             Draft::Folder(id) => {
                 self.prefs
                     .edit_folder(id, name, editor.parent, editor.color)
@@ -645,7 +658,8 @@ impl Workspace {
             return;
         };
         let terminal = editor.terminal();
-        if terminal && key.modifiers.control && name == "s" && editor.pending.is_none() {
+        let saves = terminal || matches!(editor.draft, Draft::Remote(_));
+        if saves && key.modifiers.control && name == "s" && editor.pending.is_none() {
             self.submit_editor(cx);
             return;
         }
@@ -663,7 +677,15 @@ impl Workspace {
             }
         }
         match name {
-            "escape" => self.reset_input(),
+            "escape" => {
+                let closed = match &mut editor.draft {
+                    Draft::Remote(form) => form.close_browse(),
+                    _ => false,
+                };
+                if !closed {
+                    self.reset_input();
+                }
+            }
             _ if editor.pending.is_some() => return,
             "tab" => {
                 let indices: &[usize] = match editor.draft {
@@ -672,6 +694,8 @@ impl Workspace {
                     Draft::New | Draft::Project { .. } => &[0, 1, 3],
                     Draft::Folder(_) => &[0],
                     Draft::Reference { .. } => &[0, 1],
+                    Draft::Remote(ref form) if form.has_tool() => &[0, 1, 2, 3],
+                    Draft::Remote(_) => &[0, 1, 4, 3],
                     Draft::Managed(_) => return,
                 };
                 let current = indices.iter().position(|i| *i == editor.index).unwrap_or(0);

@@ -63,6 +63,7 @@ pub struct Preferences {
     pub(super) daily_refresh: Option<async_channel::Sender<()>>,
     pub(super) daily_wanted: bool,
     pub(super) remote_usage: super::remote_usage::RemoteUsage,
+    pub(super) remote_stats: super::remote_stats::RemoteStats,
     pub(super) quota: super::quota_bar::QuotaBar,
     pub(super) events: Vec<Notice>,
 }

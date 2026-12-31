@@ -5,6 +5,7 @@ mod hook_light;
 pub(crate) mod picker;
 mod pinned;
 mod remote;
+pub(crate) mod remote_edit;
 mod remote_menu;
 pub(crate) mod sidebar;
 use crate::{
@@ -30,8 +31,8 @@ pub struct TreeEdit {
     pub(crate) tab: Option<u64>,
     rename: Option<u64>,
     parent: Option<u64>,
-    /// 正在改名的远程主机：插件和主机编号。
-    pub(crate) remote: Option<(String, String)>,
+    /// 正在行内编辑的远程主机、目录或项目。
+    pub(crate) remote: Option<remote_edit::RemoteEdit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -400,9 +401,9 @@ impl Workspace {
             return;
         };
         let name = draft.line.query.trim().to_owned();
-        if let Some((plugin_id, host_id)) = draft.remote {
+        if let Some(edit) = draft.remote {
             self.preedit.clear();
-            self.remote_rename_host(plugin_id, host_id, name, cx);
+            self.save_remote_edit(edit, name, cx);
             cx.notify();
             return;
         }
