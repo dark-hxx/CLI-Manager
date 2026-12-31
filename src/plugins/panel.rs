@@ -853,6 +853,7 @@ impl Workspace {
                 }
                 ui.monitor_plugins(cx);
                 ui.sync_remote_bridges(cx);
+                ui.resume_popup_pick(cx);
                 cx.notify();
             });
         })

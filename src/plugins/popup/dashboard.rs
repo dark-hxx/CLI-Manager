@@ -20,7 +20,7 @@ pub(super) struct Board {
 }
 
 impl Row {
-    fn item(&self) -> Option<&str> {
+    pub(super) fn item(&self) -> Option<&str> {
         match &self.pick {
             Pick::Panel(a) => Some(&a.id),
             Pick::More(actions) => actions.first().map(|a| a.id.as_str()),
@@ -37,6 +37,21 @@ impl Row {
 }
 
 impl Board {
+    /// 控件所在记录行的名称和内容。行内编号只是序号，刷新后可能换成另一条记录。
+    pub(super) fn record(&self, id: &str) -> Option<(&str, &str)> {
+        self.sections
+            .iter()
+            .filter_map(|s| s.details.as_ref())
+            .flat_map(|d| &d.rows)
+            .find(|row| row.action.as_deref() == Some(id) || row.inline.iter().any(|i| i == id))
+            .map(|row| (row.label.as_str(), row.value.as_str()))
+    }
+
+    /// 常驻表单里的字段。信息行和记录行里的输入框提交后立即生效，不算在内。
+    pub(super) fn is_form(&self, id: &str) -> bool {
+        self.record(id).is_none()
+    }
+
     pub(super) fn reveal(&self, i: usize) {
         self.reveal.set(Some(i))
     }
@@ -766,7 +781,7 @@ impl Workspace {
                             .bg(rgb(p.panel))
                             .border_1()
                             .border_color(rgb(p.blue))
-                            .child(self.line_field(eline, &placeholder, p, cx))
+                            .child(self.text_input(self.line_input(eline, &placeholder), p, cx))
                             .child(
                                 p.primary(("inline-submit", ei))
                                     .h(px(28.))
