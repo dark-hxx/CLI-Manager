@@ -2,7 +2,7 @@
 
 > **兼容性**：1.5.8 起使用独立目录 plugin-store-v2（索引封套仍是 schema 1）。旧版 plugin-store-v1 不更新、不覆盖。新版首次发布对照旧版签名快照，序号必须递增且保留所有撤销记录；后续对照新版目录。现有工作流的 bootstrap 输入仅用于首次部署目标目录；本机签名流程中 Actions 的 publish、bootstrap 均保持关闭。
 
-仓库 `dark-hxx/CLI-Manager` 的 `clim-gpui` 分支负责源码审核和工作流。插件市场通过单独指定的 GitHub 仓库发布 Releases，不需要后台服务，也不在上游或目标仓库运行工作流。修改桌面端市场来源不会更改发布目标。
+在需要运行审核的仓库设置 Actions 仓库变量 `GPUI_CI_ENABLED=true`（未设置时跳过桌面及插件检查）。需要签名发布的仓库还必须单独设置 `PLUGIN_SOURCE_REPOSITORY=owner/name`，要求与工作流所在仓库完全对应。该仓库的 `clim-gpui` 分支负责源码审核和工作流。插件市场通过单独指定的 GitHub 仓库发布 Releases，不需要后台服务，也不在上游或目标仓库运行工作流。修改桌面端市场来源不会更改发布目标。
 
 ## 发布目标与迁移
 

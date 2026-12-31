@@ -1,7 +1,7 @@
 use crate::{
     files::markdown_blocks,
     model::Language,
-    online::{GITHUB_LATEST_RELEASE_URL, ReleaseFetchError, release_get},
+    online::{RELEASE_PAGE_SIZE, RELEASE_PAGES, ReleaseFetchError, release_get, release_page},
     style::*,
     workspace::Workspace,
 };
@@ -12,10 +12,23 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-const REPOSITORY_URL: &str = "https://github.com/dark-hxx/CLI-Manager";
-const MANUAL_URL: &str = "https://github.com/dark-hxx/CLI-Manager/blob/master/docs/%E5%8A%9F%E8%83%BD%E6%B8%85%E5%8D%95.md";
-const AUTHOR_URL: &str = "https://github.com/dark-hxx";
-const RELEASES_URL: &str = "https://github.com/dark-hxx/CLI-Manager/releases";
+const REPOSITORY_URL: &str = concat!("https://github.com/", env!("CLI_MANAGER_REPOSITORY"));
+const MANUAL_URL: &str = concat!(
+    "https://github.com/",
+    env!("CLI_MANAGER_REPOSITORY"),
+    "/blob/",
+    env!("CLI_MANAGER_BRANCH"),
+    "/docs/%E5%8A%9F%E8%83%BD%E6%B8%85%E5%8D%95.md"
+);
+const AUTHOR_URL: &str = concat!("https://github.com/", env!("CLI_MANAGER_AUTHOR"));
+const CHANNEL: &str = env!("CLI_MANAGER_CHANNEL");
+const RELEASES_URL: &str = concat!(
+    "https://github.com/",
+    env!("CLI_MANAGER_REPOSITORY"),
+    "/releases?q=",
+    env!("CLI_MANAGER_CHANNEL"),
+    "-v"
+);
 const MAX_RELEASE_NOTES_CHARS: usize = 1200;
 const MAX_RELEASE_BYTES: usize = 512 * 1024;
 
@@ -88,8 +101,8 @@ impl UpdateError {
                 "Global proxy settings or credentials are invalid. Check proxy settings and retry.",
             ),
             Self::ManifestUnavailable => ui.t(
-                "当前渠道暂无可用的主程序正式版，请稍后重试或查看发布页。",
-                "No stable desktop release available. Try again later or check Releases.",
+                "未找到当前渠道的 GPUI 版本，请查看发布页。",
+                "No matching GPUI release found. Try again later or check Releases.",
             ),
             Self::RateLimited => ui.t(
                 "请求过于频繁（GitHub API 限流），请稍后重试或查看 Release 页面。",
@@ -103,7 +116,7 @@ impl UpdateError {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolveFailure {
     Cancelled,
     Error(UpdateError),
@@ -208,17 +221,19 @@ fn format_date(date: Option<jiff::civil::Date>, raw: &str, lang: Language) -> St
     raw.trim().to_owned()
 }
 
-fn parse_github_release(bytes: &[u8]) -> Result<RawRelease, ()> {
-    let doc: GithubRelease = serde_json::from_slice(bytes).map_err(|_| ())?;
-    if doc.draft || doc.prerelease || doc.tag_name.trim() != doc.tag_name {
+fn parse_github_release(doc: GithubRelease, channel: &str) -> Result<RawRelease, ()> {
+    let preview = channel == "gpui-preview";
+    let tag = doc
+        .tag_name
+        .strip_prefix(channel)
+        .and_then(|tag| tag.strip_prefix("-v"))
+        .ok_or(())?;
+    let version = semver::Version::parse(tag).map_err(|_| ())?;
+    if doc.draft || doc.prerelease != preview || (!preview && !version.pre.is_empty()) {
         return Err(());
     }
-    let version = parse_semver(&doc.tag_name).ok_or(())?;
-    if !version.pre.is_empty() {
-        return Err(());
-    }
-    // Derive the link from the validated SemVer tag, never from release metadata.
-    let release_url = format!("{RELEASES_URL}/tag/{}", doc.tag_name);
+    // Do not follow html_url or download links supplied by the response.
+    let release_url = format!("{REPOSITORY_URL}/releases/tag/{}", doc.tag_name);
     Ok(RawRelease {
         version,
         raw_date: doc.published_at.unwrap_or_default().trim().to_owned(),
@@ -265,21 +280,42 @@ fn resolve_update_with<F>(
 where
     F: FnMut(&str) -> Result<Vec<u8>, FetchFailure>,
 {
-    if !current_flag() {
-        return Err(ResolveFailure::Cancelled);
+    let missing = ResolveFailure::Error(UpdateError::ManifestUnavailable);
+    let mut newest: Option<RawRelease> = None;
+    for page in 1..=RELEASE_PAGES {
+        if !current_flag() {
+            return Err(ResolveFailure::Cancelled);
+        }
+        let response = fetch(&release_page(page));
+        if !current_flag() {
+            return Err(ResolveFailure::Cancelled);
+        }
+        let bytes = match response {
+            Ok(bytes) => bytes,
+            Err(failure) => {
+                return Err(ResolveFailure::Error(
+                    map_fetch_failure(failure).map_err(|()| ResolveFailure::Cancelled)?,
+                ));
+            }
+        };
+        let docs: Vec<GithubRelease> = serde_json::from_slice(&bytes).map_err(|_| missing)?;
+        let count = docs.len();
+        for doc in docs {
+            if let Ok(raw) = parse_github_release(doc, CHANNEL)
+                && newest
+                    .as_ref()
+                    .is_none_or(|old| raw.version.cmp_precedence(&old.version).is_gt())
+            {
+                newest = Some(raw);
+            }
+        }
+        if count < RELEASE_PAGE_SIZE {
+            break;
+        }
     }
-    let response = fetch(GITHUB_LATEST_RELEASE_URL);
-    if !current_flag() {
-        return Err(ResolveFailure::Cancelled);
-    }
-    match response {
-        Ok(bytes) => parse_github_release(&bytes)
-            .map(|raw| evaluate_release(current, raw))
-            .map_err(|()| ResolveFailure::Error(UpdateError::ManifestUnavailable)),
-        Err(failure) => Err(ResolveFailure::Error(
-            map_fetch_failure(failure).map_err(|()| ResolveFailure::Cancelled)?,
-        )),
-    }
+    newest
+        .map(|raw| evaluate_release(current, raw))
+        .ok_or(missing)
 }
 
 fn about_subsurface(p: Theme) -> u32 {
@@ -533,7 +569,11 @@ impl Workspace {
             .flex_none()
             .gap(px(7.))
             .child(section_header(
-                self.t("应用更新", "App Updates"),
+                if CHANNEL == "gpui-preview" {
+                    self.t("GPUI 预览版更新", "GPUI Preview Updates")
+                } else {
+                    self.t("GPUI 正式版更新", "GPUI Stable Updates")
+                },
                 p,
                 Some(version_chip(env!("CARGO_PKG_VERSION"), p)),
             ))
@@ -780,7 +820,7 @@ impl Workspace {
                                 .flex_wrap()
                                 .gap(px(8.))
                                 .child(
-                                    text("hxx / dark-hxx", 13., p.text)
+                                    text(env!("CLI_MANAGER_AUTHOR"), 13., p.text)
                                         .font_weight(FontWeight::MEDIUM),
                                 )
                                 .child(
@@ -876,61 +916,67 @@ mod tests {
         assert_eq!(parse_semver("vv1.5.5"), None);
         assert_eq!(parse_semver("invalid"), None);
 
-        let newer = parse_github_release(
-            br#"{"tag_name":"V1.5.5","published_at":"2026-12-24T00:00:00Z","body":"- Added feature\n- [link](https://example.org)"}"#,
-        )
-        .unwrap();
-        let info = evaluate_release(&current, newer).unwrap();
+        let parse = |tag: &str| {
+            parse_github_release(serde_json::from_value(serde_json::json!({
+            "tag_name":tag, "published_at":"2026-12-24T00:00:00Z","body":"- Added feature\n- [link](https://example.org)", "html_url":"https://evil.example"
+        })).unwrap(),"gpui").unwrap()
+        };
+        let info = evaluate_release(&current, parse("gpui-v1.5.5")).unwrap();
         assert_eq!(info.version, "1.5.5");
         assert_eq!(
             info.release_url,
-            "https://github.com/dark-hxx/CLI-Manager/releases/tag/V1.5.5"
+            format!("{REPOSITORY_URL}/releases/tag/gpui-v1.5.5")
         );
         assert_eq!(info.notes_blocks.len(), 2);
-
-        let same = parse_github_release(br#"{"tag_name":"1.5.4"}"#).unwrap();
-        assert!(evaluate_release(&current, same).is_none());
-
-        let older = parse_github_release(br#"{"tag_name":"1.5.3"}"#).unwrap();
-        assert!(evaluate_release(&current, older).is_none());
+        assert!(evaluate_release(&current, parse("gpui-v1.5.4")).is_none());
+        assert!(evaluate_release(&current, parse("gpui-v1.5.3")).is_none());
     }
 
     #[test]
-    fn github_release_rejects_drafts_and_untrusted_release_urls() {
-        assert!(parse_github_release(br#"{"tag_name":"V1.5.5","draft":true}"#).is_err());
-        let untrusted = parse_github_release(
-            br#"{"tag_name":"V1.5.5","html_url":"https://evil.example/dark-hxx/CLI-Manager/releases/tag/V1.5.5"}"#,
-        )
-        .unwrap();
+    fn channels_are_disjoint_and_no_release_is_not_up_to_date() {
+        for (tag, draft, pre, stable, preview) in [
+            ("v90.0.0", false, false, false, false),
+            ("gpui-v2.0.0", true, false, false, false),
+            ("gpui-v2.0.0", false, true, false, false),
+            ("gpui-v2.0.0-beta", false, false, false, false),
+            ("gpui-v2.0.0", false, false, true, false),
+            ("gpui-preview-v2.0.0-beta", false, true, false, true),
+            ("gpui-preview-v2.0.0", false, false, false, false),
+            ("gpui-v2.0.0/other", false, false, false, false),
+        ] {
+            for (channel, expected) in [("gpui", stable), ("gpui-preview", preview)] {
+                let doc = serde_json::from_value(
+                    serde_json::json!({"tag_name":tag, "draft":draft, "prerelease":pre}),
+                )
+                .unwrap();
+                assert_eq!(
+                    parse_github_release(doc, channel).is_ok(),
+                    expected,
+                    "{tag}"
+                );
+            }
+        }
         assert_eq!(
-            untrusted.release_url,
-            "https://github.com/dark-hxx/CLI-Manager/releases/tag/V1.5.5"
-        );
-        let trusted = parse_github_release(
-            br#"{"tag_name":"v1.5.5","html_url":"https://github.com/dark-hxx/CLI-Manager/releases/tag/v1.5.5"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            trusted.release_url,
-            "https://github.com/dark-hxx/CLI-Manager/releases/tag/v1.5.5"
+            resolve_update_with(&semver::Version::new(1, 0, 0), &|| true, |_| Ok(
+                br#"[{"tag_name":"v90.0.0"}]"#.to_vec()
+            ))
+            .err(),
+            Some(ResolveFailure::Error(UpdateError::ManifestUnavailable))
         );
     }
 
     #[test]
-    fn desktop_release_uses_only_the_personal_stable_channel() {
+    fn desktop_release_selects_newest_on_matching_channel() {
         let current = parse_semver("1.5.4").unwrap();
         let mut calls = Vec::new();
         let found = resolve_update_with(&current, &|| true, |url| {
             calls.push(url.to_owned());
-            Ok(br#"{"tag_name":"v1.5.6","body":"Hello"}"#.to_vec())
-        })
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            calls,
-            ["https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest"]
-        );
-        assert_eq!(found.version, "1.5.6");
+            if calls.len() == 1 {return Ok(serde_json::to_vec(&vec![serde_json::json!({"tag_name":"v90.0.0"});RELEASE_PAGE_SIZE]).unwrap());}
+            let releases = ["1.5.5","1.5.7","1.5.6"].map(|v| serde_json::json!({"tag_name":format!("{CHANNEL}-v{v}"),"prerelease":CHANNEL=="gpui-preview"}));
+            Ok(serde_json::to_vec(&releases).unwrap())
+        }).unwrap().unwrap();
+        assert_eq!(calls, [release_page(1), release_page(2)]);
+        assert_eq!(found.version, "1.5.7");
         for (failure, expected) in [
             (FetchFailure::ProxyInvalid, UpdateError::ProxyInvalid),
             (
@@ -942,14 +988,6 @@ mod tests {
         ] {
             let result = resolve_update_with(&current, &|| true, |_| Err(failure));
             assert_eq!(result.err(), Some(ResolveFailure::Error(expected)));
-        }
-        for raw in [
-            r#"{"tag_name":"plugins-51950643819-1"}"#,
-            r#"{"tag_name":"plugin-store-v1"}"#,
-            r#"{"tag_name":"v2.0.0","prerelease":true}"#,
-            r#"{"tag_name":"v2.0.0-beta"}"#,
-        ] {
-            assert!(parse_github_release(raw.as_bytes()).is_err());
         }
         assert_eq!(
             resolve_update_with(&current, &|| false, |_| panic!()).err(),

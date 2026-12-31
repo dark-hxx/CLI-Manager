@@ -49,8 +49,12 @@ const RELEASES: &str = "https://github.com/demo/store/releases/download/";
 const MARKET_INDEX: &str = "plugin-store-v2/index.json";
 
 pub(crate) const MAX_LOCATION: usize = 16 * 1024;
-pub(crate) const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest";
+pub(crate) const RELEASE_PAGES: u8 = 5;
+pub(crate) const RELEASE_PAGE_SIZE: usize = 10;
+pub(crate) fn release_page(page: u8) -> String {
+    let repo = env!("CLI_MANAGER_REPOSITORY");
+    format!("https://api.github.com/repos/{repo}/releases?per_page={RELEASE_PAGE_SIZE}&page={page}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReleaseFetchError {
@@ -62,10 +66,9 @@ pub(crate) enum ReleaseFetchError {
 }
 
 fn release_accept(raw: &str) -> Option<&'static str> {
-    match raw {
-        GITHUB_LATEST_RELEASE_URL => Some("application/vnd.github+json"),
-        _ => None,
-    }
+    (1..=RELEASE_PAGES)
+        .any(|page| raw == release_page(page))
+        .then_some("application/vnd.github+json")
 }
 
 fn classify_release_error(error: &anyhow::Error, current: &dyn Fn() -> bool) -> ReleaseFetchError {
@@ -491,6 +494,10 @@ fn rejects_unsafe_downloads_or_cancelled_requests_before_connecting() {
 #[test]
 fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
     for invalid in [
+        &release_page(0),
+        &release_page(RELEASE_PAGES + 1),
+        &format!("{}&x=1", release_page(1)),
+        "https://api.github.com/repos/dark-hxx/CLI-Manager/releases/latest",
         "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json",
         "https://api.github.com/repos/dark-hxx/CLI-Manager-plugins/releases/latest",
         "https://github.bwm.de5.net/CLI-Manager/releases/latest/latest.json?x=1",
@@ -507,13 +514,13 @@ fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
         );
     }
     assert_eq!(
-        release_get(&Default::default(), GITHUB_LATEST_RELEASE_URL, 0, &|| true).unwrap_err(),
+        release_get(&Default::default(), &release_page(1), 0, &|| true).unwrap_err(),
         ReleaseFetchError::InvalidEndpoint
     );
     assert_eq!(
         release_get(
             &Default::default(),
-            GITHUB_LATEST_RELEASE_URL,
+            &release_page(1),
             512 * 1024 + 1,
             &|| true
         )
@@ -521,42 +528,26 @@ fn release_get_only_allows_exact_update_endpoints_and_maps_status() {
         ReleaseFetchError::InvalidEndpoint
     );
     assert_eq!(
-        release_get(
-            &Default::default(),
-            GITHUB_LATEST_RELEASE_URL,
-            1024,
-            &|| false
-        )
-        .unwrap_err(),
+        release_get(&Default::default(), &release_page(1), 1024, &|| false).unwrap_err(),
         ReleaseFetchError::Cancelled
     );
 
-    let data = release_transfer(
-        GITHUB_LATEST_RELEASE_URL,
-        64,
-        &|| true,
-        |url, accept, _, _| {
-            assert_eq!(url.as_str(), GITHUB_LATEST_RELEASE_URL);
-            assert_eq!(accept, "application/vnd.github+json");
-            Ok(Zeroizing::new(br#"{"version":"1.5.5"}"#.to_vec()))
-        },
-    )
+    let data = release_transfer(&release_page(1), 64, &|| true, |url, accept, _, _| {
+        assert_eq!(url.as_str(), &release_page(1));
+        assert_eq!(accept, "application/vnd.github+json");
+        Ok(Zeroizing::new(br#"{"version":"1.5.5"}"#.to_vec()))
+    })
     .unwrap();
     assert_eq!(data, br#"{"version":"1.5.5"}"#);
 
-    let err = release_transfer(
-        GITHUB_LATEST_RELEASE_URL,
-        64,
-        &|| true,
-        |_, accept, _, _| {
-            assert_eq!(accept, "application/vnd.github+json");
-            anyhow::bail!("Request failed (HTTP 429)")
-        },
-    )
+    let err = release_transfer(&release_page(1), 64, &|| true, |_, accept, _, _| {
+        assert_eq!(accept, "application/vnd.github+json");
+        anyhow::bail!("Request failed (HTTP 429)")
+    })
     .unwrap_err();
     assert_eq!(err, ReleaseFetchError::HttpStatus(429));
 
-    let err = release_transfer(GITHUB_LATEST_RELEASE_URL, 4, &|| true, |_, _, _, _| {
+    let err = release_transfer(&release_page(1), 4, &|| true, |_, _, _, _| {
         Ok(Zeroizing::new(vec![1, 2, 3, 4, 5]))
     })
     .unwrap_err();

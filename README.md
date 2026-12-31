@@ -115,7 +115,7 @@ CLI-Manager 是一款基于 **Rust + GPUI** 构建的多项目 AI CLI 原生桌�
 
 ### 方式一：下载发行版
 
-前往 [GitHub Releases](https://github.com/dark-hxx/CLI-Manager/releases/latest) 获取最新 Windows x64 安装包或便携包，版本变更请参阅 [更新记录](CHANGELOG.md)。
+请在 [GPUI 正式版](https://github.com/dark-hxx/CLI-Manager/releases?q=gpui-v) 中选择 `gpui-v` 标签的 Windows x64 安装包或便携包；没有对应发行时可从本分支构建，请勿安装原版替代。见[更新记录](CHANGELOG.md)。
 
 ### 方式二：从源码运行
 
