@@ -4,6 +4,7 @@ use super::*;
 use std::io::{Seek, SeekFrom};
 
 const RECORD: &str = ".cli-manager-core.dpapi";
+const LEGACY_RECORD: &str = ".fardock-core.dpapi";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +69,12 @@ pub(super) fn load(folder: &Path, version: &str) -> Result<String> {
 fn read(folder: &Path, version: &str) -> Result<Receipt> {
     directory(folder)?;
     let mut blob = vec![];
-    locked(&folder.join(RECORD), 4096)
+    // Only an absent record permits a legacy read, not invalid data or a link.
+    let mut path = folder.join(RECORD);
+    if !exists(&path)? {
+        path = folder.join(LEGACY_RECORD);
+    }
+    locked(&path, 4096)
         .context(UNVERIFIED)?
         .read_to_end(&mut blob)?;
     let receipt: Receipt = serde_json::from_slice(&crate::core::crypt(blob, false)?)?;
@@ -80,6 +86,27 @@ fn read(folder: &Path, version: &str) -> Result<Receipt> {
         UNVERIFIED
     );
     Ok(receipt)
+}
+
+#[test]
+fn legacy_receipt_requires_matching_release_and_never_masks_invalid_record() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let receipt = Receipt {
+        release: "test.7".into(),
+        archive_sha256: "a".repeat(64),
+        server_sha256: "b".repeat(64),
+    };
+    let blob = crate::core::crypt(serde_json::to_vec(&receipt)?, true)?;
+    fs::write(dir.join(LEGACY_RECORD), &blob)?;
+    assert_eq!(load(dir, "test.7")?, receipt.server_sha256);
+    assert_eq!(archive(dir, "test.7")?, receipt.archive_sha256);
+    assert!(load(dir, "test.8").is_err());
+    assert!(!dir.join(RECORD).exists());
+    fs::write(dir.join(RECORD), b"invalid")?;
+    assert!(load(dir, "test.7").is_err());
+    assert_eq!(fs::read(dir.join(LEGACY_RECORD))?, blob);
+    Ok(())
 }
 
 #[test]
