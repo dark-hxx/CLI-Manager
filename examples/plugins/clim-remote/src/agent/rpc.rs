@@ -2,6 +2,7 @@
 //!
 //! 权限只在这里判断，主控端的按钮置灰只是提示。新增方法时先给出 [`Access`]，
 //! 没有声明的方法一律拒绝。
+mod project;
 mod telemetry;
 #[cfg(test)]
 pub mod testing;
@@ -80,6 +81,12 @@ const GROUPS: &[Group] = &[
         feature: None,
         access: telemetry::access,
         call: telemetry::call,
+    },
+    Group {
+        prefix: "project.",
+        feature: Some("projects.v1"),
+        access: project::access,
+        call: project::call,
     },
     #[cfg(test)]
     Group {

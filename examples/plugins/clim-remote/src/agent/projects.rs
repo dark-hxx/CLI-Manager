@@ -1,7 +1,10 @@
 //! Whitelist project registry (`projects.json`), strict path containment,
 //! and local Shell/CLI tool probing.
 #![allow(dead_code)]
+pub mod edit;
+pub mod rules;
 
+use crate::tls::write_secret_file;
 use anyhow::{Result, bail, ensure};
 use clim_plugin_sdk::bridge::{
     ErrorCode, RpcError,
@@ -9,11 +12,13 @@ use clim_plugin_sdk::bridge::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
+    collections::BTreeMap,
+    ffi::OsStr,
+    fmt, fs,
     path::{Component, Path, PathBuf},
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredProject {
     pub id: String,
@@ -29,44 +34,81 @@ pub struct StoredProject {
     pub icon: Option<String>,
     #[serde(default)]
     pub color: Option<u32>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub shell: Option<String>,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default)]
+    pub startup_cmd: String,
+    #[serde(default)]
+    pub env: EnvVars,
+}
+
+/// 环境变量的值只写进本机的 `projects.json`，与宿主保存项目环境变量的方式相同：
+/// 明文、限当前用户读取，并拒绝疑似凭据的变量名。调试输出只显示变量名。
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EnvVars(pub BTreeMap<String, String>);
+
+impl fmt::Debug for EnvVars {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredFolder {
+    /// 从顶层开始的逐级名称。
+    pub path: Vec<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub color: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct ProjectFile {
     projects: Vec<StoredProject>,
+    /// 旧文件没有这一项，目录由项目的 `group` 推出。
+    #[serde(default)]
+    folders: Vec<StoredFolder>,
 }
 
 pub struct ProjectStore {
     file: PathBuf,
     projects: Vec<StoredProject>,
+    folders: Vec<StoredFolder>,
+    /// 修订号里掺入的随机数，主控端无法据此猜出环境变量的值。
+    salt: [u8; 16],
 }
 
 impl ProjectStore {
     pub fn load(data_dir: &Path) -> Result<Self> {
         let file = data_dir.join("projects.json");
-        let projects = if file.exists() {
-            let parsed: ProjectFile = serde_json::from_slice(&fs::read(&file)?)?;
-            parsed.projects
+        let parsed: ProjectFile = if file.exists() {
+            serde_json::from_slice(&fs::read(&file)?)?
         } else {
-            Vec::new()
+            ProjectFile::default()
         };
-        Ok(Self { file, projects })
+        Ok(Self {
+            file,
+            projects: parsed.projects,
+            folders: parsed.folders,
+            salt: *uuid::Uuid::new_v4().as_bytes(),
+        })
     }
 
     fn save(&self) -> Result<()> {
-        if let Some(parent) = self.file.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = self.file.with_extension("tmp");
-        let bytes = serde_json::to_vec_pretty(&ProjectFile {
-            projects: self.projects.clone(),
-        })?;
-        fs::write(&tmp, bytes)?;
-        if self.file.exists() {
-            fs::remove_file(&self.file)?;
-        }
-        fs::rename(&tmp, &self.file)?;
-        Ok(())
+        write_file(
+            &self.file,
+            &ProjectFile {
+                projects: self.projects.clone(),
+                folders: self.folders.clone(),
+            },
+        )
     }
 
     pub fn list(&self) -> &[StoredProject] {
@@ -120,16 +162,11 @@ impl ProjectStore {
         let canonical = validate_project_dir(raw_dir, allow_root)?;
         let clean_group: Vec<String> = group
             .into_iter()
-            .map(|g| sanitize_label(&g, 80))
-            .filter(|g| !g.is_empty() && g != "project")
-            .take(8)
+            .filter_map(|g| clean_label(&g, rules::MAX_FOLDER_NAME))
+            .take(rules::MAX_FOLDER_DEPTH)
             .collect();
-        let clean_tool = default_tool
-            .map(|t| sanitize_label(&t, 32))
-            .filter(|t| !t.is_empty() && t != "project");
-        let clean_icon = icon
-            .map(|i| sanitize_label(&i, 64))
-            .filter(|i| !i.is_empty() && i != "project");
+        let clean_tool = default_tool.and_then(|t| clean_label(&t, 32));
+        let clean_icon = icon.and_then(|i| clean_label(&i, 64));
         // 本机可以有多个项目共用一个目录，它们各自的名称和文件夹都要保留。
         // 只有没带本机项目号的旧记录才按目录认领，命令行添加也仍按目录去重。
         let same_dir = |owner: Option<Option<u64>>| {
@@ -174,15 +211,15 @@ impl ProjectStore {
             }
             return Ok(out);
         }
-        ensure!(self.projects.len() < 512, "project limit (512) reached");
-        let display_name = name.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| {
-            canonical
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| canonical.display().to_string())
-        });
+        ensure!(
+            self.projects.len() < MAX_PROJECTS,
+            "project limit ({MAX_PROJECTS}) reached"
+        );
+        let display_name = name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| dir_name(&canonical));
         let entry = StoredProject {
-            id: format!("p-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+            id: new_id(),
             name: sanitize_label(&display_name, 80),
             path: canonical,
             host_project_id,
@@ -190,6 +227,7 @@ impl ProjectStore {
             default_tool: clean_tool,
             icon: clean_icon,
             color,
+            ..StoredProject::default()
         };
         self.projects.push(entry.clone());
         self.save()?;
@@ -216,8 +254,9 @@ impl ProjectStore {
 
     pub fn clear(&mut self) -> Result<usize> {
         let removed = self.projects.len();
-        if removed > 0 {
+        if removed > 0 || !self.folders.is_empty() {
             self.projects.clear();
+            self.folders.clear();
             self.save()?;
         }
         Ok(removed)
@@ -245,30 +284,52 @@ impl ProjectStore {
                 available_tools: tools.clone(),
                 active_sessions: Vec::new(),
                 group: p.group.clone(),
-                default_tool: p.default_tool.clone(),
+                default_tool: p.default_tool.clone().or_else(|| p.shell.clone()),
                 icon: p.icon.clone(),
                 color: p.color,
-                pinned: false,
+                pinned: p.pinned,
             })
             .collect()
     }
 }
 
-fn sanitize_label(s: &str, max_bytes: usize) -> String {
+const MAX_PROJECTS: usize = 512;
+
+fn new_id() -> String {
+    format!("p-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])
+}
+
+fn write_file(file: &Path, data: &ProjectFile) -> Result<()> {
+    write_secret_file(file, &serde_json::to_vec_pretty(data)?)
+}
+
+/// 命令行和管理通道显示的记录：环境变量只列名称。
+pub fn redacted(project: &StoredProject) -> serde_json::Value {
+    let mut row = serde_json::to_value(project).unwrap_or_default();
+    row["env"] = project.env.0.keys().cloned().collect();
+    row
+}
+
+fn dir_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| strip_win_verbatim(path))
+}
+
+fn clean_label(s: &str, max_bytes: usize) -> Option<String> {
     let clean: String = s.chars().filter(|c| !c.is_control()).collect();
-    let trimmed = clean.trim();
     let mut out = String::new();
-    for ch in trimmed.chars() {
+    for ch in clean.trim().chars() {
         if out.len() + ch.len_utf8() > max_bytes {
             break;
         }
         out.push(ch);
     }
-    if out.is_empty() {
-        "project".into()
-    } else {
-        out
-    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn sanitize_label(s: &str, max_bytes: usize) -> String {
+    clean_label(s, max_bytes).unwrap_or_else(|| "project".into())
 }
 
 pub fn strip_win_verbatim(path: &Path) -> String {
@@ -342,15 +403,12 @@ pub fn resolve_inside_project(root: &Path, rel: &str) -> Result<PathBuf, RpcErro
     Ok(canon_target)
 }
 
-fn find_in_path(bin: &str) -> bool {
-    let Some(path_var) = crate::user_env::path() else {
-        return false;
-    };
+fn find_in_path(path: &OsStr, bin: &str) -> bool {
     #[cfg(windows)]
     let exts = ["exe", "cmd", "bat"];
     #[cfg(not(windows))]
     let exts = [""];
-    for dir in std::env::split_paths(&path_var) {
+    for dir in std::env::split_paths(path) {
         for ext in exts {
             let candidate = if ext.is_empty() {
                 dir.join(bin)
@@ -366,17 +424,20 @@ fn find_in_path(bin: &str) -> bool {
 }
 
 pub fn detect_available_tools() -> Vec<RemoteTool> {
+    // 每次取登录环境都要问系统，整次探测共用一份。
+    let path = crate::user_env::path().unwrap_or_default();
+    let found = |bin: &str| find_in_path(&path, bin);
     let mut tools = Vec::new();
     #[cfg(windows)]
     {
-        if find_in_path("pwsh") {
+        if found("pwsh") {
             tools.push(RemoteTool {
                 id: "pwsh".into(),
                 label: "PowerShell 7".into(),
                 is_cli: false,
             });
         }
-        if find_in_path("powershell") {
+        if found("powershell") {
             tools.push(RemoteTool {
                 id: "powershell".into(),
                 label: "PowerShell".into(),
@@ -388,7 +449,7 @@ pub fn detect_available_tools() -> Vec<RemoteTool> {
             label: "CMD".into(),
             is_cli: false,
         });
-        if find_in_path("bash") {
+        if found("bash") {
             tools.push(RemoteTool {
                 id: "bash".into(),
                 label: "Bash".into(),
@@ -399,7 +460,7 @@ pub fn detect_available_tools() -> Vec<RemoteTool> {
     #[cfg(not(windows))]
     {
         for (id, label) in [("bash", "Bash"), ("zsh", "Zsh"), ("sh", "Sh")] {
-            if find_in_path(id) {
+            if found(id) {
                 tools.push(RemoteTool {
                     id: id.into(),
                     label: label.into(),
@@ -413,7 +474,7 @@ pub fn detect_available_tools() -> Vec<RemoteTool> {
         ("codex", "Codex"),
         ("agy", "Antigravity CLI"),
     ] {
-        if find_in_path(id) {
+        if found(id) {
             tools.push(RemoteTool {
                 id: id.into(),
                 label: label.into(),
