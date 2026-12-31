@@ -29,6 +29,8 @@ pub struct TreeEdit {
     pub(crate) tab: Option<u64>,
     rename: Option<u64>,
     parent: Option<u64>,
+    /// 正在改名的远程主机：插件和主机编号。
+    pub(crate) remote: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -346,6 +348,7 @@ impl Workspace {
             tab: None,
             parent,
             rename: None,
+            remote: None,
         });
         let index = parent
             .and_then(|id| self.project_rows().iter().position(|n| n.node == id))
@@ -372,6 +375,7 @@ impl Workspace {
             tab: None,
             parent,
             rename: Some(id),
+            remote: None,
         });
         if let Some(index) = self.project_rows().iter().position(|row| row.node == id) {
             self.project_scroll.scroll_to_item(index);
@@ -386,6 +390,7 @@ impl Workspace {
             tab: Some(id),
             rename: None,
             parent: None,
+            remote: None,
         });
         cx.notify();
     }
@@ -394,6 +399,12 @@ impl Workspace {
             return;
         };
         let name = draft.line.query.trim().to_owned();
+        if let Some((plugin_id, host_id)) = draft.remote {
+            self.preedit.clear();
+            self.remote_rename_host(plugin_id, host_id, name, cx);
+            cx.notify();
+            return;
+        }
         if let Some(id) = draft.tab {
             if let Some(group) = self.rename_group.take() {
                 if let Some(w) = self
@@ -796,7 +807,10 @@ impl Workspace {
         }
         let filter = self.prefs.appearance.sidebar.filter;
         let current = self.project_filter();
-        let editing = self.tree_edit.as_ref().filter(|e| e.tab.is_none());
+        let editing = self
+            .tree_edit
+            .as_ref()
+            .filter(|e| e.tab.is_none() && e.remote.is_none());
         let metrics = TreeMetrics::new(width, dense);
         let tree_drag = DropHint::current(self.tree_drop.as_ref(), cx.has_active_drag());
         let dragging = tree_drag.is_some();

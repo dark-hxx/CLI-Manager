@@ -156,7 +156,7 @@ impl Section {
                     && used.insert(id.clone())
             };
             if !(details.menu.len() <= 10
-                && details.rows.len() <= 12
+                && details.rows.len() <= 32
                 && details.menu.iter().all(&mut action)
                 && details.primary.as_ref().is_none_or(&mut action)
                 && details.rows.iter().all(|r| {
@@ -302,7 +302,7 @@ impl PanelSpec {
     fn valid(&self) -> bool {
         let layout = self.live.as_ref().and_then(|live| live.dashboard.as_ref());
         let (max_items, max_label) = if layout.is_some() {
-            (56, 180)
+            (200, 180)
         } else {
             (16, 120)
         };
@@ -682,6 +682,29 @@ fn inline_and_beside_fields_validate_allowlists_and_uniqueness() {
         bad.pointer_mut(row).unwrap()[field] = value;
         assert!(parse(bad).is_err(), "{field}");
     }
+    // A long record list stays within the limits; one more row does not
+    let records = |n: usize| {
+        let ids: Vec<_> = (0..n).map(|i| format!("name.{i}")).collect();
+        let mut panel = record.clone();
+        let live = &mut panel["live"];
+        live["controls"].as_array_mut().unwrap().extend(ids.iter().map(|id| {
+            json!({"type": "input", "id": id, "label": "Rename", "placeholder": "", "icon": "edit"})
+        }));
+        let section = &mut live["dashboard"]["sections"][1];
+        section["items"]
+            .as_array_mut()
+            .unwrap()
+            .extend(ids.iter().map(|id| json!(id)));
+        section["details"]["rows"] = ids
+            .iter()
+            .map(|id| {
+                json!({"label": "PC", "value": "Offline", "copy": false, "status": "offline", "inline": [id]})
+            })
+            .collect();
+        panel
+    };
+    assert!(parse(records(32)).is_ok());
+    assert!(parse(records(33)).is_err());
     // Reject empty label when row has no inline controls
     let mut bad_label = valid;
     bad_label["live"]["dashboard"]["sections"][0]["details"]["rows"][0]["inline"] = json!([]);

@@ -33,6 +33,15 @@ pub struct DeviceRecord {
     /// 最近一次连入的来源地址，旧记录没有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_ip: Option<String>,
+    /// 本机给它起的备注名；电脑名照常更新到 `name`，不会冲掉这里。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+impl DeviceRecord {
+    pub fn display_name(&self) -> &str {
+        self.alias.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -134,6 +143,7 @@ impl DeviceStore {
             last_seen_ms: ts,
             read_only: false,
             last_ip: None,
+            alias: None,
         };
         self.devices.push(rec.clone());
         self.authorized_pks
@@ -164,6 +174,22 @@ impl DeviceStore {
             d.name = name;
             let _ = self.save();
         }
+    }
+
+    /// 设置备注名，留空则恢复显示电脑名。
+    pub fn set_alias(&mut self, device_id: &str, alias: &str) -> Result<bool> {
+        let Some(dev) = self.devices.iter_mut().find(|d| d.id == device_id) else {
+            return Ok(false);
+        };
+        let alias = clean_alias(alias).filter(|a| *a != dev.name);
+        let old = std::mem::replace(&mut dev.alias, alias);
+        if let Err(e) = self.save() {
+            if let Some(dev) = self.devices.iter_mut().find(|d| d.id == device_id) {
+                dev.alias = old;
+            }
+            return Err(e);
+        }
+        Ok(true)
     }
 
     pub fn register_connection(&mut self, device_id: &str) -> (u64, watch::Receiver<bool>) {
@@ -242,6 +268,27 @@ impl DeviceStore {
         self.save()?;
         Ok(true)
     }
+}
+
+/// 用户起的名字：去掉宿主会拒绝的控制字符和双向控制符，最长 64 字节；空白返回 None。
+pub fn clean_alias(raw: &str) -> Option<String> {
+    let visible: String = raw
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let mut out = String::new();
+    for ch in visible.trim().chars() {
+        if out.len() + ch.len_utf8() > 64 {
+            break;
+        }
+        out.push(ch);
+    }
+    let out = out.trim_end();
+    (!out.is_empty()).then(|| out.to_owned())
 }
 
 fn clean_name(raw: &str) -> String {
@@ -597,6 +644,16 @@ mod tests {
         store.rename(&id, "  WORK-PC\n");
         assert_eq!(saved().name, "WORK-PC");
         assert_eq!(saved().last_ip.as_deref(), Some("10.0.0.5"));
+
+        // 备注名不受电脑名更新和重新配对影响，留空恢复电脑名。
+        assert!(store.set_alias(&id, " 书房\n电脑\u{202e} ").unwrap());
+        store.rename(&id, "NEW-PC");
+        store.register([7u8; 32], "NEWER-PC").unwrap();
+        assert_eq!(saved().display_name(), "书房电脑");
+        assert_eq!(saved().name, "NEWER-PC");
+        assert!(store.set_alias(&id, "  ").unwrap());
+        assert_eq!(saved().display_name(), "NEWER-PC");
+        assert!(!store.set_alias("dev-none", "x").unwrap());
 
         // 还有别的连接时不算断开，最后一个断开才更新时间并保留地址。
         let (first, _rx1) = store.register_connection(&id);

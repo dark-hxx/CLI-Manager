@@ -840,19 +840,71 @@ impl Workspace {
                         .child(header)
                         .child(box_row)
                 } else {
-                    let inline_els: Vec<AnyElement> = info
-                        .inline
-                        .iter()
-                        .filter_map(|id| self.inline_trigger(model, id, p, reveal, cx))
-                        .map(|(_, el)| el)
-                        .collect();
                     let more = anchor.map(|i| self.more_button(model, i, p, reveal, cx));
                     if let Some(status) = info.status {
+                        // 输入框的入口（铅笔）紧跟名字，其余操作靠右；编辑时整行换成输入框。
+                        let mut beside_name = Vec::new();
+                        let mut trailing = Vec::new();
+                        let mut editing = None;
+                        for id in &info.inline {
+                            let index = model.rows.iter().position(|r| r.item() == Some(id));
+                            let input = index.and_then(|i| match &model.rows[i].pick {
+                                Pick::Field(Control::Input { placeholder, .. }) => {
+                                    Some((i, placeholder))
+                                }
+                                _ => None,
+                            });
+                            if let Some((i, placeholder)) = input
+                                && let Some((_, line)) =
+                                    model.live.editor.as_ref().filter(|(at, _)| *at == i)
+                            {
+                                editing = Some((i, line, placeholder));
+                            }
+                            if let Some((_, el)) = self.inline_trigger(model, id, p, reveal, cx) {
+                                if input.is_some() {
+                                    beside_name.push(el);
+                                } else {
+                                    trailing.push(el);
+                                }
+                            }
+                        }
                         let dot = match status {
                             RowStatus::Online => p.green,
                             RowStatus::Busy => 0xe7c54e,
                             RowStatus::Error => p.red,
                             RowStatus::Offline => p.muted,
+                        };
+                        let head = row()
+                            .min_w_0()
+                            .min_h(px(28.))
+                            .gap(px(8.))
+                            .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(dot)));
+                        let head = if let Some((index, line, placeholder)) = editing {
+                            head.child(self.line_field(line, placeholder, p, cx)).child(
+                                p.primary(("record-submit", index))
+                                    .flex_none()
+                                    .h(px(28.))
+                                    .px(px(11.))
+                                    .rounded(px(7.))
+                                    .child(self.t("确定", "OK"))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        cx.stop_propagation();
+                                        ui.pick_plugin_row(index, cx);
+                                    })),
+                            )
+                        } else {
+                            head.child(
+                                text(&info.label, 13.5, p.text)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .min_w_0()
+                                    .truncate()
+                                    .id(format!("{key}-label"))
+                                    .tooltip(p.tip(info.label.clone())),
+                            )
+                            .children(beside_name)
+                            .child(div().flex_1())
+                            .children(trailing)
+                            .children(more)
                         };
                         card = card.child(
                             col()
@@ -861,30 +913,7 @@ impl Workspace {
                                 .when(n > 0, |c| {
                                     c.pt(px(12.)).border_t_1().border_color(p.menu_separator())
                                 })
-                                .child(
-                                    row()
-                                        .min_w_0()
-                                        .min_h(px(28.))
-                                        .gap(px(8.))
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .size(px(8.))
-                                                .rounded_full()
-                                                .bg(rgb(dot)),
-                                        )
-                                        .child(
-                                            text(&info.label, 13.5, p.text)
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .id(format!("{key}-label"))
-                                                .tooltip(p.tip(info.label.clone())),
-                                        )
-                                        .children(inline_els)
-                                        .children(more),
-                                )
+                                .child(head)
                                 .child(
                                     text(&value, 12., p.sub)
                                         .min_w_0()
@@ -897,6 +926,12 @@ impl Workspace {
                         );
                         continue;
                     }
+                    let inline_els: Vec<AnyElement> = info
+                        .inline
+                        .iter()
+                        .filter_map(|id| self.inline_trigger(model, id, p, reveal, cx))
+                        .map(|(_, el)| el)
+                        .collect();
                     let r = row()
                         .flex_none()
                         .min_w_0()

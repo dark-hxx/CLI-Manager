@@ -197,7 +197,16 @@ impl Workspace {
             .pt(px(if dense { 2. } else { 4. }))
             .pb(px(6.));
         for (plugin_id, host) in hosts {
-            list = list.child(self.remote_host_row(&plugin_id, &host, zh, narrow, metrics, p, cx));
+            let edit = self.tree_edit.as_ref().filter(|e| {
+                e.remote
+                    .as_ref()
+                    .is_some_and(|(pid, hid)| *pid == plugin_id && *hid == host.host_id)
+            });
+            list = if let Some(edit) = edit {
+                list.child(self.remote_host_editor(edit, metrics, p, cx))
+            } else {
+                list.child(self.remote_host_row(&plugin_id, &host, zh, narrow, metrics, p, cx))
+            };
             if host.state == RemoteHostState::Online
                 && !self.remote.is_host_collapsed(&plugin_id, &host.host_id)
             {
@@ -222,6 +231,65 @@ impl Workspace {
                     .child(list)
                     .child(scroll_flash("remote-scrollbar", &self.remote_scroll, p)),
             )
+    }
+
+    pub(crate) fn rename_remote_host(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self
+            .remote
+            .find_host(&plugin_id, &host_id)
+            .map(|h| h.label.clone())
+        else {
+            return;
+        };
+        self.reset_input();
+        self.remote.section_collapsed = false;
+        self.tree_edit = Some(TreeEdit {
+            line: Line::from_text(name),
+            tab: None,
+            rename: None,
+            parent: None,
+            remote: Some((plugin_id, host_id)),
+        });
+        cx.notify();
+    }
+
+    fn remote_host_editor(
+        &self,
+        edit: &TreeEdit,
+        metrics: &TreeMetrics,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let layout = metrics.layout(0, true, false, 0);
+        row()
+            .id("remote-host-rename")
+            .flex_none()
+            .h(px(metrics.height))
+            .gap(px(6.))
+            .ml(px(layout.margin))
+            .pl(px(layout.padding))
+            .pr(px(6.))
+            .child(p.status(symbols::SERVER, 15., p.sub))
+            .child(
+                self.line_field(
+                    &edit.line,
+                    self.t("留空恢复电脑名", "Blank restores the computer name"),
+                    p,
+                    cx,
+                )
+                .h(px(28.))
+                .rounded_lg(),
+            )
+            .on_mouse_down_out(cx.listener(|ui, _, _, cx| {
+                ui.tree_edit = None;
+                ui.preedit.clear();
+                cx.notify();
+            }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -801,6 +869,22 @@ impl Workspace {
                                 .line_height(gpui::rems(16. / 16.)),
                         );
                     }
+                    let (pid, hid) = (plugin_id.clone(), host_id.clone());
+                    let rename = row()
+                        .id("remote-menu-rename")
+                        .gap(px(8.))
+                        .min_h(px(26.))
+                        .py(px(4.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_color(rgb(p.sub))
+                        .hover(move |s| s.bg(rgb(p.hover)).text_color(rgb(p.text)))
+                        .child(icon(PEN, 14., p.sub).opacity(0.75))
+                        .child(text(self.t("重命名", "Rename"), 12., p.text))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            ui.rename_remote_host(pid.clone(), hid.clone(), cx);
+                        }));
                     if is_online {
                         let pid = plugin_id.clone();
                         let hid = host_id.clone();
@@ -837,6 +921,7 @@ impl Workspace {
                         let pid = plugin_id.clone();
                         let hid = host_id.clone();
                         list = list
+                            .child(rename)
                             .child(div().h(px(1.)).mx(px(6.)).my(px(3.)).bg(p.menu_separator()))
                             .child(
                                 row()
@@ -877,12 +962,14 @@ impl Workspace {
                                     ui.remote_connect_host(pid.clone(), hid.clone(), cx);
                                 })),
                         );
+                        list = list.child(rename);
                     } else {
                         list = list.child(
                             text(state_label(host.state, zh), 11., state_color(host.state, p))
                                 .px(px(8.))
                                 .py(px(4.)),
                         );
+                        list = list.child(rename);
                     }
                 }
             }

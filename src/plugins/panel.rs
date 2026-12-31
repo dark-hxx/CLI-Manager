@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+const RENAME_HOST: &str = "workspace.rename_host";
+
 type SharedHost = Arc<Mutex<Host>>;
 
 enum Pick {
@@ -930,6 +932,7 @@ impl Workspace {
                                     cx.notify();
                                 }
                             } else if ui.remote.apply_event(&plugin_id, &ev.event, &ev.data) {
+                                ui.sync_remote_hosts(&plugin_id);
                                 cx.notify();
                             }
                         });
@@ -937,6 +940,7 @@ impl Workspace {
                 let _ = view.update(cx, |ui, cx| {
                     ui.plugins.remote_watched.remove(&plugin_id);
                     ui.remote.clear_plugin(&plugin_id);
+                    ui.sync_remote_hosts(&plugin_id);
                     cx.notify();
                 });
             })
@@ -970,6 +974,53 @@ impl Workspace {
             serde_json::json!({ "hostId": host_id }),
             cx,
         );
+    }
+
+    /// 名称存在插件里，成功后由 `workspace.hosts_changed` 带回；留空恢复对方的电脑名。
+    pub(crate) fn remote_rename_host(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.call_remote_rpc(
+            plugin_id,
+            RENAME_HOST,
+            serde_json::json!({ "hostId": host_id, "name": name }),
+            cx,
+        );
+    }
+
+    /// 主机列表变化后，让已打开的标签跟着换名，并收起已不存在的主机的改名框。
+    fn sync_remote_hosts(&mut self, plugin_id: &str) {
+        for tab in &mut self.tabs {
+            let Some(meta) = tab.remote.as_mut().filter(|m| m.plugin_id == plugin_id) else {
+                continue;
+            };
+            let Some(host) = self.remote.find_host(plugin_id, &meta.host_id) else {
+                continue;
+            };
+            if host.label == meta.host_label {
+                continue;
+            }
+            let title = |label: &str| format!("{} ({label})", meta.project_name);
+            // 用户自己改过的标签名不动。
+            if tab.title.as_deref() == Some(title(&meta.host_label).as_str()) {
+                tab.title = Some(title(&host.label));
+            }
+            tab.shell_label = format!("{} · {}", host.label, meta.tool_name);
+            meta.host_label = host.label.clone();
+        }
+        if self
+            .tree_edit
+            .as_ref()
+            .and_then(|e| e.remote.as_ref())
+            .is_some_and(|(pid, hid)| pid == plugin_id && self.remote.find_host(pid, hid).is_none())
+        {
+            self.tree_edit = None;
+            self.preedit.clear();
+        }
     }
 
     pub(crate) fn remote_terminate_session(
@@ -1194,7 +1245,20 @@ impl Workspace {
         cx.spawn(async move |view, cx| {
             if let Err(err) = work.await {
                 let _ = view.update(cx, |ui, cx| {
-                    ui.show(format!("{err:#}"), cx);
+                    let message = format!("{err:#}");
+                    // 旧版插件不认识改名请求。
+                    let outdated =
+                        method == RENAME_HOST && message.contains("unknown bridge method");
+                    let message = if outdated {
+                        ui.t(
+                            "请先更新「局域网远程」插件，再修改主机名称",
+                            "Update the LAN Remote plugin to rename hosts",
+                        )
+                        .to_owned()
+                    } else {
+                        message
+                    };
+                    ui.show(message, cx);
                 });
             }
         })

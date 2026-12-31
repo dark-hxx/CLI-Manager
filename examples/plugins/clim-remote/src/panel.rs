@@ -10,10 +10,10 @@
 //!
 //! Bottom row:
 //! - Left card ("被控记录 / Incoming Control"): one record per device that has
-//!   connected here: status dot and name, view-only switch, revoke in the row menu,
-//!   then source IP and connected / last-seen time.
+//!   connected here: status dot, name and rename, view-only switch, revoke in the
+//!   row menu, then source IP and connected / last-seen time.
 //! - Right card ("主控记录 / Outgoing Control"): one record per saved host: status
-//!   dot and name, connect / cancel / disconnect button, view-only switch, remove in
+//!   dot, name and rename, connect / cancel / disconnect button, view-only switch, remove in
 //!   the row menu, then address, state in words and the failure reason if any.
 use crate::{
     agent::{devices::PasswordMode, embedded::EmbeddedAgent},
@@ -27,7 +27,8 @@ use clim_plugin_sdk::{
 };
 use std::{io, net::IpAddr};
 
-const MAX_RECORD_ROWS: usize = 5;
+/// 每张卡最多列出的记录数。宿主限制单帧 64 KiB、按钮和控件合计 200 个。
+const MAX_RECORD_ROWS: usize = 20;
 
 pub struct RemotePanel {
     engine: ClientEngine,
@@ -120,6 +121,36 @@ impl RemotePanel {
             None if self.zh => format!("{offline} · 刚刚{zh}"),
             None => format!("{offline} · {en} just now"),
         }
+    }
+
+    /// 名字旁的铅笔。提示里写出电脑名，好知道清空后会变回什么。
+    fn rename_control(&self, id: &str, name: &str, computer: &str) -> Control {
+        let computer = self.record_name(computer);
+        Control::Input {
+            id: id.into(),
+            label: self.t("修改名称", "Rename").into(),
+            placeholder: clamp_body(
+                if self.zh {
+                    format!("留空恢复 {computer}")
+                } else {
+                    format!("Blank restores {computer}")
+                },
+                120,
+            ),
+            value: self.record_name(name),
+            note: String::new(),
+            icon: Some("edit".into()),
+            beside: None,
+            masked: false,
+        }
+    }
+
+    fn renamed(&mut self, result: anyhow::Result<bool>) {
+        self.notice = match result {
+            Ok(true) => self.t("名称已更新", "Name updated").into(),
+            Ok(false) => self.t("记录已不存在", "Record no longer exists").into(),
+            Err(e) => format!("{}: {e}", self.t("修改名称失败", "Rename failed")),
+        };
     }
 
     /// 记录卡的副标题：说明这张卡记的是什么，放不下时注明总数。
@@ -542,6 +573,8 @@ impl RemotePanel {
                 // 开关只管这台设备；全局仅观看时它关着也不能控制，要说清楚。
                 value.push(self.t("全局仅观看", "View only for all").into());
             }
+            let name_id = format!("dev.name.{i}");
+            controls.push(self.rename_control(&name_id, &d.name, &d.device_name));
             let perm_id = format!("dev.perm.{i}");
             let revoke_id = format!("dev.revoke.{i}");
             controls.push(Control::Toggle {
@@ -557,12 +590,12 @@ impl RemotePanel {
                 icon: None,
                 danger: true,
             });
-            dev_items.extend([perm_id.clone(), revoke_id.clone()]);
+            dev_items.extend([name_id.clone(), perm_id.clone(), revoke_id.clone()]);
             dev_rows.push(DashboardRow {
                 label: self.record_name(&d.name),
                 value: clamp_body(value.join(" · "), 250),
                 action: Some(revoke_id),
-                inline: vec![perm_id],
+                inline: vec![name_id, perm_id],
                 status: Some(if d.online {
                     RowStatus::Online
                 } else {
@@ -588,6 +621,13 @@ impl RemotePanel {
         let mut out_items = Vec::new();
         for (i, (h, ro, ts)) in hosts.iter().take(MAX_RECORD_ROWS).enumerate() {
             let (status, state) = self.host_state(h, *ts);
+            let name_id = format!("out.name.{i}");
+            let computer = self.engine.host_computer_name(&h.host_id);
+            controls.push(self.rename_control(
+                &name_id,
+                &h.label,
+                computer.as_deref().unwrap_or_default(),
+            ));
             let conn_id = format!("out.conn.{i}");
             let perm_id = format!("out.perm.{i}");
             let del_id = format!("out.del.{i}");
@@ -618,12 +658,17 @@ impl RemotePanel {
                 icon: None,
                 danger: true,
             });
-            out_items.extend([conn_id.clone(), perm_id.clone(), del_id.clone()]);
+            out_items.extend([
+                name_id.clone(),
+                conn_id.clone(),
+                perm_id.clone(),
+                del_id.clone(),
+            ]);
             out_rows.push(DashboardRow {
                 label: self.record_name(&h.label),
                 value: clamp_body(format!("{} · {state}", h.endpoint_hint), 250),
                 action: Some(del_id),
-                inline: vec![conn_id, perm_id],
+                inline: vec![name_id, conn_id, perm_id],
                 status: Some(status),
                 ..Default::default()
             });
@@ -982,7 +1027,7 @@ impl Plugin for RemotePanel {
                             self.notice = format!(
                                 "{} {} ({})",
                                 self.t("正在连接", "Connecting to"),
-                                host.label,
+                                host.display_name(),
                                 host.addr
                             );
                         }
@@ -996,6 +1041,26 @@ impl Plugin for RemotePanel {
             "client.refresh" | "poll" => {}
             other => {
                 if let Some(idx) = other
+                    .strip_prefix("dev.name.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(name) = text
+                        && let Some(id) = self.rendered_device_ids.get(idx).cloned()
+                    {
+                        let result = self.embedded.rename_device(&id, &name);
+                        self.renamed(result);
+                    }
+                } else if let Some(idx) = other
+                    .strip_prefix("out.name.")
+                    .and_then(|s| s.parse::<usize>().ok())
+                {
+                    if let Some(name) = text
+                        && let Some(id) = self.rendered_host_ids.get(idx).cloned()
+                    {
+                        let result = self.engine.rename_host(&id, &name);
+                        self.renamed(result);
+                    }
+                } else if let Some(idx) = other
                     .strip_prefix("dev.perm.")
                     .and_then(|s| s.parse::<usize>().ok())
                 {
@@ -1236,6 +1301,15 @@ mod tests {
         assert_eq!((inc.button, inc.view_only), (None, Some(false)));
         assert_eq!(inc.menu, Some(("撤销授权".into(), true)));
 
+        // 改名立即生效；重连时对方会再报一次电脑名，不能冲掉它。
+        p.panel_action("out.name.0", Some("机房 1 号".into()), None)
+            .unwrap();
+        p.panel_action("dev.name.0", Some("书房电脑".into()), None)
+            .unwrap();
+        assert_eq!(card(p.render(), OUT).rows[0].0, "机房 1 号");
+        assert_eq!(p.engine.saved_hosts()[0].label, "机房 1 号");
+        assert_eq!(card(p.render(), IN).rows[0].0, "书房电脑");
+
         // 开关显示的是这条记录自己的设置；被全局设置压住时写明原因。
         p.panel_action("out.perm.0", None, None).unwrap();
         assert_eq!(card(p.render(), OUT).view_only, Some(true));
@@ -1249,7 +1323,24 @@ mod tests {
         assert_eq!(inc.view_only, Some(true));
         assert!(!inc.rows[0].1.contains("全局仅观看"));
 
-        wait(&mut p, OUT, "host online again", is(RowStatus::Online));
+        let out = wait(&mut p, OUT, "host online again", is(RowStatus::Online));
+        assert_eq!(out.rows[0].0, "机房 1 号");
+        let inc = wait(&mut p, IN, "device online again", is(RowStatus::Online));
+        assert_eq!(inc.rows[0].0, "书房电脑");
+        // 重新配对也保留；留空变回电脑名。
+        p.engine
+            .connect_by_addr(&st.endpoint, Some(&st.password), true)
+            .unwrap();
+        let out = wait(
+            &mut p,
+            OUT,
+            "host online after pairing",
+            is(RowStatus::Online),
+        );
+        assert_eq!(out.rows[0].0, "机房 1 号");
+        p.panel_action("out.name.0", Some(String::new()), None)
+            .unwrap();
+        assert_eq!(card(p.render(), OUT).rows[0].0, me);
         p.panel_action("out.conn.0", None, None).unwrap();
         let out = card(p.render(), OUT);
         assert_eq!(
@@ -1293,6 +1384,62 @@ mod tests {
     }
 
     #[test]
+    fn many_records_are_all_listed_within_the_host_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "名".repeat(21);
+        let devices: Vec<_> = (0..25)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("dev-{i}"), "name": long, "alias": format!("{i:02}{}", "备".repeat(20)),
+                    "pubkeyHex": format!("{i:064x}"), "fingerprintShort": "f".repeat(16),
+                    "pairedAtMs": 1, "lastSeenMs": 1000 - i, "lastIp": "255.255.255.255",
+                })
+            })
+            .collect();
+        let hosts: Vec<_> = (0..25)
+            .map(|i| {
+                serde_json::json!({
+                    "hostId": format!("h-{i}"), "label": long, "addr": "255.255.255.255:65535",
+                    "hostPkHex": format!("{i:064x}"), "fingerprintShort": "f".repeat(16),
+                    "lastConnectedMs": 1000 - i,
+                })
+            })
+            .collect();
+        let write = |name: &str, value: serde_json::Value| {
+            std::fs::write(dir.path().join(name), value.to_string()).unwrap()
+        };
+        write("devices.json", serde_json::json!({ "devices": devices }));
+        write("hosts.json", serde_json::json!({ "hosts": hosts }));
+        write(
+            "agent_prefs.json",
+            serde_json::json!({ "bindIp": "127.0.0.1", "port": 1 }),
+        );
+        let embedded = EmbeddedAgent::start_auto(dir.path()).unwrap();
+        embedded.stop_listener();
+        let engine = ClientEngine::load(dir.path()).unwrap();
+        let mut p = RemotePanel::new(engine, embedded);
+
+        let Reply::LivePanel(panel, live) = p.render() else {
+            panic!("expected a live panel");
+        };
+        assert!(panel.actions.len() + live.controls.len() <= 200);
+        let size =
+            serde_json::to_vec(&panel).unwrap().len() + serde_json::to_vec(&live).unwrap().len();
+        assert!(size < 60 * 1024, "{size}");
+        for title in ["被控记录", "主控记录"] {
+            let card = card(p.render(), title);
+            assert_eq!(card.rows.len(), 20);
+            assert!(card.body.ends_with("共 25 台，显示 20 台"));
+        }
+        // 序号对应的是显示出来的那一条。
+        p.panel_action("dev.name.19", Some("最后一台".into()), None)
+            .unwrap();
+        let rows = card(p.render(), "被控记录").rows;
+        assert_eq!(rows[19].0, "最后一台");
+        assert!(rows[18].0.starts_with("18"));
+    }
+
+    #[test]
     fn record_text_says_how_long_and_stays_valid_for_the_host() {
         let (mut p, _dir) = panel();
         p.embedded.stop_listener();
@@ -1305,8 +1452,8 @@ mod tests {
         );
         assert_eq!(p.offline_since(0, "在线", "last seen"), "离线");
         assert_eq!(
-            p.record_note(7, "连接过本机的设备", ""),
-            "连接过本机的设备 · 共 7 台，显示 5 台"
+            p.record_note(27, "连接过本机的设备", ""),
+            "连接过本机的设备 · 共 27 台，显示 20 台"
         );
         p.zh = false;
         assert_eq!(p.connected_for(ago(3 * HOUR + 500)), "Connected 3h");

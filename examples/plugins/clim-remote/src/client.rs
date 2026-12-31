@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use crate::{
+    agent::devices::clean_alias,
     tls::{self, IdentityKey, pubkey_fingerprint_short, write_secret_file},
     wire::{
         self, ClientHello, ControlMsg, PairReq, PairResp, PairUri, ServerHello, WireRpcReq,
@@ -50,6 +51,15 @@ pub struct SavedHost {
     pub read_only: bool,
     #[serde(default)]
     pub last_connected_ms: i64,
+    /// 用户起的备注名；`label` 每次连上都会换成对方上报的电脑名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+impl SavedHost {
+    pub fn display_name(&self) -> &str {
+        self.alias.as_deref().unwrap_or(&self.label)
+    }
 }
 
 fn now_ms() -> i64 {
@@ -111,7 +121,7 @@ impl HostRuntime {
     fn to_dto(&self) -> RemoteHost {
         RemoteHost {
             host_id: self.saved.host_id.clone(),
-            label: self.saved.label.clone(),
+            label: self.saved.display_name().to_owned(),
             endpoint_hint: self.saved.addr.clone(),
             state: self.state,
             os: self.os,
@@ -296,6 +306,30 @@ impl ClientEngine {
         Ok(true)
     }
 
+    /// 设置备注名，留空则恢复显示对方的电脑名。
+    pub fn rename_host(&self, host_id: &str, alias: &str) -> Result<bool> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(h) = st.hosts.get_mut(host_id) else {
+            return Ok(false);
+        };
+        let alias = clean_alias(alias).filter(|a| *a != h.saved.label);
+        let old = std::mem::replace(&mut h.saved.alias, alias);
+        if let Err(e) = st.save_hosts() {
+            if let Some(h) = st.hosts.get_mut(host_id) {
+                h.saved.alias = old;
+            }
+            return Err(e);
+        }
+        st.emit_hosts();
+        Ok(true)
+    }
+
+    /// 对方上报的电脑名，改名时用来提示。
+    pub fn host_computer_name(&self, host_id: &str) -> Option<String> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.hosts.get(host_id).map(|h| h.saved.label.clone())
+    }
+
     pub fn normalize_addr(raw: &str) -> Result<String> {
         let s = raw.trim();
         if s.is_empty() {
@@ -392,7 +426,7 @@ impl ClientEngine {
             .unwrap_or_else(|e| e.into_inner())
             .identity
             .clone();
-        let saved = self.rt.block_on(async move {
+        let mut saved = self.rt.block_on(async move {
             let (cfg, observed) = tls::build_client_config(&identity, None, expected_fp)?;
             let tcp = TcpStream::connect(&addr)
                 .await
@@ -444,10 +478,16 @@ impl ClientEngine {
                 fingerprint_short: pubkey_fingerprint_short(&host_pk),
                 read_only,
                 last_connected_ms: now_ms(),
+                alias: None,
             })
         })?;
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            // 重新配对同一台主机时保留备注名。
+            saved.alias = st
+                .hosts
+                .get(&saved.host_id)
+                .and_then(|h| h.saved.alias.clone());
             st.hosts.insert(
                 saved.host_id.clone(),
                 HostRuntime {
@@ -641,6 +681,14 @@ impl ClientEngine {
                 let host_id = params["hostId"].as_str().unwrap_or("");
                 self.disconnect_host(host_id);
                 Ok(json!({}))
+            }
+            "workspace.rename_host" => {
+                let host_id = params["hostId"].as_str().unwrap_or("");
+                match self.rename_host(host_id, params["name"].as_str().unwrap_or("")) {
+                    Ok(true) => Ok(json!({})),
+                    Ok(false) => Err(RpcError::new(ErrorCode::Internal, "host not found")),
+                    Err(e) => Err(RpcError::new(ErrorCode::Internal, format!("{e:#}"))),
+                }
             }
             "workspace.terminate_session"
             | "telemetry.git_branch"
@@ -1522,6 +1570,7 @@ mod tests {
                     fingerprint_short: String::new(),
                     read_only: false,
                     last_connected_ms: 0,
+                    alias: None,
                 },
                 state: RemoteHostState::Offline,
                 os: RemoteOs::Other,

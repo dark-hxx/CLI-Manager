@@ -34,7 +34,10 @@ pub struct AgentPrefs {
 #[derive(Clone, Debug)]
 pub struct ControlledDeviceInfo {
     pub id: String,
+    /// 显示用的名字：有备注名时是备注名。
     pub name: String,
+    /// 对方上报的电脑名。
+    pub device_name: String,
     pub last_seen_ms: i64,
     pub read_only: bool,
     pub online: bool,
@@ -399,7 +402,8 @@ impl EmbeddedAgent {
             .iter()
             .map(|d| ControlledDeviceInfo {
                 id: d.id.clone(),
-                name: d.name.clone(),
+                name: d.display_name().to_owned(),
+                device_name: d.name.clone(),
                 last_seen_ms: d.last_seen_ms,
                 read_only: d.read_only,
                 online: store.is_online(&d.id),
@@ -422,6 +426,17 @@ impl EmbeddedAgent {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .set_read_only(device_id, read_only)?;
+        Ok(ok)
+    }
+
+    pub fn rename_device(&self, device_id: &str, alias: &str) -> Result<bool> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = inner
+            .state
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_alias(device_id, alias)?;
         Ok(ok)
     }
 

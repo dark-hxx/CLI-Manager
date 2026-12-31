@@ -24,6 +24,8 @@ pub(super) const PANEL: &str = "ui.panel.v1";
 pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
 pub(super) const ROWS: &str = "ui.panel.rows.v1";
+/// 记录行可就地改名（行内输入框），且放宽到每张卡 32 行、控件和按钮合计 200 个。
+pub(super) const RECORDS: &str = "ui.panel.records.v1";
 pub(super) const UPGRADE: &str = "component.upgrade.v1";
 pub(super) const PACKAGE: &str = "component.package.v1";
 pub(super) const MANAGED: &str = "runtime.component.v2";
@@ -47,6 +49,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | PANEL
             | DASHBOARD
             | ROWS
+            | RECORDS
             | INLINE
             | MANAGED
             | LEGACY_MANAGED
