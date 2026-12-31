@@ -342,7 +342,7 @@ impl Workspace {
                 .rounded(px(7.))
                 .bg(rgb(mix(p.bg, p.text, 5)))
                 .font_family(mono.clone())
-                .line_height(px(18.))
+                .line_height(gpui::rems(18. / 16.))
                 .whitespace_normal()
         };
         let lines = step.output.lines().count();
@@ -370,7 +370,7 @@ impl Workspace {
             .when(!step.label.is_empty(), |el| {
                 el.child(
                     text(step.label.clone(), 12., p.sub)
-                        .line_height(px(18.))
+                        .line_height(gpui::rems(18. / 16.))
                         .whitespace_normal(),
                 )
             })
@@ -457,7 +457,7 @@ fn chat_diff(diff: &Diff, whole: bool, diff_limit: usize, mono: String, p: Theme
                     )
                     .w(px(14.))
                     .flex_none()
-                    .line_height(px(18.)),
+                    .line_height(gpui::rems(18. / 16.)),
                 )
                 .child(
                     // 空行也要占一行的高度。
@@ -468,7 +468,7 @@ fn chat_diff(diff: &Diff, whole: bool, diff_limit: usize, mono: String, p: Theme
                     )
                     .flex_1()
                     .min_w_0()
-                    .line_height(px(18.))
+                    .line_height(gpui::rems(18. / 16.))
                     .whitespace_normal(),
                 )
         }))

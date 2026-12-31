@@ -1391,7 +1391,7 @@ impl crate::workspace::Workspace {
     ) -> Option<Stateful<Div>> {
         let zoom = self.mermaid_zoom.as_ref()?;
         let diagram = parse(&zoom.source).ok().map(Arc::new)?;
-        let ui_font: SharedString = self.prefs.appearance.ui_font().to_owned().into();
+        let ui_font: SharedString = self.interface_font().to_owned().into();
         let pct = format!("{}%", (zoom.scale * 100.).round() as i32);
 
         let tool_btn = |id: &'static str, label: &'static str| {
@@ -1501,7 +1501,7 @@ impl crate::workspace::Workspace {
                                 .child(row().min_w_full().justify_center().child(mermaid_element(
                                     ElementId::Name("mermaid-zoom-canvas".into()),
                                     diagram,
-                                    zoom.scale,
+                                    zoom.scale * self.ui_font_scale(),
                                     ui_font,
                                     p,
                                 ))),

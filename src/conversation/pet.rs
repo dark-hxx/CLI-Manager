@@ -346,7 +346,7 @@ impl Workspace {
         let words = row()
             .relative()
             .gap(px(8.))
-            .text_size(px(12.))
+            .text_size(gpui::rems(12. / 16.))
             .children(shine.map(Shine::span))
             .child(
                 row()
@@ -358,7 +358,7 @@ impl Workspace {
                     )
                     .children(effort.map(|effort| {
                         glide_text(effort, dx, shine)
-                            .text_size(px(11.))
+                            .text_size(gpui::rems(11. / 16.))
                             .text_color(rgb(p.sub))
                     })),
             )

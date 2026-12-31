@@ -293,7 +293,7 @@ impl Element for RichTextElement {
             };
             let rects = range_rects(&layout, bounds, prefix.clone());
             if let Some(rect) = rects.first() {
-                let icon_size = (f32::from(rect.size.width) - 3.0).clamp(11.0, 14.0);
+                let icon_size = (f32::from(rect.size.width) - 3.0).clamp(10.0, 20.0);
                 let mut icon_el = if *is_dir || raw.ends_with(['/', '\\']) {
                     crate::artwork::folder(icon_name, false, icon_size).into_any_element()
                 } else {
@@ -718,7 +718,10 @@ fn heading_style(level: u8) -> (f32, f32) {
     }
 }
 
-pub(super) fn table_widths(rows: &[Block]) -> Vec<f32> {
+pub(super) fn table_widths(rows: &[Block], scale: f32) -> Vec<f32> {
+    let body = BODY_SIZE * scale;
+    let min_w = (84. * scale).round();
+    let max_w = (380. * scale).round();
     let columns = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
     (0..columns)
         .map(|column| {
@@ -734,7 +737,7 @@ pub(super) fn table_widths(rows: &[Block]) -> Vec<f32> {
                 })
                 .max()
                 .unwrap_or(0);
-            (chars as f32 * BODY_SIZE * 0.62 + 24.).clamp(84., 380.)
+            (chars as f32 * body * 0.62 + 24.).clamp(min_w, max_w)
         })
         .collect()
 }
@@ -750,6 +753,7 @@ fn render_rich_flow(
     rich: &RichText,
     base_bold: bool,
     size: f32,
+    scale: f32,
     mono: &str,
     p: Theme,
     cx: &Context<Workspace>,
@@ -788,7 +792,7 @@ fn render_rich_flow(
                 );
             }
             RichPiece::Formula(source) => {
-                let px_size = size.round().clamp(8., 72.) as u8;
+                let px_size = (size * scale).round().clamp(8., 72.) as u8;
                 lines.last_mut().unwrap().push(
                     math::element(source, false, px_size, p.text)
                         .flex_none()
@@ -799,8 +803,8 @@ fn render_rich_flow(
                 lines.last_mut().unwrap().push(
                     div()
                         .flex_none()
-                        .text_size(px(script_size))
-                        .line_height(px(script_lh))
+                        .text_size(gpui::rems(script_size / 16.))
+                        .line_height(gpui::rems(script_lh / 16.))
                         .text_color(rgb(p.sub))
                         .when(sup, |d| d.pb(px(5.)))
                         .when(!sup, |d| d.pt(px(5.)))
@@ -830,7 +834,7 @@ fn render_rich_flow(
             row()
                 .w_full()
                 .min_w_0()
-                .min_h(px(line_h))
+                .min_h(gpui::rems(line_h / 16.))
                 .flex_wrap()
                 .items_center()
                 .children(items)
@@ -860,7 +864,7 @@ fn wrap_quotes_and_list(mut content: Div, block: &Block, p: Theme) -> Div {
                 };
                 row()
                     .flex_none()
-                    .w(px(14.))
+                    .w(gpui::rems(14. / 16.))
                     .justify_center()
                     .mr(px(4.))
                     .text_color(rgb(p.muted))
@@ -870,14 +874,14 @@ fn wrap_quotes_and_list(mut content: Div, block: &Block, p: Theme) -> Div {
                 let width = (s.chars().count().max(2) as f32 * 7.8 + 6.).clamp(20., 44.);
                 div()
                     .flex_none()
-                    .w(px(width))
+                    .w(gpui::rems(width / 16.))
                     .pr(px(5.))
                     .text_color(rgb(p.muted))
                     .child(s.clone())
             }
             ListMarker::Task(checked) => div()
                 .flex_none()
-                .w(px(18.))
+                .w(gpui::rems(18. / 16.))
                 .pr(px(5.))
                 .text_color(rgb(if *checked { p.accent } else { p.muted }))
                 .child(if *checked { "☑" } else { "☐" }),
@@ -889,7 +893,7 @@ fn wrap_quotes_and_list(mut content: Div, block: &Block, p: Theme) -> Div {
             .child(marker_el)
             .child(div().flex_1().min_w_0().child(content));
     } else if block.continuation {
-        content = content.pl(px(18.));
+        content = content.pl(gpui::rems(18. / 16.));
     }
     if block.indent > 0 {
         content = content.pl(px(block.indent.min(6) as f32 * 20.));
@@ -1082,7 +1086,7 @@ fn render_code_card(
     );
 
     let body = if show_mermaid_diagram && let Some(diagram) = mermaid_diagram {
-        let ui_font: SharedString = ui.prefs.appearance.ui_font().to_owned().into();
+        let ui_font: SharedString = ui.interface_font().to_owned().into();
         let canvas_id =
             ElementId::Name(format!("chat-mermaid-canvas-{tab_id}-{item_id}-{block_ix}").into());
         let click_id =
@@ -1105,7 +1109,11 @@ fn render_code_card(
                         ui.open_mermaid_zoom(zoom_source.clone(), cx);
                     }))
                     .child(mermaid::mermaid_element(
-                        canvas_id, diagram, 1.0, ui_font, p,
+                        canvas_id,
+                        diagram,
+                        ui.ui_font_scale(),
+                        ui_font,
+                        p,
                     )),
             )
     } else {
@@ -1168,8 +1176,8 @@ fn render_code_card(
                     .px(px(12.))
                     .py(px(10.))
                     .font_family(mono.to_owned())
-                    .text_size(px(CODE_SIZE))
-                    .line_height(px(CODE_LINE))
+                    .text_size(gpui::rems(CODE_SIZE / 16.))
+                    .line_height(gpui::rems(CODE_LINE / 16.))
                     .text_color(rgb(p.text))
                     .child(code_el),
             )
@@ -1247,6 +1255,7 @@ fn render_block_slice(
     p: Theme,
     cx: &Context<Workspace>,
 ) -> Div {
+    let scale = ui.ui_font_scale();
     let mut out = col().w_full().min_w_0();
     let mut index = 0usize;
     while index < blocks.len() {
@@ -1265,7 +1274,7 @@ fn render_block_slice(
             let table_slice = &blocks[start..index];
             let base_flat = *flat_ix;
             *flat_ix += table_slice.len();
-            let widths = table_widths(table_slice);
+            let widths = table_widths(table_slice, scale);
             let total_w = widths.iter().sum::<f32>();
             let head_bg = crate::settings::mix(p.bg, p.text, 4);
             let stripe_bg = crate::settings::mix(p.bg, p.text, 2);
@@ -1284,8 +1293,8 @@ fn render_block_slice(
                     row()
                         .w_full()
                         .items_stretch()
-                        .text_size(px(13.5))
-                        .line_height(px(20.))
+                        .text_size(gpui::rems(13.5 / 16.))
+                        .line_height(gpui::rems(20. / 16.))
                         .text_color(rgb(p.text))
                         .when(!is_last, |el| el.border_b_1().border_color(rgb(p.line)))
                         .when(is_head, |el| {
@@ -1298,7 +1307,7 @@ fn render_block_slice(
                             let last_col = col_ix + 1 == widths.len();
                             let inner = render_rich_flow(
                                 tab_id, view, row_ix, item_id, block_ix, col_ix, cell, is_head,
-                                13.5, mono, p, cx,
+                                13.5, scale, mono, p, cx,
                             );
                             let aligned = match align {
                                 Some(Alignment::Center) => {
@@ -1348,12 +1357,15 @@ fn render_block_slice(
                 .w_full()
                 .py(px(4.))
                 .child(div().w_full().h(px(1.)).bg(rgb(p.line))),
-            BlockKind::DisplayMath { source } => col()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .py(px(6.))
-                .child(math::element(source.clone(), true, 16, p.text)),
+            BlockKind::DisplayMath { source } => {
+                let px_size = (16. * scale).round().clamp(8., 72.) as u8;
+                col()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .py(px(6.))
+                    .child(math::element(source.clone(), true, px_size, p.text))
+            }
             BlockKind::Code { language, raw } => render_code_card(
                 ui, tab_id, view, row_ix, item_id, block_ix, language, raw, mono, p, cx,
             ),
@@ -1427,6 +1439,7 @@ fn render_block_slice(
                     &summary_display,
                     false,
                     BODY_SIZE,
+                    scale,
                     mono,
                     p,
                     cx,
@@ -1470,8 +1483,8 @@ fn render_block_slice(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(BODY_SIZE))
-                                    .line_height(px(BODY_LINE))
+                                    .text_size(gpui::rems(BODY_SIZE / 16.))
+                                    .line_height(gpui::rems(BODY_LINE / 16.))
                                     .text_color(rgb(p.text))
                                     .whitespace_normal()
                                     .child(summary_el),
@@ -1512,8 +1525,8 @@ fn render_block_slice(
                 div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(size))
-                    .line_height(px(lh))
+                    .text_size(gpui::rems(size / 16.))
+                    .line_height(gpui::rems(lh / 16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .whitespace_normal()
@@ -1527,6 +1540,7 @@ fn render_block_slice(
                         &block.rich,
                         true,
                         size,
+                        scale,
                         mono,
                         p,
                         cx,
@@ -1535,8 +1549,8 @@ fn render_block_slice(
             BlockKind::Paragraph => div()
                 .w_full()
                 .min_w_0()
-                .text_size(px(BODY_SIZE))
-                .line_height(px(BODY_LINE))
+                .text_size(gpui::rems(BODY_SIZE / 16.))
+                .line_height(gpui::rems(BODY_LINE / 16.))
                 .text_color(rgb(p.text))
                 .whitespace_normal()
                 .child(render_rich_flow(
@@ -1549,6 +1563,7 @@ fn render_block_slice(
                     &block.rich,
                     false,
                     BODY_SIZE,
+                    scale,
                     mono,
                     p,
                     cx,

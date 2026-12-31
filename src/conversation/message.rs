@@ -92,8 +92,8 @@ pub(super) fn bubble(p: Theme) -> Div {
         .border_1()
         .border_color(rgb(p.line))
         .bg(rgb(mix(p.bg, p.text, 7)))
-        .text_size(px(BODY))
-        .line_height(px(23.))
+        .text_size(gpui::rems(BODY / 16.))
+        .line_height(gpui::rems(23. / 16.))
         .text_color(rgb(p.text))
         .whitespace_normal()
 }
@@ -177,8 +177,8 @@ impl Workspace {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .text_size(px(12.5))
-                                .line_height(px(20.))
+                                .text_size(gpui::rems(12.5 / 16.))
+                                .line_height(gpui::rems(20. / 16.))
                                 .text_color(rgb(p.muted))
                                 .whitespace_normal()
                                 .child(markdown::plain_selectable(
@@ -217,7 +217,7 @@ impl Workspace {
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(12.))
+                                            .text_size(gpui::rems(12. / 16.))
                                             .text_color(rgb(p.sub))
                                             .truncate()
                                             .font_family(mono.clone())
@@ -247,8 +247,8 @@ impl Workspace {
                                 .border_color(rgb(p.line))
                                 .bg(rgb(mix(p.bg, p.text, 3)))
                                 .font_family(mono)
-                                .text_size(px(12.))
-                                .line_height(px(18.))
+                                .text_size(gpui::rems(12. / 16.))
+                                .line_height(gpui::rems(18. / 16.))
                                 .text_color(rgb(p.sub))
                                 .whitespace_normal()
                                 .child(markdown::plain_selectable(
@@ -839,8 +839,8 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.5))
-                    .line_height(px(19.))
+                    .text_size(gpui::rems(12.5 / 16.))
+                    .line_height(gpui::rems(19. / 16.))
                     .text_color(rgb(if error { p.red } else { p.sub }))
                     .whitespace_normal()
                     .child(markdown::plain_selectable(

@@ -18,6 +18,11 @@ const CODE_SIZE: f32 = 13.;
 const CELL_HEIGHT: f32 = 19.;
 const TAB_WIDTH: usize = 4;
 
+fn scaled_metrics(scale: f32) -> (f32, f32) {
+    let scale = scale.max(0.5);
+    (CODE_SIZE * scale, (CELL_HEIGHT * scale).round())
+}
+
 /// 检测代码块中是否包含 Unicode 制表符（U+2500–U+257F）。
 pub(super) fn has_box_drawing(raw: &str) -> bool {
     raw.chars().any(|ch| ('\u{2500}'..='\u{257F}').contains(&ch))
@@ -1151,6 +1156,7 @@ struct BoxGridLayout {
     doc: GridDoc,
     cw: Pixels,
     ch: Pixels,
+    font_size: Pixels,
 }
 
 struct BoxGridPrepaint {
@@ -1192,18 +1198,20 @@ impl Element for BoxGridElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
+        let scale = (f32::from(window.rem_size()) / 16.).max(0.5);
+        let (code_size, cell_height) = scaled_metrics(scale);
         let doc = build_grid(&self.raw_text);
         let mono_font = font(self.mono.clone());
         let font_id = window.text_system().resolve_font(&mono_font);
         let cw_f = window
             .text_system()
-            .em_advance(font_id, px(CODE_SIZE))
+            .em_advance(font_id, px(code_size))
             .map(f32::from)
-            .unwrap_or(CODE_SIZE * 0.56)
-            .max(7.2)
+            .unwrap_or(code_size * 0.56)
+            .max(7.2 * scale)
             .ceil();
         let cw = px(cw_f);
-        let ch = px(CELL_HEIGHT);
+        let ch = px(cell_height);
         let w = cw * (doc.max_cols as f32);
         let h = ch * (doc.rows.len().max(1) as f32);
 
@@ -1219,7 +1227,15 @@ impl Element for BoxGridElement {
             ..Default::default()
         };
         let layout_id = window.request_layout(style, [], cx);
-        (layout_id, BoxGridLayout { doc, cw, ch })
+        (
+            layout_id,
+            BoxGridLayout {
+                doc,
+                cw,
+                ch,
+                font_size: px(code_size),
+            },
+        )
     }
 
     fn prepaint(
@@ -1312,6 +1328,7 @@ impl Element for BoxGridElement {
                 doc: layout.doc.clone(),
                 cw: layout.cw,
                 ch: layout.ch,
+                font_size: layout.font_size,
             },
             hit_map,
             sel_rects,
@@ -1408,7 +1425,7 @@ impl Element for BoxGridElement {
                         };
                         let shaped = window.text_system().shape_line(
                             trimmed.to_owned().into(),
-                            px(CODE_SIZE),
+                            prepaint.layout.font_size,
                             &[run],
                             Some(cw),
                         );
@@ -1433,7 +1450,7 @@ impl Element for BoxGridElement {
                 };
                 let shaped = window.text_system().shape_line(
                     cell.text.clone().into(),
-                    px(CODE_SIZE),
+                    prepaint.layout.font_size,
                     &[run],
                     None,
                 );
@@ -1749,5 +1766,14 @@ mod tests {
         });
         let copied = extract_selected_text(&view, "图片", ProcessDensity::Standard).unwrap();
         assert_eq!(copied, raw);
+    }
+
+    #[test]
+    fn box_grid_metrics_scale_with_ui_font_size_and_clamp_floor() {
+        assert_eq!(scaled_metrics(1.0), (13., 19.));
+        let (large_size, large_height) = scaled_metrics(18. / 13.);
+        assert!(large_size > 13.);
+        assert!(large_height > 19.);
+        assert_eq!(scaled_metrics(0.1), scaled_metrics(0.5));
     }
 }

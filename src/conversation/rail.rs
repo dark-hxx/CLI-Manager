@@ -237,7 +237,7 @@ impl Workspace {
                     )
                     .flex_1()
                     .min_w_0()
-                    .line_height(px(18.))
+                    .line_height(gpui::rems(18. / 16.))
                     .whitespace_normal()
                     .when(task.state == State::Done, |el| el.line_through()),
                 )

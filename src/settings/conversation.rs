@@ -895,7 +895,7 @@ impl Workspace {
                 .child(bar(0.64));
             choice_card(("conv-width", index), title, on, p)
                 .child(preview)
-                .child(text(desc, 11.5, p.muted).line_height(px(17.)))
+                .child(text(desc, 11.5, p.muted).line_height(gpui::rems(17. / 16.)))
                 .on_click(cx.listener(move |ui, _, _, cx| {
                     if !ui.provider_writable(cx) {
                         return;
@@ -939,7 +939,7 @@ impl Workspace {
         .map(|(index, (variant, title, desc))| {
             let on = conv.density == variant;
             choice_card(("conv-density", index), title, on, p)
-                .child(text(desc, 11.5, p.muted).line_height(px(17.)))
+                .child(text(desc, 11.5, p.muted).line_height(gpui::rems(17. / 16.)))
                 .on_click(cx.listener(move |ui, _, _, cx| {
                     if !ui.provider_writable(cx) {
                         return;

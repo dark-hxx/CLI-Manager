@@ -1413,8 +1413,8 @@ impl Workspace {
                     .flex_none()
                     .w_full()
                     .whitespace_normal()
-                    .text_size(px(14.))
-                    .line_height(px(23.))
+                    .text_size(gpui::rems(14. / 16.))
+                    .line_height(gpui::rems(23. / 16.))
                     .text_color(rgb(if empty { p.muted } else { p.text }))
                     .child(styled)
                     .child(overlay),

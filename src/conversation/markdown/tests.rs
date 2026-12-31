@@ -347,15 +347,22 @@ fn parses_safe_whitelist_html_and_keeps_unsafe_html_literal() {
         .find(|b| matches!(b.kind, BlockKind::TableRow))
         .unwrap();
     assert!(th_row.cells[0].display.contains('\n'));
-    let widths = table_widths(&[th_row.clone()]);
-    let single_line_widths = table_widths(&[{
-        let mut copy = th_row.clone();
-        let mut r = RichText::default();
-        r.push("第一行非常长xxxxxxxxxx", SpanStyle::default());
-        copy.cells[0] = r;
-        copy
-    }]);
+    let widths = table_widths(std::slice::from_ref(th_row), 1.0);
+    let single_line_widths = table_widths(
+        &[{
+            let mut copy = th_row.clone();
+            let mut r = RichText::default();
+            r.push("第一行非常长xxxxxxxxxx", SpanStyle::default());
+            copy.cells[0] = r;
+            copy
+        }],
+        1.0,
+    );
     assert!(widths[0] <= single_line_widths[0]);
+    let larger_widths = table_widths(std::slice::from_ref(th_row), 18. / 13.);
+    let smaller_widths = table_widths(std::slice::from_ref(th_row), 11. / 13.);
+    assert!(larger_widths[0] > widths[0]);
+    assert!(smaller_widths[0] <= widths[0]);
 
     // 空行分隔的 <details>
     let details_blocks: Vec<_> = blocks

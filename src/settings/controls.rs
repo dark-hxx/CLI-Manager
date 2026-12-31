@@ -187,6 +187,7 @@ impl Workspace {
                 self.prefs.font_size = value;
             } else {
                 self.prefs.appearance.general.size = value;
+                self.remeasure_chats();
             }
             self.save();
         }
@@ -299,6 +300,7 @@ impl Workspace {
             } else {
                 g.face = Some(font);
             }
+            self.remeasure_chats();
             self.save();
         }
         self.close_control(cx);

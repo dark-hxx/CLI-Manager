@@ -689,9 +689,14 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// 通用「应用字体大小」相对默认 13px 的缩放比例（与 `window.set_rem_size` 一致）。
+    pub(crate) fn ui_font_scale(&self) -> f32 {
+        f32::from(self.prefs.appearance.general.size) / 13.
+    }
+
     /// 主窗口与统计长图的临时窗口共用，两处的字体和字号必须一致。
     pub(crate) fn root(&self, p: Theme, window: &mut Window) -> Div {
-        window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
+        window.set_rem_size(px(16. * self.ui_font_scale()));
         col()
             .size_full()
             .overflow_hidden()

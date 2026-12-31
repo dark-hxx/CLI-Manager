@@ -379,7 +379,7 @@ impl Workspace {
                 text(hint, 12.5, p.sub)
                     .max_w(px(420.))
                     .text_center()
-                    .line_height(px(20.)),
+                    .line_height(gpui::rems(20. / 16.)),
             )
             .when(stuck, |el| {
                 el.child(self.chat_link(id, self.t("切到终端", "Open terminal"), p, cx))
@@ -696,7 +696,7 @@ impl Workspace {
                         .rounded(px(8.))
                         .bg(rgb(mix(p.bg, p.text, 6)))
                         .font_family(mono)
-                        .line_height(px(18.))
+                        .line_height(gpui::rems(18. / 16.))
                         .whitespace_normal(),
                 )
             })
@@ -881,7 +881,7 @@ impl Workspace {
                         .py(px(8.))
                         .rounded(px(8.))
                         .bg(rgb(mix(p.bg, p.text, 6)))
-                        .line_height(px(19.))
+                        .line_height(gpui::rems(19. / 16.))
                         .whitespace_normal(),
                 )
             })
@@ -977,7 +977,7 @@ impl Workspace {
                         .rounded(px(8.))
                         .bg(rgb(mix(p.bg, p.text, 6)))
                         .font_family(mono)
-                        .line_height(px(18.))
+                        .line_height(gpui::rems(18. / 16.))
                         .whitespace_normal(),
                 )
             })
