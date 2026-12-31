@@ -80,6 +80,14 @@ B 有界面时，改动写进 B 的真实项目树（主程序执行，需要用
 
 项目树有任何变化（包括 B 自己改的）时推送 `workspace.projects_changed`：`{hostId, projects, folders}`，`folders: [{path, icon, color}]` 含没有项目的目录。A 以它为准刷新，不自行推算结果。
 
+B 有界面时，已共享项目的显示信息以主程序为准，由本机桥接请求 `workspace.shared_projects` 同步，不经过网络：
+
+- 不带参数时返回 `{projectIds}`，即已共享且带本机项目号的项目。主程序据此只发送这些项目：`{projects: [{id, name, group, tool, icon, color}]}`，不含目录。
+- 插件只更新编号相同的记录并按收到的顺序重排；不新增项目，不改目录，缺少的 `tool`、`icon`、`color` 表示已清除。有变化才推送 `workspace.projects_changed`。
+- 主程序在插件连上和工作区版本变化后各同步一次。旧版插件返回错误时忽略。
+
+B 启动程序时先在登录环境的 PATH 里找到完整路径，不依赖插件进程自己的 PATH；找不到时错误里写明工具名。
+
 ## 启动
 
 `Spawn` 的 `tool` 与项目默认工具一致时，B 按项目自己的配置启动：参数、环境变量、Shell、启动命令、代理和供应商都在 B 端取得，A 不传也不知道其中的密钥。`resumeNativeId` 用于续聊，只接受该项目自己的历史会话编号。

@@ -53,6 +53,8 @@ pub(crate) struct Panel {
     pub confirm: Option<String>,
     host: Option<SharedHost>,
     remote_watched: std::collections::HashSet<String>,
+    /// 各远程插件最近一次同步共享项目时的工作区版本。
+    remote_shared: std::collections::HashMap<String, remote::Shared>,
     monitor: Option<Task<()>>,
     epoch: u64,
     last_sync: Option<std::time::Instant>,
@@ -922,6 +924,12 @@ impl Workspace {
                 }) else {
                     break;
                 };
+                if view
+                    .update(cx, |ui, cx| ui.sync_shared_projects(cx))
+                    .is_err()
+                {
+                    break;
+                }
                 let service = host.clone();
                 let changed = cx
                     .background_executor()

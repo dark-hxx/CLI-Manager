@@ -1319,6 +1319,9 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        // The desktop host starts plugins with only System32 on PATH.
+        let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
+        agent_cmd.env("PATH", system);
         agent_cmd.creation_flags(0x0800_0000);
     }
     let _agent = ChildGuard(agent_cmd.spawn()?);
@@ -1689,6 +1692,14 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
         assert_eq!(host["state"], "online");
     }
 
+    // 4e. The host asks which projects are shared before sending any of them.
+    let shared = bridge.call(
+        "workspace.shared_projects",
+        serde_json::json!({}),
+        Duration::from_secs(5),
+    )?;
+    assert_eq!(shared["projectIds"], serde_json::json!([]));
+
     // 5. Open remote terminal, verify shell output, attach 2nd reader, and test takeover.
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
     // 5a. A view-only open may not start a program on the controlled side.
@@ -1708,6 +1719,37 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     );
     let denied = denied.err().expect("view-only spawn must be refused");
     assert!(denied.to_string().contains("view-only"), "{denied:#}");
+
+    // PowerShell lives outside System32 itself, so it must be found by full path.
+    #[cfg(windows)]
+    {
+        let (stream, _) = host.open_remote_terminal(
+            &plugin_id,
+            TerminalOpenReq {
+                host_id: host_id.clone(),
+                remote_project_id: remote_project_id.clone(),
+                mode: TerminalOpenMode::Spawn {
+                    tool: "powershell".into(),
+                    resume_native_id: None,
+                },
+                cols: 100,
+                rows: 30,
+                read_only: false,
+            },
+        )?;
+        let (shell, _rx) = crate::terminal::Session::attach_remote_plugin(stream, 1001)?;
+        assert!(shell.input(b"echo ('PS_E2E_' + (40 + 2))\r\n".to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let text: String = shell.screen().0.iter().map(String::as_str).collect();
+            if text.contains("PS_E2E_42") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "PowerShell did not run: {text}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        shell.input(b"exit\r\n".to_vec());
+    }
 
     // 5b. Normal interactive terminal, reader attach, and writer takeover.
     let (stream1, resp1) = host.open_remote_terminal(

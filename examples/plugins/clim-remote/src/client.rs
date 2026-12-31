@@ -7,7 +7,7 @@ mod streams;
 mod terminal;
 
 use crate::{
-    agent::devices::clean_alias,
+    agent::{devices::clean_alias, embedded::EmbeddedAgent},
     tls::{self, IdentityKey, pubkey_fingerprint_short, write_secret_file},
     wire::{
         self, ClientHello, ControlMsg, PairReq, PairResp, PairUri, ServerHello, WireRpcReq,
@@ -15,9 +15,12 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail};
-use clim_plugin_sdk::bridge::{
-    BridgeClient, BridgeInput, BridgeSender, ErrorCode, FLAG_END_STREAM, REMOTE_CALL, RpcError,
-    workspace::{RemoteFolder, RemoteHost, RemoteHostState, RemoteOs, RemoteProject},
+use clim_plugin_sdk::{
+    ProjectRef,
+    bridge::{
+        BridgeClient, BridgeInput, BridgeSender, ErrorCode, FLAG_END_STREAM, REMOTE_CALL, RpcError,
+        workspace::{RemoteFolder, RemoteHost, RemoteHostState, RemoteOs, RemoteProject},
+    },
 };
 use futures_util::AsyncWriteExt;
 use serde::{Deserialize, Serialize};
@@ -27,7 +30,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -271,6 +274,8 @@ fn folders_of(data: &Value) -> Vec<RemoteFolder> {
 #[derive(Clone)]
 pub struct ClientEngine {
     state: Arc<Mutex<ClientState>>,
+    /// 同一插件里的被控端，本机项目树变化时由桥接转给它。
+    shared: Arc<OnceLock<EmbeddedAgent>>,
     rt: Arc<tokio::runtime::Runtime>,
 }
 
@@ -283,7 +288,29 @@ impl ClientEngine {
                 .enable_all()
                 .build()?,
         );
-        Ok(Self { state, rt })
+        Ok(Self {
+            state,
+            shared: Arc::default(),
+            rt,
+        })
+    }
+
+    pub fn attach_agent(&self, agent: EmbeddedAgent) {
+        let _ = self.shared.set(agent);
+    }
+
+    /// 宿主先问哪些项目已共享，再只发送这些项目，未共享的项目不会离开宿主。
+    fn shared_projects(&self, params: &Value) -> Result<Value, RpcError> {
+        let agent = self
+            .shared
+            .get()
+            .ok_or_else(|| RpcError::new(ErrorCode::Unsupported, "no shared projects here"))?;
+        if let Some(rows) = params.get("projects") {
+            let rows = Vec::<ProjectRef>::deserialize(rows)
+                .map_err(|_| RpcError::new(ErrorCode::Internal, "invalid project list"))?;
+            agent.follow_host(&rows)?;
+        }
+        Ok(json!({ "projectIds": agent.bound_project_ids() }))
     }
 
     pub fn saved_hosts(&self) -> Vec<RemoteHost> {
@@ -688,6 +715,7 @@ impl ClientEngine {
                 let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 Ok(st.project_tree(host_id))
             }
+            "workspace.shared_projects" => self.shared_projects(&params),
             "workspace.connect_host" => {
                 let host_id = params["hostId"].as_str().unwrap_or("");
                 self.connect_host(host_id);

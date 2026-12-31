@@ -701,15 +701,21 @@ mod platform {
             .collect()
     }
 
-    fn tool_command_line(tool: &str) -> String {
-        match tool {
-            "cmd" => "cmd.exe".into(),
-            "powershell" => "powershell.exe -NoLogo".into(),
-            "pwsh" => "pwsh.exe -NoLogo".into(),
-            "bash" => "bash.exe".into(),
-            "claude" | "codex" | "agy" => format!("cmd.exe /k {tool}"),
-            _ => "cmd.exe".into(),
-        }
+    /// `path` 是登录环境的 PATH；cmd 总在系统目录里，不用查找。
+    pub(super) fn tool_command_line(tool: &str, path: &std::ffi::OsStr) -> Result<String> {
+        let args = match tool {
+            "powershell" | "pwsh" => " -NoLogo",
+            "bash" => "",
+            "claude" | "codex" | "agy" => return Ok(format!("cmd.exe /k {tool}")),
+            _ => return Ok("cmd.exe".into()),
+        };
+        // 这段说明会原样显示在主控端。
+        let exe = crate::agent::projects::find_shell(path, tool).ok_or_else(|| {
+            anyhow::anyhow!(
+                "对方电脑上找不到 {tool}，请换一个终端 / {tool} was not found on the remote computer; choose another shell"
+            )
+        })?;
+        Ok(format!("\"{}\"{args}", exe.display()))
     }
 
     fn build_env_block(extra: Vec<(String, String)>) -> Vec<u16> {
@@ -735,6 +741,8 @@ mod platform {
         rows: u16,
         extra_env: Vec<(String, String)>,
     ) -> Result<SpawnedPty> {
+        // 先确定要启动什么，找不到时还没有创建任何需要回收的句柄。
+        let command = tool_command_line(tool, &crate::user_env::path().unwrap_or_default())?;
         let mut in_read: HANDLE = ptr::null_mut();
         let mut in_write: HANDLE = ptr::null_mut();
         let mut out_read: HANDLE = ptr::null_mut();
@@ -809,7 +817,7 @@ mod platform {
         si.lpAttributeList = attr_list;
         let mut pi = PROCESS_INFORMATION::default();
 
-        let mut cmd_w = wide_nul(&tool_command_line(tool));
+        let mut cmd_w = wide_nul(&command);
         let cwd_str = crate::agent::projects::strip_win_verbatim(cwd);
         let cwd_w = wide_nul(&cwd_str);
         let env_w = build_env_block(extra_env);
@@ -1043,6 +1051,60 @@ mod tests {
         assert_eq!(ring.slice_from(2), (b"456789abcd".to_vec(), true));
         assert_eq!(ring.slice_from(10), (b"abcd".to_vec(), false));
         assert_eq!(ring.slice_from(99), (b"456789abcd".to_vec(), true));
+    }
+
+    /// 插件的 PATH 只有系统目录，Shell 必须按登录环境解析成完整路径再启动。
+    #[cfg(windows)]
+    #[test]
+    fn shells_are_started_by_full_path_from_the_login_environment() {
+        let bin = tempfile::tempdir().unwrap();
+        let dir = bin.path().join("with space");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("pwsh.exe"), b"").unwrap();
+        std::fs::write(dir.join("bash.cmd"), b"").unwrap();
+        let line = |tool: &str| platform::tool_command_line(tool, dir.as_os_str());
+        assert_eq!(
+            line("pwsh").unwrap(),
+            format!("\"{}\" -NoLogo", dir.join("pwsh.exe").display())
+        );
+        // PATH 里没有时退回系统自带的位置。
+        assert!(
+            line("powershell")
+                .unwrap()
+                .ends_with("powershell.exe\" -NoLogo")
+        );
+        assert!(line("bash").unwrap_err().to_string().contains("bash"));
+        assert_eq!(line("codex").unwrap(), "cmd.exe /k codex");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_really_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sess = PtySession::spawn(
+            "p-1".into(),
+            dir.path(),
+            "powershell".into(),
+            100,
+            30,
+            Vec::new(),
+        )
+        .unwrap();
+        let mut seat = sess.attach(None);
+        sess.write_input(seat.client_id, b"echo ('PS_' + 'OK')\r\n")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut text = String::new();
+        while !text.contains("PS_OK") && std::time::Instant::now() < deadline {
+            match seat.rx.try_recv() {
+                Ok(PtyEvent::Output { bytes, .. }) => {
+                    text.push_str(&String::from_utf8_lossy(&bytes))
+                }
+                _ => thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        sess.terminate_by_client(seat.client_id).unwrap();
+        assert!(text.contains("PS_OK"), "{text:?}");
     }
 
     #[test]

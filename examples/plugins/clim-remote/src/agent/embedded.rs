@@ -327,11 +327,31 @@ impl EmbeddedAgent {
                 shared.push(project.id);
             }
         }
-        // 顺序只影响对端显示，写入失败不算共享失败。
-        let _ = store.arrange(&shared);
+        // 顺序和外观只影响对端显示，写入失败不算共享失败。
+        let _ = store.follow_host(rows);
         drop(store);
         inner.state.announce_projects();
         shared.len()
+    }
+
+    /// 本机项目树变化后更新已共享的项目，有变化才通知已连接的设备。
+    pub fn follow_host(
+        &self,
+        rows: &[clim_plugin_sdk::ProjectRef],
+    ) -> Result<bool, clim_plugin_sdk::bridge::RpcError> {
+        let state = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.state.clone()
+        };
+        let changed = state
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .follow_host(rows)?;
+        if changed {
+            state.announce_projects();
+        }
+        Ok(changed)
     }
 
     pub fn bound_project_ids(&self) -> Vec<u64> {
@@ -608,6 +628,16 @@ mod tests {
         let rows = [row(2, "api", "Work"), row(1, "old", "Work")];
         assert_eq!(agent.add_projects_with_meta(&rows), 2);
         assert_eq!(names(changed), ["Work/api", "Work/old"]);
+        // 本机移动、改名、换顺序后自动跟上；没有共享的项目不会因此出现。
+        let moved = [
+            row(1, "renamed", "Home"),
+            row(2, "api", "Work"),
+            row(3, "private", "Work"),
+        ];
+        assert!(agent.follow_host(&moved).unwrap());
+        assert_eq!(names(changed), ["Home/renamed", "Work/api"]);
+        assert!(!agent.follow_host(&moved).unwrap());
+        assert!(agent.inner.lock().unwrap().state.hooks_tx.is_empty());
         assert_eq!(agent.clear_projects().unwrap(), 2);
         assert!(names(changed).is_empty());
         agent.stop_listener();

@@ -81,6 +81,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    engine.attach_agent(embedded.clone());
     client::spawn_bridge_thread(engine.clone());
 
     if let Err(err) = clim_plugin_sdk::serve_plugin(

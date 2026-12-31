@@ -52,6 +52,21 @@ impl FakeHost {
         (id, serde_json::from_slice(&reply.payload).unwrap())
     }
 
+    /// 不开流的普通请求；期间推送的事件跳过。
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = u64::from(self.next_stream.fetch_add(2, Ordering::Relaxed));
+        let req = json!({ "id": id, "method": method, "params": params });
+        self.send(0, FrameKind::Req, 0, serde_json::to_vec(&req).unwrap());
+        loop {
+            let frame = self.recv(0);
+            if frame.kind == FrameKind::Resp {
+                let reply: Value = serde_json::from_slice(&frame.payload).unwrap();
+                assert_eq!(reply["id"], id);
+                return reply;
+            }
+        }
+    }
+
     /// 发送内容并收下全部回传，返回拼好的 DATA（到结束标志或对端关流为止）。
     fn exchange(&mut self, id: u32, window: u32, content: &[u8]) -> Vec<Vec<u8>> {
         let mut credit = window;
@@ -370,6 +385,34 @@ async fn terminal_input_keeps_flowing_past_the_initial_window() -> Result<()> {
             sent += filler.len() as u32;
         }
         t.agent.ptys.lock().unwrap().kill(&session);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn host_can_refresh_shared_projects_over_the_bridge() -> Result<()> {
+    with_host(|t| {
+        // 没有接上被控端时说明不支持。
+        let reply = t.host.request("workspace.shared_projects", json!({}));
+        assert_eq!(reply["error"]["code"], ErrorCode::Unsupported as i32);
+
+        let dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let agent = EmbeddedAgent::start_auto(dir.path()).unwrap();
+        agent.stop_listener();
+        let row = |group: &str| json!({ "id": 7, "name": "api", "group": [group] });
+        let mut first = ProjectRef::deserialize(row("Old")).unwrap();
+        first.path = work.path().display().to_string();
+        assert_eq!(agent.add_projects_with_meta(&[first]), 1);
+        t.engine.attach_agent(agent);
+
+        let reply = t.host.request("workspace.shared_projects", json!({}));
+        assert_eq!(reply["result"]["projectIds"], json!([7]));
+        let rows = json!({ "projects": [row("New")] });
+        let reply = t.host.request("workspace.shared_projects", rows);
+        assert_eq!(reply["result"]["projectIds"], json!([7]));
+        let saved = std::fs::read_to_string(dir.path().join("projects.json")).unwrap();
+        assert!(saved.contains("New") && !saved.contains("Old"));
     })
     .await
 }

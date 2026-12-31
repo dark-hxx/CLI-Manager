@@ -49,6 +49,15 @@ pub(crate) fn unregister(plugin_id: &str, bridge: &Bridge) {
     }
 }
 
+pub(crate) fn bridge(plugin_id: &str) -> Option<Bridge> {
+    let links = LINKS.read().unwrap_or_else(|e| e.into_inner());
+    match links.get(plugin_id)? {
+        Backend::Bridge(bridge) => Some(bridge.clone()),
+        #[cfg(test)]
+        Backend::Fake(_) => None,
+    }
+}
+
 /// 用函数代替对端，返回可用于 [`Link::find`] 的插件编号。
 #[cfg(test)]
 pub(crate) fn fake(

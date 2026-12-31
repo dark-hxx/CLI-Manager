@@ -6,9 +6,12 @@ pub mod rules;
 
 use crate::tls::write_secret_file;
 use anyhow::{Result, bail, ensure};
-use clim_plugin_sdk::bridge::{
-    ErrorCode, RpcError,
-    workspace::{RemoteProject, RemoteTool},
+use clim_plugin_sdk::{
+    ProjectRef,
+    bridge::{
+        ErrorCode, RpcError,
+        workspace::{RemoteProject, RemoteTool},
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -160,11 +163,7 @@ impl ProjectStore {
         allow_root: bool,
     ) -> Result<StoredProject> {
         let canonical = validate_project_dir(raw_dir, allow_root)?;
-        let clean_group: Vec<String> = group
-            .into_iter()
-            .filter_map(|g| clean_label(&g, rules::MAX_FOLDER_NAME))
-            .take(rules::MAX_FOLDER_DEPTH)
-            .collect();
+        let clean_group = clean_group(&group);
         let clean_tool = default_tool.and_then(|t| clean_label(&t, 32));
         let clean_icon = icon.and_then(|i| clean_label(&i, 64));
         // 本机可以有多个项目共用一个目录，它们各自的名称和文件夹都要保留。
@@ -234,22 +233,41 @@ impl ProjectStore {
         Ok(entry)
     }
 
-    /// 让这批记录按给定顺序占用它们原有的位置，其余记录不动，
-    /// 对端的文件夹和项目顺序才与本机项目树一致。
-    pub fn arrange(&mut self, ids: &[String]) -> Result<()> {
-        let rank = |p: &StoredProject| ids.iter().position(|id| *id == p.id);
-        let slots: Vec<usize> = (0..self.projects.len())
-            .filter(|&i| rank(&self.projects[i]).is_some())
+    /// 让已共享的本机项目跟上本机项目树：名称、所在文件夹、默认工具、图标、颜色和顺序。
+    ///
+    /// 只改本机项目号相同的记录，不新增、不改目录；以本机为准，取消了的图标等也一并清除。
+    /// 这批记录按给定顺序占用它们原有的位置，其余记录不动。返回是否有变化。
+    pub fn follow_host(&mut self, rows: &[ProjectRef]) -> Result<bool, RpcError> {
+        let rank = |p: &StoredProject| {
+            let id = p.host_project_id?;
+            rows.iter().position(|r| r.id == id)
+        };
+        let mut projects = self.projects.clone();
+        let slots: Vec<usize> = (0..projects.len())
+            .filter(|&i| rank(&projects[i]).is_some())
             .collect();
-        let mut batch: Vec<_> = slots.iter().map(|&i| self.projects[i].clone()).collect();
-        if batch.is_sorted_by_key(rank) {
-            return Ok(());
-        }
+        let mut batch: Vec<_> = slots.iter().map(|&i| projects[i].clone()).collect();
+        let mut changed = !batch.is_sorted_by_key(rank);
         batch.sort_by_key(rank);
-        for (slot, project) in slots.into_iter().zip(batch) {
-            self.projects[slot] = project;
+        for project in &mut batch {
+            let Some(row) = rank(project).map(|i| &rows[i]) else {
+                continue;
+            };
+            let clean = |s: &Option<String>, max| s.as_deref().and_then(|s| clean_label(s, max));
+            let name = clean_label(&row.name, 80).unwrap_or_else(|| project.name.clone());
+            changed |= replace(&mut project.name, name);
+            changed |= replace(&mut project.group, clean_group(&row.group));
+            changed |= replace(&mut project.default_tool, clean(&row.tool, 32));
+            changed |= replace(&mut project.icon, clean(&row.icon, 64));
+            changed |= replace(&mut project.color, row.color);
         }
-        self.save()
+        if changed {
+            for (slot, project) in slots.into_iter().zip(batch) {
+                projects[slot] = project;
+            }
+            self.commit(projects, self.folders.clone())?;
+        }
+        Ok(changed)
     }
 
     pub fn clear(&mut self) -> Result<usize> {
@@ -314,6 +332,20 @@ fn dir_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| strip_win_verbatim(path))
+}
+
+fn clean_group(group: &[String]) -> Vec<String> {
+    group
+        .iter()
+        .filter_map(|g| clean_label(g, rules::MAX_FOLDER_NAME))
+        .take(rules::MAX_FOLDER_DEPTH)
+        .collect()
+}
+
+fn replace<T: PartialEq>(slot: &mut T, value: T) -> bool {
+    let changed = *slot != value;
+    *slot = value;
+    changed
 }
 
 fn clean_label(s: &str, max_bytes: usize) -> Option<String> {
@@ -408,7 +440,25 @@ fn find_in_path(path: &OsStr, bin: &str) -> bool {
     let exts = ["exe", "cmd", "bat"];
     #[cfg(not(windows))]
     let exts = [""];
-    for dir in std::env::split_paths(path) {
+    locate(path, bin, &exts).is_some()
+}
+
+/// 能直接交给系统启动的 Shell。`.cmd`、`.bat` 要经过 cmd，不算在内。
+///
+/// 插件自己的 PATH 只有系统目录，`CreateProcessW` 又只按它查找，所以探测和启动都要用
+/// 登录环境里的完整路径，否则列得出来的 Shell 会启动失败。
+#[cfg(windows)]
+pub fn find_shell(path: &OsStr, bin: &str) -> Option<PathBuf> {
+    locate(path, bin, &["exe"]).or_else(|| {
+        // Windows PowerShell 是系统组件，位置固定，用户的 PATH 里没有也能用。
+        let root = std::env::var_os("SystemRoot").filter(|_| bin == "powershell")?;
+        let exe = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        exe.is_file().then_some(exe)
+    })
+}
+
+fn locate(path: &OsStr, bin: &str, exts: &[&str]) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path).filter(|dir| dir.is_absolute()) {
         for ext in exts {
             let candidate = if ext.is_empty() {
                 dir.join(bin)
@@ -416,11 +466,11 @@ fn find_in_path(path: &OsStr, bin: &str) -> bool {
                 dir.join(format!("{bin}.{ext}"))
             };
             if candidate.is_file() {
-                return true;
+                return Some(candidate);
             }
         }
     }
-    false
+    None
 }
 
 pub fn detect_available_tools() -> Vec<RemoteTool> {
@@ -430,14 +480,15 @@ pub fn detect_available_tools() -> Vec<RemoteTool> {
     let mut tools = Vec::new();
     #[cfg(windows)]
     {
-        if found("pwsh") {
+        let shell = |bin: &str| find_shell(&path, bin).is_some();
+        if shell("pwsh") {
             tools.push(RemoteTool {
                 id: "pwsh".into(),
                 label: "PowerShell 7".into(),
                 is_cli: false,
             });
         }
-        if found("powershell") {
+        if shell("powershell") {
             tools.push(RemoteTool {
                 id: "powershell".into(),
                 label: "PowerShell".into(),
@@ -449,7 +500,7 @@ pub fn detect_available_tools() -> Vec<RemoteTool> {
             label: "CMD".into(),
             is_cli: false,
         });
-        if found("bash") {
+        if shell("bash") {
             tools.push(RemoteTool {
                 id: "bash".into(),
                 label: "Bash".into(),
@@ -624,25 +675,55 @@ mod tests {
     }
 
     #[test]
-    fn arrange_reorders_only_the_given_records() {
+    fn following_the_host_updates_only_bound_records() {
         let data = tempfile::tempdir().unwrap();
         let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
         let mut store = ProjectStore::load(data.path()).unwrap();
-        let ids: Vec<String> = dirs
-            .iter()
-            .map(|d| store.add(d.path(), None, false).unwrap().id)
-            .collect();
-        store
-            .arrange(&[ids[3].clone(), ids[2].clone(), ids[0].clone()])
-            .unwrap();
-        let saved = ProjectStore::load(data.path()).unwrap();
-        let order: Vec<_> = saved.list().iter().map(|p| p.id.clone()).collect();
-        assert_eq!(
-            order,
-            [&ids[3], &ids[1], &ids[2], &ids[0]].map(String::clone)
-        );
-        store.arrange(&["missing".into()]).unwrap();
-        assert_eq!(store.list().len(), 4);
+        // 第二条没有本机项目号，是命令行添加或很早以前共享的。
+        for (i, dir) in dirs.iter().enumerate() {
+            let host = (i != 1).then_some(i as u64);
+            let icon = Some("code".into());
+            store
+                .add_with_meta(
+                    dir.path(),
+                    Some(format!("p{i}")),
+                    host,
+                    vec![],
+                    None,
+                    icon,
+                    Some(7),
+                    false,
+                )
+                .unwrap();
+        }
+        let before: Vec<_> = store.list().to_vec();
+        let row = |id: u64, name: &str, group: &[&str]| ProjectRef {
+            id,
+            name: name.into(),
+            path: "ignored".into(),
+            group: group.iter().map(|g| g.to_string()).collect(),
+            tool: Some("codex".into()),
+            icon: None,
+            color: None,
+        };
+        let rows = [
+            row(3, "moved", &["Work", "Rust"]),
+            row(9, "private", &["Secret"]),
+            row(2, "p2", &[]),
+            row(0, "p0", &["Work"]),
+        ];
+        assert!(store.follow_host(&rows).unwrap());
+        let reloaded = ProjectStore::load(data.path()).unwrap();
+        let names: Vec<_> = reloaded.list().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["moved", "p1", "p2", "p0"]);
+        let moved = &reloaded.list()[0];
+        assert_eq!((&moved.id, &moved.path), (&before[3].id, &before[3].path));
+        assert_eq!(moved.group, ["Work", "Rust"]);
+        assert_eq!(moved.default_tool.as_deref(), Some("codex"));
+        // 本机取消了图标和颜色，对端也要清掉；没有对应项目的记录不动。
+        assert_eq!((&moved.icon, moved.color), (&None, None));
+        assert_eq!(reloaded.list()[1].icon.as_deref(), Some("code"));
+        assert!(!store.follow_host(&rows).unwrap());
     }
 
     #[cfg(unix)]

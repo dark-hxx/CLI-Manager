@@ -5,7 +5,73 @@ use std::time::Duration;
 
 const RENAME_HOST: &str = "workspace.rename_host";
 
+/// 共享项目的同步进度。
+pub(super) struct Shared {
+    revision: u64,
+    busy: bool,
+}
+
+const SHARED_PROJECTS: &str = "workspace.shared_projects";
+
 impl Workspace {
+    /// 本机项目树变化后，把已共享项目的名称、文件夹、图标等同步给远程插件。
+    ///
+    /// 先向插件取已共享的编号，只发送这些项目，未共享的项目不离开宿主。旧版插件不认识这个
+    /// 请求，忽略即可，用户仍可重新共享。
+    pub(super) fn sync_shared_projects(&mut self, cx: &mut Context<Self>) {
+        let Some(revision) = self.workspace_revision() else {
+            return;
+        };
+        for id in self.plugins.remote_watched.clone() {
+            if self
+                .plugins
+                .remote_shared
+                .get(&id)
+                .is_some_and(|s| s.busy || s.revision == revision)
+            {
+                continue;
+            }
+            let Some(bridge) = crate::remote::link::bridge(&id) else {
+                continue;
+            };
+            let state = Shared {
+                revision,
+                busy: true,
+            };
+            self.plugins.remote_shared.insert(id.clone(), state);
+            let asking = bridge.clone();
+            let ask = cx.background_spawn(async move {
+                let reply = asking
+                    .call(
+                        SHARED_PROJECTS,
+                        serde_json::json!({}),
+                        Duration::from_secs(5),
+                    )
+                    .ok()?;
+                serde_json::from_value::<Vec<u64>>(reply["projectIds"].clone()).ok()
+            });
+            cx.spawn(async move |view, cx| {
+                if let Some(shared) = ask.await.filter(|ids| !ids.is_empty())
+                    && let Ok(rows) = view.read_with(cx, |ui, _| {
+                        crate::plugins::exchange::shared_listing(&ui.prefs, &shared)
+                    })
+                {
+                    cx.background_spawn(async move {
+                        let params = serde_json::json!({ "projects": rows });
+                        let _ = bridge.call(SHARED_PROJECTS, params, Duration::from_secs(10));
+                    })
+                    .await;
+                }
+                let _ = view.update(cx, |ui, _| {
+                    if let Some(s) = ui.plugins.remote_shared.get_mut(&id) {
+                        s.busy = false;
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     pub(crate) fn sync_remote_bridges(&mut self, cx: &mut Context<Self>) {
         let Some(host) = self.plugins.host.clone() else {
             return;
@@ -26,6 +92,7 @@ impl Workspace {
             .collect();
         for id in removed {
             self.plugins.remote_watched.remove(&id);
+            self.plugins.remote_shared.remove(&id);
             self.remote.clear_plugin(&id);
         }
         for (plugin_id, bridge) in active {
@@ -60,6 +127,7 @@ impl Workspace {
                 crate::remote::link::unregister(&plugin_id, &bridge);
                 let _ = view.update(cx, |ui, cx| {
                     ui.plugins.remote_watched.remove(&plugin_id);
+                    ui.plugins.remote_shared.remove(&plugin_id);
                     ui.remote.clear_plugin(&plugin_id);
                     ui.sync_remote_hosts(&plugin_id);
                     cx.notify();

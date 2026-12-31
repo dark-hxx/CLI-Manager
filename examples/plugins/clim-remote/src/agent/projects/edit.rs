@@ -1,6 +1,6 @@
 //! 主控端对共享清单的改动：项目的新建、修改、克隆，目录的新建、改名、移动、解散。
 //!
-//! 只用于没有界面的被控端；桌面版的项目树归宿主管，这里不改。
+//! 这些改动只用于没有界面的被控端；桌面版的项目树归宿主管，只借用 `commit` 保存宿主同步来的信息。
 //! 每次改动先写文件，成功后才替换内存里的清单。
 use super::{
     EnvVars, MAX_PROJECTS, ProjectFile, ProjectStore, StoredFolder, StoredProject, dir_name,
@@ -349,7 +349,7 @@ impl ProjectStore {
         })
     }
 
-    fn commit(
+    pub(super) fn commit(
         &mut self,
         projects: Vec<StoredProject>,
         folders: Vec<StoredFolder>,
