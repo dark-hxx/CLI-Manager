@@ -239,6 +239,7 @@ fn wrapped_paths_and_file_uris_are_clickable() {
 #[cfg(windows)]
 #[test]
 fn wsl_output_opens_files_in_the_session_distribution() {
+    crate::wsl::mounts::fixture();
     use crate::wsl::Place;
     let cwd = Path::new(r"\\wsl.localhost\Debian\srv\app");
     let place = Place::of(cwd).unwrap();

@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod mounts;
+
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 目录所在的发行版。`distro` 为空表示 wsl.exe 的默认发行版（盘符项目）。
@@ -79,28 +81,12 @@ pub(crate) fn metadata(path: &Path) -> Option<std::fs::Metadata> {
         .filter(|meta| !crate::files::is_link(meta))
 }
 
-/// `D:\a b` → `/mnt/d/a b`。拒绝相对盘符路径（`D:a`）。
+/// Convert a drive path only when its mount was observed in the default distribution.
 pub(crate) fn drive_to_linux(path: &Path) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let text = path.to_str()?;
-    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
-    let bytes = text.as_bytes();
-    if bytes.len() < 3
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || !matches!(bytes[2], b'\\' | b'/')
-    {
-        return None;
-    }
-    let drive = (bytes[0] as char).to_ascii_lowercase();
-    let tail = clean(&text[3..]);
-    let dir = format!("/mnt/{drive}{}", tail.trim_end_matches('/'));
-    valid_linux(&dir).then_some(dir)
+    mounts::linux(None, path)
 }
 
-/// `/mnt/d/a` → `D:\a`。`/mnt/data` 是普通 Linux 目录，不换算。
+/// 仅识别旧 Hook 命令中的历史路径，不用于实际会话换算。`/mnt/d/a` → `D:\a`。`/mnt/data` 是普通 Linux 目录，不换算。
 pub(crate) fn linux_to_drive(path: &str) -> Option<PathBuf> {
     let rest = path.strip_prefix("/mnt/")?;
     let (drive, tail) = rest.split_once('/').unwrap_or((rest, ""));
@@ -172,11 +158,15 @@ pub(crate) fn linux_input(path: &Path) -> bool {
 /// 返回 None 表示这不是 WSL 路径。
 pub(crate) fn project_folder(path: &Path) -> Option<io::Result<PathBuf>> {
     let place = if linux_input(path) {
-        if let Some(local) = linux_to_drive(path.to_str()?) {
+        let distro = default_distro();
+        if let Some(name) = &distro {
+            mounts::refresh(name);
+        }
+        if let Some(local) = mounts::windows(distro.as_deref(), path.to_str()?) {
             return Some(Ok(local));
         }
         Place {
-            distro: default_distro(),
+            distro,
             dir: path.to_str()?.to_owned(),
         }
     } else {
@@ -259,6 +249,7 @@ pub(crate) fn find_named_records(
     }
     const LIMIT: usize = 4 * 1024 * 1024;
     let (distro, dir) = unc(root).ok_or(io::ErrorKind::InvalidInput)?;
+    mounts::refresh(&distro);
     let depth = depth.to_string();
     let args = ["/bin/sh", "-c", FIND, "cli-manager", &dir, &depth, pattern];
     let out = run(Some(&distro), &args, b"", LIMIT, Duration::from_secs(20))?;
@@ -328,6 +319,19 @@ pub(crate) struct FileFingerprint {
 }
 
 impl Place {
+    pub(crate) fn for_launch(path: &Path) -> Option<Self> {
+        let (name, dir) = match unc(path) {
+            Some((name, dir)) => (name, Some(dir)),
+            None => (default_distro()?, None),
+        };
+        mounts::refresh(&name);
+        let dir = dir.or_else(|| mounts::linux(Some(&name), path))?;
+        Some(Self {
+            distro: Some(name),
+            dir,
+        })
+    }
+
     pub(crate) fn of(path: &Path) -> Option<Self> {
         if let Some((distro, dir)) = unc(path) {
             return Some(Self {
@@ -343,7 +347,8 @@ impl Place {
 
     /// 终端输出中的 Linux 绝对路径 → 宿主可打开的路径。
     pub(crate) fn host_path(&self, path: &str) -> Option<PathBuf> {
-        linux_to_drive(path).or_else(|| to_unc(self.distro.as_deref()?, path))
+        mounts::windows(self.distro.as_deref(), path)
+            .or_else(|| to_unc(self.distro.as_deref()?, path))
     }
 
     /// 把宿主路径换成此发行版可见的路径。其他发行版的文件在这里不可见，返回 None。
@@ -355,7 +360,7 @@ impl Place {
                 .or_else(default_distro)
                 .is_some_and(|own| own.eq_ignore_ascii_case(&distro))
                 .then_some(dir),
-            None => drive_to_linux(path),
+            None => mounts::linux(self.distro.as_deref(), path),
         }
     }
 

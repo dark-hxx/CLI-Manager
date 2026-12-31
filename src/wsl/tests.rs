@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn paths_map_between_windows_and_linux_without_guessing() {
+    crate::wsl::mounts::fixture();
     for (raw, distro, dir) in [
         (
             r"\\wsl.localhost\Ubuntu-24.04\home\a",
@@ -51,6 +52,7 @@ fn paths_map_between_windows_and_linux_without_guessing() {
 
 #[test]
 fn a_place_refuses_files_from_another_distribution() {
+    crate::wsl::mounts::fixture();
     let place = Place::of(Path::new(r"\\wsl$\Debian\srv\app")).unwrap();
     assert_eq!(
         place.translate(Path::new(r"C:\Temp\a.json")).unwrap(),
@@ -293,6 +295,7 @@ fn folder_listing_keeps_kinds_and_never_reports_failure_as_empty() {
 
 #[test]
 fn project_input_accepts_linux_paths_only_as_wsl() {
+    crate::wsl::mounts::fixture();
     assert!(linux_input(Path::new("/home/test/app")));
     for path in ["//server/share", r"D:\work", "home/test", "/a/../b"] {
         assert!(!linux_input(Path::new(path)), "{path}");
@@ -305,6 +308,7 @@ fn project_input_accepts_linux_paths_only_as_wsl() {
 
 #[test]
 fn record_directories_follow_the_distribution_that_wrote_them() {
+    crate::wsl::mounts::fixture();
     let file = to_unc("Ubuntu", "/home/test/.codex/sessions/a.jsonl").unwrap();
     let dir = |file: &Path, dir: &str| record_dir(file, dir.into());
     assert_eq!(

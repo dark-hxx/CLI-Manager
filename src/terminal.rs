@@ -326,7 +326,7 @@ impl Session {
                 &args,
                 &mut plan.target,
                 &mut plan.snapshot,
-                place.is_some(),
+                place.as_ref(),
             )?;
         }
         if let (Tool::Claude, Some(place), Some(target)) = (tool, &place, &mut plan.target) {
@@ -420,7 +420,12 @@ impl Session {
     fn wsl_place(path: &Path, tool: Tool, runtime: &Runtime) -> Result<Option<crate::wsl::Place>> {
         let place = (cfg!(windows)
             && (tool == Tool::Wsl || runtime.wsl && Tool::CLIS.contains(&tool)))
-        .then(|| crate::wsl::Place::of(path).context("Project directory unavailable in WSL"))
+        .then(|| {
+            crate::wsl::Place::for_launch(path).context(runtime.lang.t(
+                "无法定位 WSL 项目目录，请检查发行版和盘符挂载。",
+                "WSL project directory unavailable. Check the distribution and drive mounts.",
+            ))
+        })
         .transpose()?;
         if let Some(place) = place.as_ref().filter(|p| p.distro.is_some()) {
             let found = place.has_directory().context(runtime.lang.t(

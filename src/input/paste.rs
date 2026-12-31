@@ -208,19 +208,10 @@ fn quote(path: &Path, shell: Tool) -> Result<String, Issue> {
     let posix = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     match shell {
         Tool::Codex => Ok(raw.to_owned()),
-        Tool::Wsl => {
-            let bytes = raw.as_bytes();
-            if bytes.len() < 3
-                || !bytes[0].is_ascii_alphabetic()
-                || bytes[1] != b':'
-                || !matches!(bytes[2], b'/' | b'\\')
-            {
-                return Err(Issue::Path);
-            }
-            let drive = (bytes[0] as char).to_ascii_lowercase();
-            let tail = raw[3..].trim_start_matches(['/', '\\']).replace('\\', "/");
-            Ok(posix(format!("/mnt/{drive}/{tail}").trim_end_matches('/')))
-        }
+        Tool::Wsl => crate::wsl::drive_to_linux(path)
+            .as_deref()
+            .map(posix)
+            .ok_or(Issue::Path),
         Tool::Cmd if raw.contains(['%', '!']) => Err(Issue::Path),
         Tool::Cmd => Ok(format!("\"{raw}\"")),
         Tool::GitBash | Tool::Zsh | Tool::Bash | Tool::Sh => Ok(posix(raw)),

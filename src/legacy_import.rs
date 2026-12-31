@@ -1307,9 +1307,10 @@ fn linux_path(raw: &str) -> Option<String> {
 
 /// 旧版在默认发行版中打开 Linux 路径。这里写明发行版，以后更改默认值也不会换环境。
 fn wsl_project_path(raw: &str, distro: impl FnOnce() -> Option<String>) -> Option<PathBuf> {
-    match crate::wsl::linux_to_drive(raw) {
+    let name = distro()?;
+    match crate::wsl::mounts::windows(Some(&name), raw) {
         Some(path) => normalize_project_path(path.to_str()?),
-        None => crate::wsl::to_unc(&distro()?, raw),
+        None => crate::wsl::to_unc(&name, raw),
     }
 }
 
@@ -1622,12 +1623,19 @@ mod tests {
         );
         assert_eq!(wsl_project_path(&raw, || None), None);
         assert!(linux_path("//server/share").is_none() && linux_path(r"D:\a").is_none());
-        // 盘符挂载目录仍按本机目录检查，不查询发行版。
+        // 导入预览不启动发行版。没有挂载证据时保留为发行版路径。
         assert_eq!(
-            wsl_project_path("/mnt/c/cli-manager-missing-folder", || panic!("distro")),
+            wsl_project_path("/mnt/c/Windows", || Some("Unprobed".into())),
+            crate::wsl::to_unc("Unprobed", "/mnt/c/Windows")
+        );
+        crate::wsl::mounts::fixture();
+        assert_eq!(
+            wsl_project_path("/mnt/c/cli-manager-missing-folder", || Some(
+                "Debian".into()
+            )),
             None
         );
-        assert!(wsl_project_path("/mnt/c/Windows", || panic!("distro")).is_some());
+        assert!(wsl_project_path("/mnt/c/Windows", || Some("Debian".into())).is_some());
     }
 
     #[test]
