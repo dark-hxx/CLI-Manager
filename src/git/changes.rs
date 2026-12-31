@@ -125,10 +125,10 @@ impl Workspace {
                     "T" => p.blue,
                     _ => p.text,
                 };
-                let label = if self.git.changes.flat || *depth == 24 {
+                let label = if self.git.changes.flat {
                     change.path.display().to_string()
                 } else {
-                    change.path.file_name()?.to_string_lossy().into_owned()
+                    super::tree::file_label(&change.path, *depth)
                 };
                 let target = change.clone();
                 let token = self.git.cancel.clone();
@@ -425,6 +425,18 @@ impl Workspace {
                 )
             });
         let footer = self.commit_footer(data, p, cx);
+        if list.tree.rows.is_empty() && data.clipped {
+            return panel
+                .child(p.panel_message(
+                    SEARCH,
+                    self.t(
+                        "结果不完整，请用 Git 核对其余文件",
+                        "Incomplete results. Check remaining files in Git.",
+                    ),
+                    amber,
+                ))
+                .child(footer);
+        }
         if list.tree.rows.is_empty() {
             return panel
                 .child(p.panel_message(

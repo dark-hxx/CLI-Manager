@@ -21,6 +21,9 @@ use std::{
 pub(super) struct Log {
     data: Option<Result<History, Fault>>,
     branch: Option<String>,
+    offsets: Vec<usize>,
+    paging: bool,
+    page_issue: Option<PageIssue>,
     refs: Line,
     search: Line,
     filtering_refs: bool,
@@ -35,6 +38,12 @@ pub(super) struct Log {
     cancel: Arc<AtomicBool>,
     details: Arc<AtomicBool>,
     scroll: UniformListScrollHandle,
+}
+
+#[derive(Clone, Copy)]
+enum PageIssue {
+    Oversize,
+    Read(Fault),
 }
 
 enum RefRow {
@@ -193,6 +202,80 @@ impl Workspace {
         .detach();
     }
 
+    fn turn_log_page(&mut self, next: bool, cx: &mut Context<Self>) {
+        let (Some(owner), Some(root)) = (self.project_id(), self.project_dir().map(Path::to_owned))
+        else {
+            return;
+        };
+        let Some(log) = self.git.history.as_mut() else {
+            return;
+        };
+        let Some(data) = log.history() else { return };
+        if log.paging || (next && !data.more) || (!next && log.offsets.is_empty()) {
+            return;
+        }
+        let tip = data.tip.clone();
+        let mut offsets = log.offsets.clone();
+        if next {
+            offsets.push(offsets.last().copied().unwrap_or(0) + data.commits.len());
+        } else {
+            offsets.pop();
+        }
+        let offset = offsets.last().copied().unwrap_or(0);
+        let token = log.cancel.clone();
+        let branch = log.branch.clone();
+        log.paging = true;
+        log.page_issue = None;
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let page = reader::history_page(
+                &root,
+                branch.as_deref(),
+                Some(&tip),
+                offset,
+                reader::COMMIT_LIMIT,
+                &token,
+            );
+            (root, token, page)
+        });
+        cx.spawn(async move |this, cx| {
+            let (root, token, page) = task.await;
+            let _ = this.update(cx, |ui, cx| {
+                if ui.project_id() != Some(owner) || ui.project_dir() != Some(root.as_path()) {
+                    return;
+                }
+                let Some(log) = ui
+                    .git
+                    .history
+                    .as_mut()
+                    .filter(|log| Arc::ptr_eq(&log.cancel, &token))
+                else {
+                    return;
+                };
+                log.paging = false;
+                cx.notify();
+                match page {
+                    Ok(page) if !page.commits.is_empty() => {
+                        log.details.store(true, Ordering::Relaxed);
+                        log.selected = None;
+                        log.files = None;
+                        log.data = Some(Ok(page));
+                        log.offsets = offsets;
+                        log.update_filter(true);
+                        log.update_filter(false);
+                        if let Some(i) = log.rows.first().copied() {
+                            ui.select_commit(i, cx);
+                        }
+                    }
+                    Ok(page) if page.clipped => log.page_issue = Some(PageIssue::Oversize),
+                    Ok(_) => log.page_issue = Some(PageIssue::Read(Fault::Changed)),
+                    Err(f) => log.page_issue = Some(PageIssue::Read(f)),
+                }
+            });
+        })
+        .detach();
+    }
+
     fn select_commit(&mut self, i: usize, cx: &mut Context<Self>) {
         let (Some(owner), Some(root)) = (self.project_id(), self.project_dir().map(Path::to_owned))
         else {
@@ -310,7 +393,10 @@ impl Workspace {
         } else {
             (
                 &log.search,
-                self.t("搜索提交、作者或 SHA", "Search commits, author or SHA"),
+                self.t(
+                    "搜索本页提交、作者或 SHA",
+                    "Search this page by commit, author or SHA",
+                ),
             )
         };
         let base = row().min_w_0().flex_1();
@@ -698,7 +784,7 @@ impl Workspace {
                             self.t("提交", "Commits"),
                             log.rows.len(),
                             if log.history().is_some_and(|h| h.clipped) {
-                                " · …"
+                                self.t(" · 部分内容已截断", " · Truncated")
                             } else {
                                 ""
                             }
@@ -717,10 +803,16 @@ impl Workspace {
         let msg = match &log.data {
             None => Some(self.t("正在读取提交记录…", "Loading commits…")),
             Some(Err(f)) => Some(self.git_issue(*f)),
+            Some(Ok(data)) if data.clipped && data.commits.is_empty() => Some(self.t(
+                "日志超出读取限制，无法完整显示",
+                "Log exceeds the read limit",
+            )),
             Some(Ok(data)) if data.commits.is_empty() => {
                 Some(self.t("此项目还没有提交记录", "No commits for this project yet"))
             }
-            _ if log.rows.is_empty() => Some(self.t("没有匹配的提交", "No matching commits")),
+            _ if log.rows.is_empty() => {
+                Some(self.t("本页没有匹配的提交", "No matching commits on this page"))
+            }
             _ => None,
         };
         let list = if let Some(label) = msg {
@@ -747,6 +839,73 @@ impl Workspace {
             )
             .child(scroll_hint(&log.scroll.0.borrow().base_handle, p))
         };
+        let list = list.when(
+            log.history().is_some_and(|h| h.more) || !log.offsets.is_empty(),
+            |list| {
+                let mut footer = row()
+                    .flex_none()
+                    .px(px(8.))
+                    .h(px(32.))
+                    .gap(px(6.))
+                    .border_t_1()
+                    .border_color(rgb(p.line))
+                    .child(
+                        text(
+                            if log.paging {
+                                self.t("加载中…", "Loading…").to_owned()
+                            } else {
+                                format!("{} {}", self.t("页码", "Page"), log.offsets.len() + 1)
+                            },
+                            12.,
+                            p.muted,
+                        )
+                        .flex_1()
+                        .truncate(),
+                    );
+                for (id, next, enabled, label) in [
+                    (
+                        "git-newer",
+                        false,
+                        !log.offsets.is_empty(),
+                        self.t("上一页", "Newer"),
+                    ),
+                    (
+                        "git-older",
+                        true,
+                        log.history().is_some_and(|h| h.more),
+                        self.t("下一页", "Older"),
+                    ),
+                ] {
+                    footer = footer.child(
+                        p.button(id, label)
+                            .h(px(24.))
+                            .when(!enabled || log.paging, |b| b.opacity(0.45).cursor_default())
+                            .when(enabled && !log.paging, |b| {
+                                b.on_click(
+                                    cx.listener(move |ui, _, _, cx| ui.turn_log_page(next, cx)),
+                                )
+                            }),
+                    );
+                }
+                // The log covers the workspace toast. Keep paging errors visible
+                // inside the log until the next request, without replacing its rows.
+                list.when_some(log.page_issue, |list, fault| {
+                    let message = match fault {
+                        PageIssue::Oversize => self.t(
+                            "单条提交超过预览限制，请用 Git 查看。",
+                            "Commit too large to preview. View it in Git.",
+                        ),
+                        PageIssue::Read(Fault::Changed) => self.t(
+                            "提交记录已变化，请刷新日志。",
+                            "History changed. Refresh the log.",
+                        ),
+                        PageIssue::Read(other) => self.git_issue(other),
+                    };
+                    list.child(text(message, 12., p.red).flex_none().px(px(8.)).py(px(3.)))
+                })
+                .child(footer)
+            },
+        );
         col()
             .absolute()
             .left(px(left))

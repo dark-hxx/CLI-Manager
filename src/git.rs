@@ -472,13 +472,22 @@ impl Workspace {
                 .flex_none()
                 .child(text(self.git_section(detail.change.group), 12., p.sub).flex_1())
                 .when(patch.clipped, |d| {
-                    d.child(text(self.t("已截断", "Truncated"), 11., p.muted))
+                    d.child(text(
+                        self.t("仅预览部分差异", "Partial diff preview"),
+                        11.,
+                        p.muted,
+                    ))
                 })
                 .child(text(format!("+{}", patch.added), 12., p.green))
                 .child(text(format!("−{}", patch.removed), 12., p.red)),
         );
         if patch.lines.is_empty() {
-            let label = if patch.binary {
+            let label = if patch.clipped {
+                self.t(
+                    "差异超出预览限制，请用 Git 查看完整内容",
+                    "Diff exceeds preview limit. View it in Git.",
+                )
+            } else if patch.binary {
                 self.t("二进制文件不显示差异", "Binary diff not shown")
             } else {
                 self.t("没有可显示的文本差异", "No text changes to show")
