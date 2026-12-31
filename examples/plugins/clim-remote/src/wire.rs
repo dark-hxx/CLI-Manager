@@ -21,6 +21,12 @@ pub const STREAM_PAIR: u8 = 0x05;
 
 pub const BULK_FLAG_END: u8 = 0x01;
 
+/// `STREAM_BULK` 上的远程调用：头帧 [`CallHeader`]、内容帧，再收 [`CallReply`] 与内容帧。
+pub const BULK_OP_CALL: &str = "call";
+/// 对方认识 [`BULK_OP_CALL`]。
+pub const FEATURE_CALL: &str = "call.v1";
+const CONTENT_CHUNK: usize = 256 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientHello {
@@ -36,6 +42,35 @@ pub struct ServerHello {
     pub host_label: String,
     pub os: String,
     pub arch: String,
+    /// 旧版本不带这两项，按「没有新能力、不限制」处理；真正的权限检查始终在被控端。
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallHeader {
+    pub op: String,
+    pub method: String,
+    /// 主控端把这台主机设成了「仅观看」。
+    #[serde(default)]
+    pub read_only: bool,
+    pub params_len: usize,
+    pub body_len: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallReply {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+    #[serde(default)]
+    pub result_len: usize,
+    #[serde(default)]
+    pub body_len: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +100,9 @@ pub struct WireRpcReq {
     pub method: String,
     #[serde(default)]
     pub params: serde_json::Value,
+    /// 见 [`CallHeader::read_only`]。
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +172,110 @@ pub async fn read_wire_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result
         reader.read_exact(&mut buf).await?;
     }
     Ok(buf)
+}
+
+/// 把若干段字节连成一串内容帧发出，总会以带结束标记的一帧收尾。
+pub async fn write_content<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    parts: &[&[u8]],
+) -> io::Result<()> {
+    let mut left: usize = parts.iter().map(|p| p.len()).sum();
+    let mut frame = Vec::with_capacity(1 + left.min(CONTENT_CHUNK));
+    frame.push(0);
+    for part in parts {
+        let mut rest = *part;
+        while !rest.is_empty() {
+            let take = rest.len().min(CONTENT_CHUNK + 1 - frame.len());
+            frame.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+            left -= take;
+            if frame.len() > CONTENT_CHUNK && left > 0 {
+                write_wire_frame(writer, &frame).await?;
+                frame.truncate(1);
+            }
+        }
+    }
+    frame[0] = BULK_FLAG_END;
+    write_wire_frame(writer, &frame).await
+}
+
+/// 读满 `expected` 字节的内容；长度对不上按数据损坏处理。
+pub async fn read_content<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    expected: usize,
+) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(expected.min(CONTENT_CHUNK));
+    loop {
+        let frame = read_wire_frame(reader).await?;
+        let Some((&flags, body)) = frame.split_first() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "empty content frame",
+            ));
+        };
+        out.extend_from_slice(body);
+        let end = flags & BULK_FLAG_END != 0;
+        if out.len() > expected || (end && out.len() != expected) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "content length mismatch",
+            ));
+        }
+        if end {
+            return Ok(out);
+        }
+    }
+}
+
+/// 可以放进 `select!` 的读帧器。直接 `select!` [`read_wire_frame`] 时，另一分支先就绪
+/// 会丢掉已经读走的半帧，之后整条流错位；这里把半帧留在缓冲里，下次接着读。
+#[derive(Default)]
+pub struct FrameReader {
+    buf: Vec<u8>,
+}
+
+impl FrameReader {
+    pub async fn frame<R: AsyncRead + Unpin>(&mut self, reader: &mut R) -> io::Result<Vec<u8>> {
+        loop {
+            if let Some(frame) = self.take_frame()? {
+                return Ok(frame);
+            }
+            let mut chunk = [0u8; 8 * 1024];
+            let n = reader.read(&mut chunk).await?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    pub async fn json<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(
+        &mut self,
+        reader: &mut R,
+    ) -> io::Result<T> {
+        let bytes = self.frame(reader).await?;
+        serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    fn take_frame(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let Some(head) = self.buf.first_chunk::<4>() else {
+            return Ok(None);
+        };
+        let len = u32::from_be_bytes(*head) as usize;
+        if len > MAX_WIRE_FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "wire frame exceeds 1 MiB limit",
+            ));
+        }
+        if self.buf.len() < 4 + len {
+            return Ok(None);
+        }
+        let rest = self.buf.split_off(4 + len);
+        let mut frame = std::mem::replace(&mut self.buf, rest);
+        frame.drain(..4);
+        Ok(Some(frame))
+    }
 }
 
 pub async fn write_wire_json<W: AsyncWrite + Unpin, T: Serialize>(
@@ -274,6 +416,65 @@ mod tests {
             let mut cur = Cursor::new(bad_len);
             assert!(read_wire_frame(&mut cur).await.is_err());
         });
+    }
+
+    #[test]
+    fn content_roundtrip_checks_length() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let body: Vec<u8> = (0..CONTENT_CHUNK * 2 + 7).map(|i| i as u8).collect();
+            for parts in [
+                vec![&b"{}"[..], &body[..]],
+                vec![&body[..CONTENT_CHUNK]],
+                vec![&b""[..], &b""[..]],
+            ] {
+                let want: Vec<u8> = parts.concat();
+                let mut buf = Vec::new();
+                write_content(&mut buf, &parts).await.unwrap();
+                let got = read_content(&mut Cursor::new(&buf), want.len()).await;
+                assert_eq!(got.unwrap(), want);
+                assert!(
+                    read_content(&mut Cursor::new(&buf), want.len() + 1)
+                        .await
+                        .is_err()
+                );
+            }
+        });
+    }
+
+    /// 终端流里输出与输入同时到达时，读到一半的输入帧不能丢。
+    #[test]
+    fn frame_reader_survives_cancellation_mid_frame() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (mut tx, rx) = tokio::io::duplex(64);
+            let mut rx = tokio_util::compat::TokioAsyncReadCompatExt::compat(rx);
+            let mut wire = Vec::new();
+            write_wire_frame(&mut wire, b"hello").await.unwrap();
+            write_wire_frame(&mut wire, b"world").await.unwrap();
+            let mut reader = FrameReader::default();
+            use tokio::io::AsyncWriteExt as _;
+            tx.write_all(&wire[..6]).await.unwrap();
+            let half =
+                tokio::time::timeout(std::time::Duration::from_millis(20), reader.frame(&mut rx));
+            assert!(half.await.is_err());
+            tx.write_all(&wire[6..]).await.unwrap();
+            assert_eq!(reader.frame(&mut rx).await.unwrap(), b"hello");
+            assert_eq!(reader.frame(&mut rx).await.unwrap(), b"world");
+            drop(tx);
+            assert!(reader.frame(&mut rx).await.is_err());
+        });
+    }
+
+    #[test]
+    fn older_peers_omit_features_and_read_only() {
+        let hello: ServerHello = serde_json::from_str(
+            r#"{"protocolVersion":1,"hostId":"h","hostLabel":"b","os":"windows","arch":"x86_64"}"#,
+        )
+        .unwrap();
+        assert!(hello.features.is_empty() && !hello.read_only);
+        let req: WireRpcReq = serde_json::from_str(r#"{"id":1,"method":"m"}"#).unwrap();
+        assert!(!req.read_only);
     }
 
     #[test]

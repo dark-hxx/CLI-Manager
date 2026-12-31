@@ -2,6 +2,10 @@
 //! Bridge event forwarding, and `terminal.provider.v2` stream proxying.
 #![allow(dead_code)]
 
+mod call;
+mod streams;
+mod terminal;
+
 use crate::{
     agent::devices::clean_alias,
     tls::{self, IdentityKey, pubkey_fingerprint_short, write_secret_file},
@@ -12,10 +16,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use clim_plugin_sdk::bridge::{
-    BULK_WINDOW, BridgeClient, BridgeInput, BridgeSender, ErrorCode, FLAG_END_STREAM, RpcError,
-    TERM_WINDOW,
-    telemetry::{LogSubscribeReq, LogSubscribeResp},
-    terminal_v2::{TerminalOpenMode, TerminalOpenReq, TerminalOpenResp, TerminalStateUpdate},
+    BridgeClient, BridgeInput, BridgeSender, ErrorCode, FLAG_END_STREAM, REMOTE_CALL, RpcError,
     workspace::{RemoteHost, RemoteHostState, RemoteOs, RemoteProject},
 };
 use futures_util::AsyncWriteExt;
@@ -110,6 +111,9 @@ struct HostRuntime {
     arch: String,
     error: Option<String>,
     projects: Vec<RemoteProject>,
+    /// 最近一次握手时对方声明的能力与对本机的限制。
+    features: Vec<String>,
+    denied_control: bool,
     rpc_tx: Option<mpsc::UnboundedSender<OutboundRpc>>,
     stream_tx: Option<mpsc::UnboundedSender<oneshot::Sender<Result<yamux::Stream>>>>,
     want_connected: bool,
@@ -118,6 +122,23 @@ struct HostRuntime {
 }
 
 impl HostRuntime {
+    fn new(saved: SavedHost) -> Self {
+        Self {
+            saved,
+            state: RemoteHostState::Offline,
+            os: RemoteOs::Other,
+            arch: String::new(),
+            error: None,
+            projects: Vec::new(),
+            features: Vec::new(),
+            denied_control: false,
+            rpc_tx: None,
+            stream_tx: None,
+            want_connected: false,
+            run_id: 0,
+        }
+    }
+
     fn to_dto(&self) -> RemoteHost {
         RemoteHost {
             host_id: self.saved.host_id.clone(),
@@ -128,6 +149,8 @@ impl HostRuntime {
             arch: self.arch.clone(),
             fingerprint_short: self.saved.fingerprint_short.clone(),
             error: self.error.clone(),
+            features: self.features.clone(),
+            read_only: self.saved.read_only || self.denied_control,
         }
     }
 }
@@ -185,21 +208,7 @@ impl ClientState {
         let mut hosts = HashMap::new();
         for saved in saved_hosts {
             let id = saved.host_id.clone();
-            hosts.insert(
-                id,
-                HostRuntime {
-                    saved,
-                    state: RemoteHostState::Offline,
-                    os: RemoteOs::Other,
-                    arch: String::new(),
-                    error: None,
-                    projects: Vec::new(),
-                    rpc_tx: None,
-                    stream_tx: None,
-                    want_connected: false,
-                    run_id: 0,
-                },
-            );
+            hosts.insert(id, HostRuntime::new(saved));
         }
         Ok(Self {
             hosts_file,
@@ -488,21 +497,8 @@ impl ClientEngine {
                 .hosts
                 .get(&saved.host_id)
                 .and_then(|h| h.saved.alias.clone());
-            st.hosts.insert(
-                saved.host_id.clone(),
-                HostRuntime {
-                    saved: saved.clone(),
-                    state: RemoteHostState::Offline,
-                    os: RemoteOs::Other,
-                    arch: String::new(),
-                    error: None,
-                    projects: Vec::new(),
-                    rpc_tx: None,
-                    stream_tx: None,
-                    want_connected: false,
-                    run_id: 0,
-                },
-            );
+            st.hosts
+                .insert(saved.host_id.clone(), HostRuntime::new(saved.clone()));
             st.save_hosts()?;
             st.emit_hosts();
         }
@@ -560,27 +556,38 @@ impl ClientEngine {
         }
     }
 
-    pub fn rpc(&self, host_id: &str, method: &str, params: Value) -> Result<Value, RpcError> {
-        let tx = {
-            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.hosts
-                .get(host_id)
-                .and_then(|h| h.rpc_tx.clone())
-                .ok_or_else(|| RpcError::new(ErrorCode::HostOffline, "host is not connected"))?
-        };
+    /// 转发到被控端并等待结果。请求在调用时就已排队，返回值只负责等待。
+    pub(crate) fn request(
+        &self,
+        host_id: &str,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = Result<Value, RpcError>> + Send + use<> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        tx.send(OutboundRpc {
-            method: method.to_owned(),
-            params,
-            reply: reply_tx,
-        })
-        .map_err(|_| RpcError::new(ErrorCode::HostOffline, "host connection dropped"))?;
-        self.rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(15), reply_rx)
-                .await
-                .map_err(|_| RpcError::new(ErrorCode::HostOffline, "RPC timeout"))?
-                .map_err(|_| RpcError::new(ErrorCode::HostOffline, "RPC channel closed"))?
-        })
+        let queued = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hosts
+            .get(host_id)
+            .and_then(|h| h.rpc_tx.clone())
+            .and_then(|tx| {
+                tx.send(OutboundRpc {
+                    method: method.to_owned(),
+                    params,
+                    reply: reply_tx,
+                })
+                .ok()
+            });
+        async move {
+            let offline = |message: &str| RpcError::new(ErrorCode::HostOffline, message);
+            queued.ok_or_else(|| offline("host is not connected"))?;
+            match tokio::time::timeout(Duration::from_secs(15), reply_rx).await {
+                Ok(Ok(res)) => res,
+                Ok(Err(_)) => Err(offline("RPC channel closed")),
+                Err(_) => Err(offline("RPC timeout")),
+            }
+        }
     }
 
     pub fn serve_bridge_loop(&self, mut client: BridgeClient) {
@@ -606,6 +613,7 @@ impl ClientEngine {
                     "telemetry.fetch_transcript_image" => {
                         self.handle_bridge_fetch_image(&sender, stream_id, params)
                     }
+                    REMOTE_CALL => self.handle_bridge_call(&sender, stream_id, params),
                     _ => {
                         let _ = sender.respond_err(
                             stream_id,
@@ -695,8 +703,17 @@ impl ClientEngine {
             | "telemetry.mention_paths"
             | "telemetry.read_cli_history"
             | "telemetry.read_model_catalog" => {
+                // 在桥接循环之外等待，慢请求不会挡住其他主机。
                 let host_id = params["hostId"].as_str().unwrap_or("").to_owned();
-                self.rpc(&host_id, method, params)
+                let reply = self.request(&host_id, method, params);
+                let sender = sender.clone();
+                self.rt.spawn(async move {
+                    let _ = match reply.await {
+                        Ok(v) => sender.respond_ok(0, id, v),
+                        Err(e) => sender.respond_err(0, id, e),
+                    };
+                });
+                return;
             }
             _ => Err(RpcError::new(
                 ErrorCode::Internal,
@@ -713,338 +730,14 @@ impl ClientEngine {
         }
     }
 
-    fn handle_bridge_terminal_open(&self, sender: &BridgeSender, stream_id: u32, params: Value) {
-        let mut req: TerminalOpenReq = match serde_json::from_value(params) {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = sender.respond_err(
-                    stream_id,
-                    0,
-                    RpcError::new(ErrorCode::Internal, format!("invalid terminal.open: {e}")),
-                );
-                return;
-            }
-        };
-        if self
-            .state
+    /// 这台主机是否被本机设成「仅观看」。
+    fn view_only(&self, host_id: &str) -> bool {
+        self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .hosts
-            .get(&req.host_id)
+            .get(host_id)
             .is_some_and(|h| h.saved.read_only)
-        {
-            req.read_only = true;
-        }
-        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
-        let closed = Arc::new(AtomicBool::new(false));
-        let session_id = Arc::new(Mutex::new(match &req.mode {
-            TerminalOpenMode::Attach { session_id, .. } => Some(session_id.clone()),
-            TerminalOpenMode::Spawn { .. } => None,
-        }));
-        let last_acked_seq = Arc::new(AtomicU64::new(match &req.mode {
-            TerminalOpenMode::Attach { last_acked_seq, .. } => *last_acked_seq,
-            TerminalOpenMode::Spawn { .. } => 0,
-        }));
-        let proxy = TerminalProxy {
-            bridge_stream_id: stream_id,
-            host_id: req.host_id.clone(),
-            remote_project_id: req.remote_project_id.clone(),
-            session_id: session_id.clone(),
-            last_acked_seq: last_acked_seq.clone(),
-            inbound_tx,
-            closed: closed.clone(),
-        };
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .terminals
-            .insert(stream_id, proxy);
-        sender.set_initial_credit(stream_id, TERM_WINDOW);
-
-        let state_c = self.state.clone();
-        let sender_c = sender.clone();
-        self.rt.spawn(async move {
-            proxy_terminal_loop(
-                state_c,
-                sender_c,
-                stream_id,
-                req,
-                session_id,
-                last_acked_seq,
-                inbound_rx,
-                closed,
-            )
-            .await;
-        });
-    }
-
-    fn handle_bridge_log_subscribe(&self, sender: &BridgeSender, stream_id: u32, params: Value) {
-        let req: LogSubscribeReq = match serde_json::from_value(params) {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = sender.respond_err(
-                    stream_id,
-                    0,
-                    RpcError::new(
-                        ErrorCode::Internal,
-                        format!("invalid telemetry.subscribe_log: {e}"),
-                    ),
-                );
-                return;
-            }
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .log_cancels
-            .insert(stream_id, cancel.clone());
-        sender.set_initial_credit(stream_id, BULK_WINDOW);
-        let state_c = self.state.clone();
-        let sender_c = sender.clone();
-        self.rt.spawn(async move {
-            let mut remote = match open_remote_stream(&state_c, &req.host_id).await {
-                Ok(s) => s,
-                Err(err) => {
-                    let _ = sender_c.respond_err(stream_id, 0, err);
-                    state_c
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .log_cancels
-                        .remove(&stream_id);
-                    return;
-                }
-            };
-            if remote.write_all(&[wire::STREAM_LOG_TAIL]).await.is_err()
-                || wire::write_wire_json(&mut remote, &req).await.is_err()
-            {
-                let _ = sender_c.respond_err(
-                    stream_id,
-                    0,
-                    RpcError::new(ErrorCode::HostOffline, "log subscribe write failed"),
-                );
-                state_c
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .log_cancels
-                    .remove(&stream_id);
-                return;
-            }
-            let resp: LogSubscribeResp = match wire::read_wire_json(&mut remote).await {
-                Ok(r) => r,
-                Err(e) => {
-                    let _ = sender_c.respond_err(
-                        stream_id,
-                        0,
-                        RpcError::new(ErrorCode::HostOffline, format!("log subscribe failed: {e}")),
-                    );
-                    state_c
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .log_cancels
-                        .remove(&stream_id);
-                    return;
-                }
-            };
-            let _ = sender_c.respond_ok(
-                stream_id,
-                0,
-                serde_json::to_value(&resp).unwrap_or(Value::Null),
-            );
-            if !resp.accepted {
-                state_c
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .log_cancels
-                    .remove(&stream_id);
-                let _ = sender_c.close_stream(stream_id, None);
-                return;
-            }
-            while !cancel.load(Ordering::Acquire) {
-                match wire::read_wire_frame(&mut remote).await {
-                    Ok(frame) => {
-                        if sender_c.send_data(stream_id, frame, 0).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            state_c
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .log_cancels
-                .remove(&stream_id);
-            let _ = sender_c.close_stream(stream_id, None);
-        });
-    }
-
-    fn handle_bridge_upload_attachment(
-        &self,
-        sender: &BridgeSender,
-        stream_id: u32,
-        params: Value,
-    ) {
-        let host_id = params["hostId"].as_str().unwrap_or("").to_owned();
-        let session_id = params["sessionId"].as_str().unwrap_or("").to_owned();
-        let name = params["name"]
-            .as_str()
-            .unwrap_or("attachment.bin")
-            .to_owned();
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .uploads
-            .insert(stream_id, UploadProxy { tx });
-        sender.set_initial_credit(stream_id, BULK_WINDOW);
-        let state_c = self.state.clone();
-        let sender_c = sender.clone();
-        self.rt.spawn(async move {
-            let mut remote = match open_remote_stream(&state_c, &host_id).await {
-                Ok(s) => s,
-                Err(err) => {
-                    let _ = sender_c.respond_err(stream_id, 0, err);
-                    state_c
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .uploads
-                        .remove(&stream_id);
-                    return;
-                }
-            };
-            let header = json!({
-                "op": "upload_attachment",
-                "sessionId": session_id,
-                "name": name,
-            });
-            if remote.write_all(&[wire::STREAM_BULK]).await.is_err()
-                || wire::write_wire_json(&mut remote, &header).await.is_err()
-            {
-                let _ = sender_c.respond_err(
-                    stream_id,
-                    0,
-                    RpcError::new(ErrorCode::HostOffline, "bulk upload header failed"),
-                );
-                state_c
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .uploads
-                    .remove(&stream_id);
-                return;
-            }
-            // Respond immediately so host Bridge::open_stream does not deadlock
-            // waiting for RESP before streaming upload DATA chunks.
-            let _ = sender_c.respond_ok(stream_id, 0, json!({ "accepted": true }));
-            while let Some((chunk, end)) = rx.recv().await {
-                let mut frame = Vec::with_capacity(1 + chunk.len());
-                frame.push(if end { wire::BULK_FLAG_END } else { 0 });
-                frame.extend_from_slice(&chunk);
-                if wire::write_wire_frame(&mut remote, &frame).await.is_err() {
-                    break;
-                }
-                if end {
-                    break;
-                }
-            }
-            state_c
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .uploads
-                .remove(&stream_id);
-            let result_json = match wire::read_wire_json::<_, Value>(&mut remote).await {
-                Ok(resp) => resp,
-                Err(e) => json!({
-                    "ok": false,
-                    "error": RpcError::new(ErrorCode::HostOffline, format!("upload reply failed: {e}"))
-                }),
-            };
-            if let Ok(bytes) = serde_json::to_vec(&result_json) {
-                let _ = sender_c.send_data(stream_id, bytes, FLAG_END_STREAM);
-            }
-            let _ = sender_c.close_stream(stream_id, None);
-        });
-    }
-
-    fn handle_bridge_fetch_image(&self, sender: &BridgeSender, stream_id: u32, params: Value) {
-        let host_id = params["hostId"].as_str().unwrap_or("").to_owned();
-        let remote_project_id = params["remoteProjectId"].as_str().unwrap_or("").to_owned();
-        let session_id = params["sessionId"].as_str().unwrap_or("").to_owned();
-        let ref_key = params["refKey"].as_str().unwrap_or("").to_owned();
-        sender.set_initial_credit(stream_id, BULK_WINDOW);
-        let state_c = self.state.clone();
-        let sender_c = sender.clone();
-        self.rt.spawn(async move {
-            let mut remote = match open_remote_stream(&state_c, &host_id).await {
-                Ok(s) => s,
-                Err(err) => {
-                    let _ = sender_c.respond_err(stream_id, 0, err);
-                    return;
-                }
-            };
-            let header = json!({
-                "op": "fetch_transcript_image",
-                "remoteProjectId": remote_project_id,
-                "sessionId": session_id,
-                "refKey": ref_key,
-            });
-            if remote.write_all(&[wire::STREAM_BULK]).await.is_err()
-                || wire::write_wire_json(&mut remote, &header).await.is_err()
-            {
-                let _ = sender_c.respond_err(
-                    stream_id,
-                    0,
-                    RpcError::new(ErrorCode::HostOffline, "fetch image header failed"),
-                );
-                return;
-            }
-            match wire::read_wire_json::<_, Value>(&mut remote).await {
-                Ok(resp) if resp["ok"].as_bool() == Some(true) => {
-                    let _ = sender_c.respond_ok(
-                        stream_id,
-                        0,
-                        json!({ "size": resp["size"].as_u64().unwrap_or(0) }),
-                    );
-                }
-                Ok(resp) => {
-                    let err: RpcError = serde_json::from_value(resp["error"].clone())
-                        .unwrap_or_else(|_| RpcError::new(ErrorCode::PathForbidden, "image error"));
-                    let _ = sender_c.respond_err(stream_id, 0, err);
-                    return;
-                }
-                Err(e) => {
-                    let _ = sender_c.respond_err(
-                        stream_id,
-                        0,
-                        RpcError::new(ErrorCode::HostOffline, format!("fetch image failed: {e}")),
-                    );
-                    return;
-                }
-            }
-            loop {
-                let Ok(frame) = wire::read_wire_frame(&mut remote).await else {
-                    break;
-                };
-                let Some((&flags, body)) = frame.split_first() else {
-                    break;
-                };
-                let bridge_flag = if flags & wire::BULK_FLAG_END != 0 {
-                    FLAG_END_STREAM
-                } else {
-                    0
-                };
-                if sender_c
-                    .send_data(stream_id, body.to_vec(), bridge_flag)
-                    .is_err()
-                {
-                    break;
-                }
-                if bridge_flag != 0 {
-                    break;
-                }
-            }
-            let _ = sender_c.close_stream(stream_id, None);
-        });
     }
 }
 
@@ -1230,6 +923,8 @@ async fn connect_once(
             h.state = RemoteHostState::Online;
             h.os = parse_remote_os(&server_hello.os);
             h.arch = server_hello.arch;
+            h.features = server_hello.features;
+            h.denied_control = server_hello.read_only;
             h.saved.label = server_hello.host_label;
             h.saved.last_connected_ms = now_ms();
             h.error = None;
@@ -1273,6 +968,7 @@ async fn connect_once(
     });
 
     let mut next_id = 1u64;
+    let mut inbound = wire::FrameReader::default();
     let mut pending: HashMap<u64, oneshot::Sender<Result<Value, RpcError>>> = HashMap::new();
     let result = loop {
         tokio::select! {
@@ -1281,14 +977,20 @@ async fn connect_once(
                 let id = next_id;
                 next_id += 1;
                 pending.insert(id, req.reply);
+                let read_only = state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .hosts
+                    .get(&saved.host_id)
+                    .is_some_and(|h| h.saved.read_only);
                 if wire::write_wire_json(
                     &mut ctrl,
-                    &WireRpcReq { id, method: req.method, params: req.params },
+                    &WireRpcReq { id, method: req.method, params: req.params, read_only },
                 ).await.is_err() {
                     break Err((None, "control connection closed".into()));
                 }
             }
-            msg = wire::read_wire_json::<_, ControlMsg>(&mut ctrl) => {
+            msg = inbound.json::<_, ControlMsg>(&mut ctrl) => {
                 match msg {
                     Ok(ControlMsg::Resp(WireRpcResp { id, result, error })) => {
                         if let Some(tx) = pending.remove(&id) {
@@ -1342,192 +1044,6 @@ async fn connect_once(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn proxy_terminal_loop(
-    state: Arc<Mutex<ClientState>>,
-    sender: BridgeSender,
-    bridge_stream_id: u32,
-    initial_req: TerminalOpenReq,
-    session_id: Arc<Mutex<Option<String>>>,
-    last_acked_seq: Arc<AtomicU64>,
-    mut inbound_rx: mpsc::UnboundedReceiver<Vec<u8>>,
-    closed: Arc<AtomicBool>,
-) {
-    let mut first = true;
-    while !closed.load(Ordering::Acquire) {
-        let stream_tx = {
-            let st = state.lock().unwrap_or_else(|e| e.into_inner());
-            st.hosts
-                .get(&initial_req.host_id)
-                .and_then(|h| h.stream_tx.clone())
-        };
-        let Some(stream_tx) = stream_tx else {
-            if first {
-                let _ = sender.respond_err(
-                    bridge_stream_id,
-                    0,
-                    RpcError::new(ErrorCode::HostOffline, "host not connected"),
-                );
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        };
-        let (rep_tx, rep_rx) = oneshot::channel();
-        if stream_tx.send(rep_tx).is_err() {
-            if first {
-                let _ = sender.respond_err(
-                    bridge_stream_id,
-                    0,
-                    RpcError::new(ErrorCode::HostOffline, "host stream closed"),
-                );
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        }
-        let Ok(Ok(mut remote)) = rep_rx.await else {
-            if first {
-                let _ = sender.respond_err(
-                    bridge_stream_id,
-                    0,
-                    RpcError::new(ErrorCode::HostOffline, "failed to open remote stream"),
-                );
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        };
-
-        let open_req = if first {
-            initial_req.clone()
-        } else {
-            let Some(sid) = session_id.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
-                break;
-            };
-            TerminalOpenReq {
-                host_id: initial_req.host_id.clone(),
-                remote_project_id: initial_req.remote_project_id.clone(),
-                mode: TerminalOpenMode::Attach {
-                    session_id: sid,
-                    last_acked_seq: last_acked_seq.load(Ordering::Acquire),
-                },
-                cols: initial_req.cols,
-                rows: initial_req.rows,
-                read_only: initial_req.read_only,
-            }
-        };
-
-        if remote.write_all(&[wire::STREAM_TERMINAL]).await.is_err()
-            || wire::write_wire_json(&mut remote, &open_req).await.is_err()
-        {
-            if first {
-                let _ = sender.respond_err(
-                    bridge_stream_id,
-                    0,
-                    RpcError::new(ErrorCode::HostOffline, "terminal open write failed"),
-                );
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        }
-        let resp: TerminalOpenResp = match wire::read_wire_json(&mut remote).await {
-            Ok(r) => r,
-            Err(e) => {
-                if first {
-                    let _ = sender.respond_err(
-                        bridge_stream_id,
-                        0,
-                        RpcError::new(ErrorCode::HostOffline, format!("terminal open failed: {e}")),
-                    );
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                continue;
-            }
-        };
-        *session_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(resp.session_id.clone());
-
-        if first {
-            let _ = sender.respond_ok(
-                bridge_stream_id,
-                0,
-                serde_json::to_value(&resp).unwrap_or(Value::Null),
-            );
-            first = false;
-        } else {
-            let update = TerminalStateUpdate {
-                conn_state: "connected".into(),
-                role: if resp.writable { "writer" } else { "reader" }.into(),
-                truncated: resp.truncated,
-                reason: None,
-            };
-            let mut s_frame = vec![b'S'];
-            s_frame.extend_from_slice(&serde_json::to_vec(&update).unwrap_or_default());
-            let _ = sender.send_data(bridge_stream_id, s_frame, 0);
-            let _ = sender.send_data(bridge_stream_id, vec![b'C', u8::from(resp.writable)], 0);
-        }
-
-        let mut exited = false;
-        let mut user_closed = false;
-        loop {
-            tokio::select! {
-                in_msg = inbound_rx.recv() => {
-                    let Some(payload) = in_msg else {
-                        user_closed = true;
-                        break;
-                    };
-                    if payload.first() == Some(&b'D') || payload.first() == Some(&b'T') {
-                        let _ = wire::write_wire_frame(&mut remote, &payload).await;
-                        user_closed = true;
-                        break;
-                    }
-                    if wire::write_wire_frame(&mut remote, &payload).await.is_err() {
-                        break;
-                    }
-                }
-                out_msg = wire::read_wire_frame(&mut remote) => {
-                    let Ok(payload) = out_msg else { break };
-                    if payload.first() == Some(&b'X') {
-                        exited = true;
-                    }
-                    if sender.send_data(bridge_stream_id, payload, 0).is_err() {
-                        user_closed = true;
-                        break;
-                    }
-                    if exited {
-                        break;
-                    }
-                }
-            }
-        }
-        if exited || user_closed || closed.load(Ordering::Acquire) {
-            break;
-        }
-        // Network dropped mid-session: IMMEDIATELY freeze host input queue and signal reconnect.
-        let _ = sender.send_data(bridge_stream_id, vec![b'C', 0], 0);
-        let update = TerminalStateUpdate {
-            conn_state: "reconnecting".into(),
-            role: "reader".into(),
-            truncated: false,
-            reason: Some("connection interrupted".into()),
-        };
-        let mut s_frame = vec![b'S'];
-        s_frame.extend_from_slice(&serde_json::to_vec(&update).unwrap_or_default());
-        let _ = sender.send_data(bridge_stream_id, s_frame, 0);
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-
-    state
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .terminals
-        .remove(&bridge_stream_id);
-    let _ = sender.close_stream(bridge_stream_id, None);
-}
-
-#[allow(dead_code)]
 pub fn spawn_bridge_thread(engine: ClientEngine) {
     let _ = thread::Builder::new()
         .name("clim-remote-bridge".into())
@@ -1539,249 +1055,6 @@ pub fn spawn_bridge_thread(engine: ClientEngine) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::{AgentState, serve_on_listener};
-    use tokio::net::TcpListener;
-
-    /// 重试等待期间取消再连，旧的重连循环必须退出，否则每轮都会连两次。
-    #[tokio::test]
-    async fn cancelling_a_retry_and_reconnecting_keeps_one_loop() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?.to_string();
-        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = attempts.clone();
-        tokio::spawn(async move {
-            // 接上就断，让每次连接都失败。
-            while listener.accept().await.is_ok() {
-                seen.fetch_add(1, Ordering::SeqCst);
-            }
-        });
-        let engine = ClientEngine::load(dir.path())?;
-        engine.state.lock().unwrap().hosts.insert(
-            "h".into(),
-            HostRuntime {
-                saved: SavedHost {
-                    host_id: "h".into(),
-                    label: "h".into(),
-                    addr,
-                    host_pk_hex: hex_encode_32(&IdentityKey::generate().public_key),
-                    fingerprint_short: String::new(),
-                    read_only: false,
-                    last_connected_ms: 0,
-                    alias: None,
-                },
-                state: RemoteHostState::Offline,
-                os: RemoteOs::Other,
-                arch: String::new(),
-                error: None,
-                projects: Vec::new(),
-                rpc_tx: None,
-                stream_tx: None,
-                want_connected: false,
-                run_id: 0,
-            },
-        );
-        engine.connect_host("h");
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while engine.saved_hosts()[0].error.is_none() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await?;
-        engine.disconnect_host("h");
-        engine.connect_host("h");
-        // 失败后依次等 1、2 秒：只剩一个循环时，两秒内最多 1 + 2 次。
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let n = attempts.load(Ordering::SeqCst);
-        assert!((2..=3).contains(&n), "{n} attempts");
-        engine.disconnect_host("h");
-        tokio::task::spawn_blocking(move || drop(engine)).await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn client_engine_pairs_lists_projects_and_runs_shell_rpc() -> Result<()> {
-        let agent_dir = tempfile::tempdir()?;
-        let client_dir = tempfile::tempdir()?;
-        let proj_dir = tempfile::tempdir()?;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let agent = AgentState::load(agent_dir.path(), addr)?;
-        let proj =
-            agent
-                .projects
-                .lock()
-                .unwrap()
-                .add(proj_dir.path(), Some("alpha".into()), false)?;
-
-        let srv_agent = agent.clone();
-        let srv = tokio::spawn(async move {
-            let _ = serve_on_listener(srv_agent, listener).await;
-        });
-
-        let challenge = agent
-            .handle_admin(crate::agent::admin_ipc::AdminReq {
-                method: "pair".into(),
-                params: json!({ "ttl": 120 }),
-            })
-            .result
-            .unwrap();
-        let uri = challenge["uri"].as_str().unwrap().to_owned();
-
-        let engine = ClientEngine::load(client_dir.path())?;
-        let saved = tokio::task::spawn_blocking({
-            let engine = engine.clone();
-            move || engine.pair_and_save(&uri, None)
-        })
-        .await??;
-        assert_eq!(saved.host_id, agent.host_id);
-
-        // Wait for auto-connect + project list sync.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let hosts = engine.saved_hosts();
-            if hosts.iter().any(|h| h.state == RemoteHostState::Online) {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "host did not come online"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-
-        let res = tokio::task::spawn_blocking({
-            let engine = engine.clone();
-            let hid = saved.host_id.clone();
-            move || engine.rpc(&hid, "workspace.list_projects", json!({}))
-        })
-        .await??;
-        assert_eq!(res["projects"][0]["remoteProjectId"], proj.id);
-
-        // 保持连接时增减共享项目，对端列表自动更新，不必重连。
-        let extra_dir = tempfile::tempdir()?;
-        let admin = |method: &str, params: Value| {
-            agent
-                .handle_admin(crate::agent::admin_ipc::AdminReq {
-                    method: method.into(),
-                    params,
-                })
-                .result
-                .unwrap()
-        };
-        let names = |engine: &ClientEngine| {
-            let st = engine.state.lock().unwrap();
-            let projects = &st.hosts[&saved.host_id].projects;
-            projects.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
-        };
-        let extra = admin(
-            "projects.add",
-            json!({ "dir": extra_dir.path(), "name": "beta" }),
-        );
-        for expected in [vec!["alpha", "beta"], vec!["beta"]] {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while names(&engine) != expected {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "expected {expected:?}, got {:?}",
-                    names(&engine)
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            if expected.len() == 2 {
-                admin("projects.remove", json!({ "id": proj.id }));
-            }
-        }
-        assert_eq!(extra["name"], "beta");
-
-        engine.disconnect_host(&saved.host_id);
-        srv.abort();
-        let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn connect_by_addr_normalizes_pairs_with_password_and_honors_read_only() -> Result<()> {
-        assert_eq!(
-            ClientEngine::normalize_addr("192.168.1.20")?,
-            "192.168.1.20:7420"
-        );
-        assert_eq!(
-            ClientEngine::normalize_addr("192.168.1.20:9000")?,
-            "192.168.1.20:9000"
-        );
-        assert_eq!(ClientEngine::normalize_addr("[::1]")?, "[::1]:7420");
-        assert_eq!(ClientEngine::normalize_addr("[::1]:8888")?, "[::1]:8888");
-        assert_eq!(ClientEngine::normalize_addr("fe80::1")?, "[fe80::1]:7420");
-
-        let agent_dir = tempfile::tempdir()?;
-        let client_dir = tempfile::tempdir()?;
-        let proj_dir = tempfile::tempdir()?;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let addr = listener.local_addr()?;
-        let agent = AgentState::load(agent_dir.path(), addr)?;
-        let temp_pw = agent.pairing.lock().unwrap().refresh_temp_password();
-        let _proj =
-            agent
-                .projects
-                .lock()
-                .unwrap()
-                .add(proj_dir.path(), Some("ro-proj".into()), false)?;
-
-        let srv_agent = agent.clone();
-        let srv = tokio::spawn(async move {
-            let _ = serve_on_listener(srv_agent, listener).await;
-        });
-
-        let engine = ClientEngine::load(client_dir.path())?;
-        let addr_str = addr.to_string();
-        let saved = tokio::task::spawn_blocking({
-            let engine = engine.clone();
-            let addr_str = addr_str.clone();
-            let temp_pw = temp_pw.clone();
-            move || engine.connect_by_addr(&addr_str, Some(&temp_pw), true)
-        })
-        .await??;
-        assert!(saved.read_only);
-        assert!(engine.saved_hosts_detailed()[0].1);
-
-        // Also confirm fixed password pairing works via IP:Port without a pairing URI.
-        agent
-            .pairing
-            .lock()
-            .unwrap()
-            .set_fixed_password("FixedLAN#2026".into())
-            .unwrap();
-        let client2_dir = tempfile::tempdir()?;
-        let engine2 = ClientEngine::load(client2_dir.path())?;
-        let saved2 = tokio::task::spawn_blocking({
-            let engine2 = engine2.clone();
-            let addr_str = addr_str.clone();
-            move || engine2.connect_by_addr(&addr_str, Some("FixedLAN#2026"), false)
-        })
-        .await??;
-        assert!(!saved2.read_only);
-
-        // Reconnecting without password reuses pinned key and flips read_only mode.
-        let saved2_ro = tokio::task::spawn_blocking({
-            let engine2 = engine2.clone();
-            move || engine2.connect_by_addr(&addr_str, None, true)
-        })
-        .await??;
-        assert!(saved2_ro.read_only);
-
-        engine.disconnect_host(&saved.host_id);
-        engine2.disconnect_host(&saved2.host_id);
-        srv.abort();
-        let _ = tokio::task::spawn_blocking(move || {
-            drop(engine);
-            drop(engine2);
-        })
-        .await;
-        Ok(())
-    }
-}
+mod bridge_tests;
+#[cfg(test)]
+mod tests;

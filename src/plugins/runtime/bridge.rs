@@ -26,8 +26,13 @@ pub(crate) const ENV_TOKEN: &str = "CLIM_BRIDGE_TOKEN";
 pub(crate) const HEADER_LEN: usize = 12;
 pub(crate) const MAX_BRIDGE_FRAME: usize = 1024 * 1024;
 pub(crate) const TERM_WINDOW: u32 = 256 * 1024;
-#[allow(dead_code)]
 pub(crate) const BULK_WINDOW: u32 = 512 * 1024;
+/// 带二进制正文的远程调用，每次独占一条流。
+pub(crate) const REMOTE_CALL: &str = "remote.call";
+/// 单向的参数（或结果）加正文总量上限。
+pub(crate) const REMOTE_CALL_MAX: usize = 32 * 1024 * 1024;
+/// 每帧正文上限；须小于窗口减去插件的补窗批量，否则剩余额度可能不够发下一帧。
+pub(crate) const REMOTE_CALL_CHUNK: usize = 256 * 1024;
 const EVENT_QUEUE_CAP: usize = 256;
 
 pub(crate) const DIR_HOST_TO_PLUGIN: u8 = 1;
@@ -85,12 +90,32 @@ pub(crate) enum ErrorCode {
     ProtocolMismatch = -32010,
     CliNotRunning = -32011,
     Internal = -32012,
+    /// 对方不认识这个请求，通常是版本较旧。
+    Unsupported = -32013,
+    NotFound = -32014,
+    /// 内容已被别处改动，未写入。
+    Conflict = -32015,
+    AlreadyExists = -32016,
+    Cancelled = -32017,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RpcError {
     pub code: i32,
     pub message: String,
+}
+
+impl RpcError {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code: code as i32,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn is(&self, code: ErrorCode) -> bool {
+        self.code == code as i32
+    }
 }
 
 impl std::fmt::Display for RpcError {
@@ -249,8 +274,16 @@ impl Outbox {
     }
 
     fn add_credit(&mut self, stream_id: u32, delta: u32) {
-        let entry = self.credits.entry(stream_id).or_insert(TERM_WINDOW);
-        *entry = entry.saturating_add(delta);
+        // 流关闭后还可能收到补窗，不能因此重新登记。
+        if let Some(credit) = self.credits.get_mut(&stream_id) {
+            *credit = credit.saturating_add(delta);
+        }
+    }
+
+    /// 流已结束：没发出去的内容不会再有额度，留着只会占内存。
+    fn forget(&mut self, stream_id: u32) {
+        self.streams.remove(&stream_id);
+        self.credits.remove(&stream_id);
     }
 
     fn pop_next(&mut self) -> Option<Frame> {
@@ -290,6 +323,9 @@ impl Outbox {
                 self.rr.push_back(id);
             } else {
                 self.streams.remove(&id);
+            }
+            if frame.kind == FrameKind::Close {
+                self.credits.remove(&id);
             }
             return Some(frame);
         }
@@ -384,6 +420,17 @@ impl BridgeInner {
         })
     }
 
+    fn forget_stream(&self, stream_id: u32) -> Option<Arc<StreamState>> {
+        self.outbox
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .forget(stream_id);
+        self.streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&stream_id)
+    }
+
     fn enqueue_control(&self, frame: Frame) -> bool {
         let mut out = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
         let ok = out.push_control(frame);
@@ -456,10 +503,7 @@ impl BridgeInner {
                     st.deliver_resp(res);
                     if is_err || frame.flags & FLAG_END_STREAM != 0 {
                         st.deliver_item(StreamItem::Closed(None));
-                        self.streams
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&frame.stream_id);
+                        self.forget_stream(frame.stream_id);
                     }
                 }
             }
@@ -513,12 +557,7 @@ impl BridgeInner {
                         frame.payload[3],
                     ])
                 });
-                let st = self
-                    .streams
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&frame.stream_id);
-                if let Some(st) = st {
+                if let Some(st) = self.forget_stream(frame.stream_id) {
                     st.deliver_resp(Err(RpcError {
                         code: ErrorCode::HostOffline as i32,
                         message: "Stream closed before response".into(),
@@ -699,6 +738,15 @@ impl StreamHandle {
         }
     }
 
+    /// 放弃这条流：没发出去的内容直接丢掉，让对方尽快停下。
+    pub(crate) fn abort(&self) {
+        if !self.state.closed.load(Ordering::Acquire) {
+            self.inner.forget_stream(self.id);
+        }
+        self.close(None);
+    }
+
+    /// 正常关流，已排队的内容仍会先发完。
     pub(crate) fn close(&self, code: Option<i32>) {
         if !self.state.closed.swap(true, Ordering::AcqRel) {
             self.inner
@@ -733,6 +781,15 @@ impl Bridge {
             token_hex,
             inner: Some(listener),
         })
+    }
+
+    /// 在进程内的两条单向连接上收发，不经过令牌握手。
+    #[cfg(test)]
+    pub(crate) fn over(
+        reader: impl Read + Send + 'static,
+        writer: impl Write + Send + 'static,
+    ) -> Result<Self> {
+        Self::start_io(Box::new(reader), Box::new(writer))
     }
 
     fn start_io(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Result<Self> {
@@ -786,6 +843,10 @@ impl Bridge {
                 })?;
         }
         Ok(Self { inner })
+    }
+
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -868,11 +929,7 @@ impl Bridge {
                 payload,
             })
         {
-            self.inner
-                .streams
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&stream_id);
+            self.inner.forget_stream(stream_id);
             bail!("Failed to open bridge stream");
         }
         let deadline = Instant::now() + timeout;
@@ -914,11 +971,7 @@ impl Bridge {
                 value,
             )),
             Err(err) => {
-                self.inner
-                    .streams
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&stream_id);
+                self.inner.forget_stream(stream_id);
                 Err(err.into())
             }
         }

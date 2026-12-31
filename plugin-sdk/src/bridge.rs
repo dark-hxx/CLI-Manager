@@ -24,6 +24,17 @@ pub const MAX_BRIDGE_FRAME: usize = 1024 * 1024;
 pub const TERM_WINDOW: u32 = 256 * 1024;
 pub const BULK_WINDOW: u32 = 512 * 1024;
 
+/// 收到的 DATA 攒到这个量才补一次窗口。发送方的单帧必须小于「初始窗口 − 本值」，
+/// 否则剩余额度不够发、又没攒到补窗线，这条流会永远停住。
+const GRANT_BATCH: u32 = 64 * 1024;
+
+/// 承载任意远程请求的流方法：参数与二进制正文都走 DATA，不受单帧 1 MiB 限制。
+pub const REMOTE_CALL: &str = "remote.call";
+/// `REMOTE_CALL` 单向（参数＋正文，或结果＋正文）的总字节上限，更大的内容由调用方分段。
+pub const REMOTE_CALL_MAX: usize = 32 * 1024 * 1024;
+/// `REMOTE_CALL` 每个 DATA 帧的字节数，须满足 `GRANT_BATCH` 的约束。
+pub const REMOTE_CALL_CHUNK: usize = 256 * 1024;
+
 pub const DIR_HOST_TO_PLUGIN: u8 = 1;
 pub const DIR_PLUGIN_TO_HOST: u8 = 2;
 pub const HELLO_REQ_LEN: usize = 33;
@@ -78,6 +89,13 @@ pub enum ErrorCode {
     ProtocolMismatch = -32010,
     CliNotRunning = -32011,
     Internal = -32012,
+    /// 对方版本没有这项能力。
+    Unsupported = -32013,
+    NotFound = -32014,
+    /// 对方的内容在本次读取之后已被改动。
+    Conflict = -32015,
+    AlreadyExists = -32016,
+    Cancelled = -32017,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +217,12 @@ pub mod workspace {
         pub fingerprint_short: String,
         #[serde(default)]
         pub error: Option<String>,
+        /// 对方在握手时声明的能力，旧版本为空。
+        #[serde(default)]
+        pub features: Vec<String>,
+        /// 本机选了「仅观看」，或对方把本机设成了只读。
+        #[serde(default)]
+        pub read_only: bool,
     }
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,9 +445,18 @@ impl Outbox {
             } else {
                 self.streams.remove(&id);
             }
+            if frame.kind == FrameKind::Close {
+                self.credits.remove(&id);
+            }
             return Some(frame);
         }
         None
+    }
+
+    /// 对端已关闭这条流：没发出去的内容不会再有额度，留着只会占内存。
+    fn forget(&mut self, id: u32) {
+        self.streams.remove(&id);
+        self.credits.remove(&id);
     }
 }
 
@@ -541,8 +574,10 @@ impl BridgeSender {
 
     pub fn add_send_credit(&self, stream_id: u32, delta: u32) {
         let mut out = self.0.outbox.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = out.credits.entry(stream_id).or_insert(TERM_WINDOW);
-        *entry = entry.saturating_add(delta);
+        // 没有登记过额度的流按不限量发送；已关闭的流不再重新登记。
+        if let Some(credit) = out.credits.get_mut(&stream_id) {
+            *credit = credit.saturating_add(delta);
+        }
         self.0.ready.notify_one();
     }
 
@@ -568,6 +603,8 @@ impl BridgeSender {
 pub struct BridgeClient {
     reader: Box<dyn Read + Send>,
     sender: BridgeSender,
+    /// 每条流已收下、还没补给对方的字节数。
+    unacked: HashMap<u32, u32>,
 }
 
 fn decode_hex_32(hex: &str) -> io::Result<[u8; 32]> {
@@ -642,6 +679,14 @@ impl BridgeClient {
         hello(&mut *from_host, &token, DIR_HOST_TO_PLUGIN)?;
         let mut to_host = connect_endpoint(endpoint)?;
         hello(&mut *to_host, &token, DIR_PLUGIN_TO_HOST)?;
+        Self::over(from_host, to_host)
+    }
+
+    /// 在两条已完成握手的单向连接上收发；测试用它在进程内对接。
+    pub fn over(
+        from_host: impl Read + Send + 'static,
+        mut to_host: impl Write + Send + 'static,
+    ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             outbox: Mutex::new(Outbox::default()),
             ready: Condvar::new(),
@@ -671,20 +716,35 @@ impl BridgeClient {
                             out = next;
                         }
                     };
-                    if frame.encode(&mut *to_host).is_err() {
+                    if frame.encode(&mut to_host).is_err() {
                         writer_shared.closed.store(true, Ordering::Release);
                         return;
                     }
                 }
             })?;
         Ok(Self {
-            reader: from_host,
+            reader: Box::new(from_host),
             sender: BridgeSender(shared),
+            unacked: HashMap::new(),
         })
     }
 
     pub fn sender(&self) -> BridgeSender {
         self.sender.clone()
+    }
+
+    /// 宿主按额度发送 DATA，不补窗的话累计发满初始窗口后这条流就停住了。
+    fn grant_received(&mut self, stream_id: u32, bytes: usize, end: bool) {
+        if end {
+            self.unacked.remove(&stream_id);
+            return;
+        }
+        let pending = self.unacked.entry(stream_id).or_default();
+        *pending = pending.saturating_add(bytes as u32);
+        if *pending >= GRANT_BATCH {
+            let delta = std::mem::take(pending);
+            let _ = self.sender.grant_window(stream_id, delta);
+        }
     }
 
     pub fn next_input(&mut self) -> io::Result<BridgeInput> {
@@ -751,11 +811,18 @@ impl BridgeClient {
                     params: v["params"].clone(),
                 })
             }
-            FrameKind::Data => Ok(BridgeInput::StreamData {
-                stream_id: frame.stream_id,
-                flags: frame.flags,
-                payload: frame.payload,
-            }),
+            FrameKind::Data => {
+                self.grant_received(
+                    frame.stream_id,
+                    frame.payload.len(),
+                    frame.flags & FLAG_END_STREAM != 0,
+                );
+                Ok(BridgeInput::StreamData {
+                    stream_id: frame.stream_id,
+                    flags: frame.flags,
+                    payload: frame.payload,
+                })
+            }
             FrameKind::Window => {
                 if frame.payload.len() != 4 {
                     return Err(io::Error::new(
@@ -771,6 +838,13 @@ impl BridgeClient {
                 })
             }
             FrameKind::Close => {
+                self.unacked.remove(&frame.stream_id);
+                self.sender
+                    .0
+                    .outbox
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .forget(frame.stream_id);
                 let code = (frame.payload.len() == 4)
                     .then(|| i32::from_be_bytes(frame.payload.try_into().unwrap()));
                 Ok(BridgeInput::StreamClose {
@@ -875,5 +949,84 @@ mod tests {
         assert_eq!(out.pop_next().unwrap().stream_id, 3);
         assert_eq!(out.pop_next().unwrap().stream_id, 1);
         assert!(out.pop_next().is_none());
+    }
+
+    fn client_reading(frames: &[Frame]) -> (BridgeClient, Arc<Shared>) {
+        let mut wire = Vec::new();
+        for f in frames {
+            f.encode(&mut wire).unwrap();
+        }
+        let shared = Arc::new(Shared {
+            outbox: Mutex::new(Outbox::default()),
+            ready: Condvar::new(),
+            closed: AtomicBool::new(false),
+        });
+        let client = BridgeClient {
+            reader: Box::new(io::Cursor::new(wire)),
+            sender: BridgeSender(shared.clone()),
+            unacked: HashMap::new(),
+        };
+        (client, shared)
+    }
+
+    fn data(stream_id: u32, len: usize, flags: u8) -> Frame {
+        Frame {
+            stream_id,
+            kind: FrameKind::Data,
+            flags,
+            payload: vec![0; len],
+        }
+    }
+
+    /// 上传超过初始窗口、或终端累计输入超过窗口时，都靠这里补窗才能继续。
+    #[test]
+    fn received_data_is_credited_back_to_the_host() {
+        let total = 3 * BULK_WINDOW as usize;
+        let mut frames: Vec<Frame> = (0..total / REMOTE_CALL_CHUNK)
+            .map(|_| data(5, REMOTE_CALL_CHUNK, 0))
+            .collect();
+        frames.extend((0..9000).map(|_| data(7, 9, 0)));
+        let (mut client, shared) = client_reading(&frames);
+        for _ in &frames {
+            assert!(matches!(
+                client.next_input().unwrap(),
+                BridgeInput::StreamData { .. }
+            ));
+        }
+        let mut granted: HashMap<u32, u32> = HashMap::new();
+        let mut out = shared.outbox.lock().unwrap();
+        while let Some(f) = out.pop_next() {
+            assert_eq!(f.kind, FrameKind::Window);
+            *granted.entry(f.stream_id).or_default() +=
+                u32::from_be_bytes(f.payload.try_into().unwrap());
+        }
+        assert_eq!(granted[&5] as usize, total);
+        assert!(granted[&7] >= GRANT_BATCH && granted[&7] <= 81_000);
+    }
+
+    #[test]
+    fn a_call_chunk_always_fits_the_remaining_window() {
+        assert!(REMOTE_CALL_CHUNK as u32 <= BULK_WINDOW - GRANT_BATCH);
+    }
+
+    #[test]
+    fn closing_a_stream_drops_queued_data_and_credit() {
+        let close = Frame {
+            stream_id: 5,
+            kind: FrameKind::Close,
+            flags: 0,
+            payload: Vec::new(),
+        };
+        let (mut client, shared) = client_reading(&[close]);
+        let sender = client.sender();
+        sender.set_initial_credit(5, 10);
+        sender.send_data(5, vec![0; 100], 0).unwrap();
+        assert!(shared.outbox.lock().unwrap().pop_next().is_none());
+        assert!(matches!(
+            client.next_input().unwrap(),
+            BridgeInput::StreamClose { stream_id: 5, .. }
+        ));
+        let out = shared.outbox.lock().unwrap();
+        assert!(out.streams.is_empty() && out.credits.is_empty());
     }
 }

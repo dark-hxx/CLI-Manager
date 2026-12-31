@@ -769,6 +769,8 @@ mod tests {
             arch: "x86_64".into(),
             fingerprint_short: "ab:cd".into(),
             error: error.map(str::to_owned),
+            features: Vec::new(),
+            read_only: false,
         }
     }
 

@@ -1,9 +1,13 @@
 //! Runtime-only remote workspace state (`RemoteRegistry`), tab metadata,
 //! and bounded in-memory JSONL log ring buffer (`RemoteLogBuffer`).
 //!
-//! Remote hosts and projects are NEVER persisted into `workspace.json` (v11)
-//! and NEVER passed to `src/local_fs.rs`, `src/files.rs`, or `src/git.rs`.
+//! 远程主机和项目不写入本机 `workspace.json`。文件与 Git 只通过 [`place::Place`] 的虚拟路径
+//! 走远程调用；虚拟路径在本机文件系统里不存在，漏判时也不会碰到本机磁盘。
 #![allow(dead_code)]
+
+pub(crate) mod events;
+pub(crate) mod link;
+pub(crate) mod place;
 
 use crate::{model::Tool, plugins::remote_terminal::RemoteProcessState};
 use serde::{Deserialize, Serialize};
@@ -191,6 +195,18 @@ pub(crate) struct RemoteHost {
     pub fingerprint_short: String,
     #[serde(default)]
     pub error: Option<String>,
+    /// 对方支持的能力，如 `files.v1`；旧版对端为空。
+    #[serde(default)]
+    pub features: Vec<String>,
+    /// 本机只能观看：对方限制了这台设备，或本机把它设成了「仅观看」。
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl RemoteHost {
+    pub(crate) fn supports(&self, feature: &str) -> bool {
+        self.state == RemoteHostState::Online && self.features.iter().any(|f| f == feature)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,6 +452,18 @@ pub(crate) struct RemoteTabMeta {
     pub image_cache: Arc<std::sync::Mutex<RemoteImageCache>>,
 }
 
+impl RemoteTabMeta {
+    /// 标签所在项目的根，文件与 Git 界面用它的虚拟路径当目录。
+    pub(crate) fn place(&self) -> place::Place {
+        place::Place {
+            plugin_id: self.plugin_id.clone(),
+            host_id: self.host_id.clone(),
+            project_id: self.remote_project_id.clone(),
+            rel: String::new(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RemoteRegistry {
     hosts_by_plugin: HashMap<String, Vec<RemoteHost>>,
@@ -465,6 +493,7 @@ fn sanitize_host(mut h: RemoteHost) -> Option<RemoteHost> {
     if h.error.as_deref().is_some_and(|e| !safe_text(e, 200)) {
         h.error = None;
     }
+    h.features.truncate(64);
     Some(h)
 }
 
@@ -763,6 +792,8 @@ mod tests {
             arch: "x86_64".into(),
             fingerprint_short: "0123456789abcdef".into(),
             error: None,
+            features: Vec::new(),
+            read_only: false,
         };
         let good = RemoteHost {
             host_id: "h-1".into(),
@@ -773,6 +804,8 @@ mod tests {
             arch: "x86_64".into(),
             fingerprint_short: "0123456789abcdef".into(),
             error: None,
+            features: Vec::new(),
+            read_only: false,
         };
         reg.set_hosts("p", vec![bad, good]);
         assert_eq!(reg.hosts().len(), 1);
