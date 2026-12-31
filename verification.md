@@ -1,3 +1,12 @@
+# Windows · 2026-12-31 · 远程 Git 面板本地安装包（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，宿主代码为 `85ab888f`；`clim-remote` 升到 0.1.2。未签名、未推送、未发布。
+- **自动化验证**：
+  - `scripts/package.ps1 -Profile release`：通过，含安装包与便携包校验；`scripts/test-installer.py` 隔离安装、更新、卸载：通过。
+  - `plugin.py check / smoke --command manage / pack`：通过。
+  - 跨进程 E2E（用打包后的 0.1.2）：首次失败，原因是测试仍要求「仅观看」能新开终端，而被控端自 `90880900` 起拒绝。改为断言拒绝新开、允许只读接入已有会话后**通过**。E2E 不覆盖 Git 面板。
+- **未验项**：新安装包未在真实环境安装；Git 面板的实窗点击、双机联调、macOS/Linux。宿主 clippy 的原有告警未处理。
+
 # Windows · 2026-12-31 · 侧栏远程主机的按钮与菜单（TEMP）
 
 - **范围**：分支 `feat/lan-remote-plugin`，未提交。只改宿主：新增 `src/tree/remote_menu.rs`，改 `src/tree/remote.rs`、`src/tree.rs`、`src/workspace.rs`、`src/terminal_tabs/close.rs`；协议与插件不变。

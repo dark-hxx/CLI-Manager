@@ -1691,8 +1691,8 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
 
     // 5. Open remote terminal, verify shell output, attach 2nd reader, and test takeover.
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
-    // 5a. Explicit read_only=true terminal must attach as non-writable Reader even when alone.
-    let (ro_stream, ro_resp) = host.open_remote_terminal(
+    // 5a. A view-only open may not start a program on the controlled side.
+    let denied = host.open_remote_terminal(
         &plugin_id,
         TerminalOpenReq {
             host_id: host_id.clone(),
@@ -1705,20 +1705,9 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
             rows: 30,
             read_only: true,
         },
-    )?;
-    assert!(
-        !ro_resp.writable,
-        "read_only=true open must not grant writer role"
     );
-    let (ro_sess, _rx_ro) = crate::terminal::Session::attach_remote_plugin(ro_stream, 1000)?;
-    assert_eq!(ro_sess.remote_role(), Some(RemoteControlRole::Reader));
-    assert!(!ro_sess.writable());
-    let _ = bridge.call(
-        "workspace.terminate_session",
-        serde_json::json!({ "hostId": host_id, "sessionId": ro_resp.session_id }),
-        Duration::from_secs(5),
-    )?;
-    drop(ro_sess);
+    let denied = denied.err().expect("view-only spawn must be refused");
+    assert!(denied.to_string().contains("view-only"), "{denied:#}");
 
     // 5b. Normal interactive terminal, reader attach, and writer takeover.
     let (stream1, resp1) = host.open_remote_terminal(
@@ -1754,6 +1743,30 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+
+    // 5c. A view-only open attaches to a running session as a non-writable reader.
+    let (ro_stream, ro_resp) = host.open_remote_terminal(
+        &plugin_id,
+        TerminalOpenReq {
+            host_id: host_id.clone(),
+            remote_project_id: remote_project_id.clone(),
+            mode: TerminalOpenMode::Attach {
+                session_id: resp1.session_id.clone(),
+                last_acked_seq: 0,
+            },
+            cols: 100,
+            rows: 30,
+            read_only: true,
+        },
+    )?;
+    assert!(
+        !ro_resp.writable,
+        "read_only=true must not grant writer role"
+    );
+    let (ro_sess, _rx_ro) = crate::terminal::Session::attach_remote_plugin(ro_stream, 1000)?;
+    assert_eq!(ro_sess.remote_role(), Some(RemoteControlRole::Reader));
+    assert!(!ro_sess.writable());
+    drop(ro_sess);
 
     let (stream2, resp2) = host.open_remote_terminal(
         &plugin_id,
