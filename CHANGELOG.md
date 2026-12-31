@@ -2,12 +2,12 @@
 
 ## 1.5.15 · 2026-12-31
 
-- 修复 Windows 安装器对旧 FarDock 安装登记的兼容：同目录可验证时原位升级；登记冲突或记录不完整时安全停止，不改产品身份、不覆盖数据。
+- 修复 Windows GPUI 安装器与 Tauri 版共用 `Uninstall\CLI-Manager` 导致的安装/升级异常：GPUI 改用独立安装标识 `CLI-Manager-GPUI`（应用列表中显示为 `CLI-Manager (GPUI)`），避免误读或覆盖 Tauri 版登记与目录；恢复旧 `FarDock` 登记的无 `/D=` 自动识别、原位升级、维护卸载/重装、资源管理器右键菜单去重以及卸载删除数据目录时保留旧标记直至清尾校验的逻辑。
 
-## TEMP · Windows 安装器兼容旧登记
+## TEMP · Windows 安装器独立 GPUI 标识与旧 FarDock 迁移
 
-- 保持 CLI-Manager 为唯一新安装身份。可识别同目录的旧 FarDock 登记和数据标记，验证旧标记后原位更新，成功登记 CLI-Manager 后才移除旧注册表项；不改目录名、不覆盖数据。
-- 若新旧登记指向不同目录或旧登记不完整，安装器停止并提示，不自动选目录、卸载或清理数据。
+- GPUI 安装器使用独立注册表与资源管理器标识 `CLI-Manager-GPUI`（开发包为 `CLI-Manager-GPUI-Dev`，卸载项展示名 `CLI-Manager (GPUI)`），不再占用 Tauri 版的 `Uninstall\CLI-Manager`，支持与 Tauri 版安全并存。
+- 自动识别旧 `FarDock` 登记（含双击交互与无 `/D=` 静默升级），校验 `.fardock-install-data` 后原位更新，登记 `CLI-Manager-GPUI` 后移除同目录旧 `FarDock` 卸载登记和同目标旧右键菜单；兼容直接从旧 `FarDock` 登记执行维护卸载/重装，以及旧数据标记下的删除数据卸载。若新旧 GPUI 登记指向不同目录或登记不完整，停止并提示，不覆盖或清理数据。
 
 ## TEMP · WSL 供应商绑定与历史记录恢复
 
@@ -42,6 +42,7 @@
 ## TEMP · 命令模板
 
 - 快捷弹窗可向当前可写终端执行或填入命令模板，不再限定为本地 Shell 普通屏。
+- 快捷弹窗单击或按 Enter 仅填入模板，不提交，也不弹出填入成功提示；失败仍会提示。
 
 ## TEMP · 对话模式：@ 引用文件，粘贴长内容
 

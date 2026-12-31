@@ -82,6 +82,14 @@ Function .onInit
     ${EndIf}
   ${EndIf}
   ReadRegStr $ExistingDir HKCU "${REGKEY}" "InstallLocation"
+  ${If} $ExistingDir == ""
+    ReadRegStr $0 HKCU "${REGKEY}" "DisplayName"
+    ${If} $0 != ""
+      MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
   ${If} $ExistingDir != ""
   ${AndIf} $LegacyFound == 1
   ${AndIf} $ExistingDir != $LegacyDir
@@ -209,6 +217,8 @@ Function RemovePrevious
   IfErrors failed
   StrCmp $0 0 0 failed
   ReadRegStr $1 HKCU "${REGKEY}" "InstallLocation"
+  StrCmp $1 "" 0 failed
+  ReadRegStr $1 HKCU "${LEGACY_REGKEY}" "InstallLocation"
   StrCmp $1 "" 0 failed
   ClearErrors
   Return

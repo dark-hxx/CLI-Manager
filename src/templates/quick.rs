@@ -286,15 +286,7 @@ impl Workspace {
         }
         let sent = session.input(keys::paste(&command, mode));
         self.dismiss_quick(cx);
-        if sent {
-            self.show(
-                self.t(
-                    "已填入命令，未发送回车。",
-                    "Inserted without sending Enter.",
-                ),
-                cx,
-            );
-        } else {
+        if !sent {
             self.show(
                 self.t(
                     "终端不可用，未填入",
@@ -467,11 +459,27 @@ impl Workspace {
                                 .tooltip(theme.tip(raw_command))
                                 .on_click(cx.listener(move |ui, event: &ClickEvent, _, cx| {
                                     ui.templates.quick_cursor = Some(key);
-                                    if event.click_count() >= 2 && can_run {
+                                    if event.modifiers().shift || event.click_count() >= 2 {
                                         ui.run_quick(key, cx);
-                                    } else {
-                                        cx.notify();
+                                        return;
                                     }
+                                    let Some(target) = ui.quick_target() else {
+                                        ui.insert_quick(key, cx);
+                                        return;
+                                    };
+                                    cx.spawn(async move |this, cx| {
+                                        cx.background_executor()
+                                            .timer(std::time::Duration::from_millis(500))
+                                            .await;
+                                        let _ = this.update(cx, |ui, cx| {
+                                            if ui.quick_target() == Some(target)
+                                                && ui.templates.quick_cursor == Some(key)
+                                            {
+                                                ui.insert_quick(key, cx);
+                                            }
+                                        });
+                                    })
+                                    .detach();
                                 }))
                                 .child(
                                     row()
