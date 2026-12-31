@@ -141,7 +141,8 @@ CLI-Manager 是一款基于 **Rust + GPUI** 构建的多项目 AI CLI 原生桌�
 <a id="本地数据与卸载"></a>
 ## 💾 本地数据与卸载
 
-- **数据目录**：Windows 默认保存于程序旁 `data/workspace.json`，macOS 预览版为 `~/Library/Application Support/CLI-Manager-GPUI`。两端均可通过环境变量 `CLI_MANAGER_HOME` 指定独立绝对路径（Windows DPAPI 与 macOS 钥匙串密文不互通，请勿共用同一目录）。
+- **数据目录**：Windows 默认保存于程序旁 `data/workspace.json`，macOS 预览版为 `~/Library/Application Support/CLI-Manager-GPUI`。两端均可通过环境变量 `CLI_MANAGER_HOME` 指定独立绝对路径；仅在未设置时兼容旧变量 `FARDOCK_HOME`（Windows DPAPI 与 macOS 钥匙串密文不互通，请勿共用同一目录）。
+- **Windows 双版本共存**：原版和 GPUI 请安装到不同目录。GPUI 在系统中显示为「CLI-Manager (GPUI)」，自动识别有归属标记的旧 GPUI 目录。不需要卸载原版或重命名目录。若多个 GPUI 登记互相冲突，请先备份并核对路径，不要手动删除数据。
 - **兼容与卸载**：工作区 v11 兼容读取 v1–v10 并自动保存旧版原文件；卸载默认保留数据（勾选删除会同步清除安装目录内的备份）。Windows 如需切回系统默认终端运行时，可在「设置 → 终端 → 终端行为」关闭「Windows 终端兼容修复」并重启应用。
 
 ---

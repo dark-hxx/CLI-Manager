@@ -325,7 +325,10 @@ impl Endpoint {
             return Ok(self.url.clone());
         }
         let secret = platform::unprotect(&self.sealed)?;
-        if let Some(raw) = secret.strip_prefix("CLI-Manager proxy v1\n") {
+        if let Some(raw) = secret
+            .strip_prefix("CLI-Manager proxy v1\n")
+            .or_else(|| secret.strip_prefix("FarDock proxy v1\n"))
+        {
             let (scheme, authority) = raw
                 .split_once("://")
                 .ok_or_else(|| anyhow::anyhow!("Invalid proxy credentials"))?;
@@ -624,6 +627,11 @@ mod tests {
         assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1,test.local");
         saved.strip_proxy_credentials();
         assert!(!serde_json::to_string(&saved)?.contains("\"sealed\""));
+        let mut legacy = endpoint.clone();
+        legacy.sealed = platform::protect(&format!("FarDock proxy v1\n{raw}"))?;
+        assert_eq!(legacy.full_url()?, raw);
+        legacy.url = "http://localhost:1081".into();
+        assert!(legacy.full_url().is_err());
         let mut tampered = endpoint;
         tampered.url = "http://localhost:1081".into();
         assert!(tampered.full_url().is_err());

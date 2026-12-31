@@ -24,7 +24,7 @@ use std::{
 const RESTORED: &str = "restored";
 const RETENTION: Duration = Duration::from_secs(7 * 86400);
 pub(super) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
-const DIRECTORY: &str = ".cli-manager-history-backups";
+const HISTORY_DIRS: [&str; 2] = [".cli-manager-history-backups", ".fardock-history-backups"];
 const DATA: &str = "session.bak";
 const MANIFEST: &str = "manifest.json";
 const LIMIT: u64 = 16 * 1024;
@@ -881,15 +881,23 @@ pub(super) fn list(base: Option<&Path>, sources: &Sources) -> Listing {
     if base.is_none_or(|path| scan(path, sources, None, &mut listing).is_err()) {
         listing.partial = true;
     }
-    for tool in reader::TOOLS {
-        if let Some(root) = sources.get(tool) {
-            let path = root.join(DIRECTORY);
-            if lock_root(root).is_err()
-                || (path.try_exists().unwrap_or(true)
-                    && scan(&path, sources, Some((root, tool)), &mut listing).is_err())
+    let mut scan_legacy = |root: &Path, tool| {
+        if lock_root(root).is_err() {
+            listing.partial = true;
+            return;
+        }
+        for name in HISTORY_DIRS {
+            let path = root.join(name);
+            if path.try_exists().unwrap_or(true)
+                && scan(&path, sources, Some((root, tool)), &mut listing).is_err()
             {
                 listing.partial = true;
             }
+        }
+    };
+    for tool in reader::TOOLS {
+        if let Some(root) = sources.get(tool) {
+            scan_legacy(root, tool);
         }
     }
     if let Some(source) = sources
@@ -897,14 +905,7 @@ pub(super) fn list(base: Option<&Path>, sources: &Sources) -> Listing {
         .get(&super::super::adapters::Kind::Antigravity)
         && source.enabled
     {
-        let root = &source.path;
-        let path = root.join(DIRECTORY);
-        if lock_root(root).is_err()
-            || (path.try_exists().unwrap_or(true)
-                && scan(&path, sources, Some((root, Tool::Agy)), &mut listing).is_err())
-        {
-            listing.partial = true;
-        }
+        scan_legacy(&source.path, Tool::Agy);
     }
     listing
         .backups
@@ -930,7 +931,11 @@ fn pin_item(base: &Path, item: &Backup) -> Result<Vec<File>, Issue> {
         }
         base.to_owned()
     } else {
-        item.root.join(DIRECTORY)
+        HISTORY_DIRS
+            .into_iter()
+            .map(|dir| item.root.join(dir))
+            .find(|path| item.dir.parent() == Some(path.as_path()))
+            .ok_or(Issue::Unsafe)?
     };
     if item.dir.parent() != Some(root.as_path()) {
         return Err(Issue::Unsafe);
@@ -1142,7 +1147,8 @@ pub(super) fn restore(
     }
     verify(&mut file, record)?;
     if action == Action::Restore {
-        let temp = target.with_file_name(format!(".cli-manager-restore-{}.tmp", uuid::Uuid::new_v4()));
+        let temp =
+            target.with_file_name(format!(".cli-manager-restore-{}.tmp", uuid::Uuid::new_v4()));
         let staged = copy_checked(&mut file, record, &temp)?;
         #[cfg(target_os = "macos")]
         {
@@ -1194,6 +1200,14 @@ fn advisory_locks_do_not_allow_a_swapped_child_to_delete_its_group() -> Result<(
 #[cfg(all(test, windows))]
 #[test]
 fn legacy_backup_without_source_is_listed_and_restored_in_place() -> Result<(), Issue> {
+    for name in HISTORY_DIRS {
+        restore_legacy_directory(name)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+fn restore_legacy_directory(name: &str) -> Result<(), Issue> {
     let temp = tempfile::tempdir()?;
     let repository = tempfile::tempdir()?;
     let root = temp.path();
@@ -1219,7 +1233,7 @@ fn legacy_backup_without_source_is_listed_and_restored_in_place() -> Result<(), 
     };
     let bytes = serde_json::to_vec_pretty(&record).unwrap();
     assert!(!String::from_utf8_lossy(&bytes).contains("\"source\""));
-    let dir = root.join(DIRECTORY).join(key(&bytes));
+    let dir = root.join(name).join(key(&bytes));
     fs::create_dir_all(&dir)?;
     fs::write(dir.join(MANIFEST), bytes)?;
     move_handle(&file, &dir.join(DATA))?;

@@ -107,6 +107,7 @@ fn check_options(tool: Tool, args: &[String], env: &HashMap<String, String>) -> 
     for key in env.keys() {
         let key = key.to_ascii_uppercase();
         let blocked = key.starts_with("CLI_MANAGER_PROVIDER_")
+            || key.starts_with("FARDOCK_PROVIDER_")
             || match tool {
                 Tool::Claude => {
                     key.starts_with("ANTHROPIC_")

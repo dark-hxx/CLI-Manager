@@ -412,14 +412,27 @@ pub(crate) use crate::platform::paths::default_data_dir;
 
 fn storage_root(custom: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(dir) = custom {
-        ensure!(dir.is_absolute(), "CLI_MANAGER_HOME: expected an absolute path");
+        ensure!(
+            dir.is_absolute(),
+            "CLI_MANAGER_HOME: expected an absolute path"
+        );
         return Ok(dir);
     }
     default_data_dir()
 }
 
+fn storage_override_with(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    get("CLI_MANAGER_HOME")
+        .or_else(|| get("FARDOCK_HOME"))
+        .map(PathBuf::from)
+}
+
+pub(crate) fn storage_override() -> Option<PathBuf> {
+    storage_override_with(|key| std::env::var_os(key))
+}
+
 pub(crate) fn data_dir() -> Result<PathBuf> {
-    storage_root(std::env::var_os("CLI_MANAGER_HOME").map(PathBuf::from))
+    storage_root(storage_override())
 }
 
 pub fn config_file() -> Result<PathBuf> {
@@ -429,6 +442,13 @@ pub fn config_file() -> Result<PathBuf> {
 #[test]
 fn storage_override_must_be_absolute_and_wins_over_default() -> Result<()> {
     let root = std::env::current_dir()?.join("应用 测试");
+    let legacy =
+        storage_override_with(|key| (key == "FARDOCK_HOME").then(|| root.clone().into_os_string()));
+    assert_eq!(storage_root(legacy)?, root);
+    let both = storage_override_with(|key| Some(root.join(key).into_os_string()));
+    assert_eq!(storage_root(both)?, root.join("CLI_MANAGER_HOME"));
+    let invalid = storage_override_with(|key| Some(key.into()));
+    assert!(storage_root(invalid).is_err());
     assert_eq!(storage_root(None)?, default_data_dir()?);
     assert_eq!(storage_root(Some(root.clone()))?, root);
     assert!(storage_root(Some("relative".into())).is_err());
