@@ -110,6 +110,10 @@ impl<'a> Repo<'a> {
         }
     }
 
+    pub(super) fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+
     pub(super) fn run<S: AsRef<OsStr>>(
         &self,
         args: impl IntoIterator<Item = S>,
@@ -118,6 +122,19 @@ impl<'a> Repo<'a> {
             self.command().args(args),
             self.deadline,
             Some(self.cancel),
+            OUTPUT_LIMIT,
+        )
+    }
+
+    /// 已经开始改动仓库的命令：中途结束会留下锁，不再响应取消，时限也重新计算。
+    pub(super) fn finish<S: AsRef<OsStr>>(
+        &self,
+        args: impl IntoIterator<Item = S>,
+    ) -> Result<Output, Fault> {
+        run(
+            self.command().args(args),
+            Instant::now() + BUDGET,
+            None,
             OUTPUT_LIMIT,
         )
     }

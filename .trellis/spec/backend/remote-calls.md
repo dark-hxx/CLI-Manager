@@ -83,3 +83,23 @@ B 有界面时，改动写进 B 的真实项目树（主程序执行，需要用
 ## 启动
 
 `Spawn` 的 `tool` 与项目默认工具一致时，B 按项目自己的配置启动：参数、环境变量、Shell、启动命令、代理和供应商都在 B 端取得，A 不传也不知道其中的密钥。`resumeNativeId` 用于续聊，只接受该项目自己的历史会话编号。
+
+## `git.*`（能力 `git.v1`）
+
+B 用自己电脑上的 git 执行。A 只能指定文件、分支和提交编号，子命令与参数由 B 拼出，不接受任意 git 参数。
+
+| 方法 | 权限 | 参数（另带 `remoteProjectId`） | 结果 |
+|---|---|---|---|
+| `git.status` | View | `{}` | `{prefix, checkedAt, parts}`，三段：状态、已暂存行数、未暂存行数 |
+| `git.diff` | View | `{file, staged}` | `{parts}`，一段 |
+| `git.log` | View | `{branch?}` | `{parts}`，引用、工作树、提交记录；还没有提交时没有第三段 |
+| `git.commit_files` | View | `{hash}` | `{parts}`，文件标记、行数 |
+| `git.stage` / `git.unstage` | Control | `{file, head, branch, record, checkedAt}` | `{}` |
+| `git.commit` | Control | `{branch, head, files: [{path, entry}], message}` | `{hash}` |
+
+- **原始输出**：查询把 git 的输出原样放进正文，`parts: [{len, clipped, code}]` 依次给出每段的长度、是否截断和退出码。A 用解析本机输出的同一份代码处理，两边不会各有一套规则。每段上限 384 KiB。
+- **失败**：仓库本身的问题在结果里用 `fault` 返回：`missing_git`、`no_repository`、`invalid_path`、`filters`、`changed`、`index_update`、`commit_scope`、`commit_state`、`identity`、`commit_failed`、`timeout`、`failed`。权限、断线和取消仍用 `RpcError`。状态已变化时返回 `changed` 而不是 `Conflict`：它与其他几项一样由 Git 面板统一说明，A 收到后重新读取。
+- **不执行仓库配置的程序**：查询对仅观看设备开放，所以关闭外部差异、textconv、fsmonitor、分页器、钩子、别名和签名检查，不加载系统与全局配置，禁止一切网络协议。过滤器（`filter.*.clean` 等）关不掉，配置了就拒绝整个仓库。提交也不运行钩子，与本机面板相同。
+- **范围**：Git 目录固定是共享项目的根目录。仓库根可以在它之上，但状态、差异、记录和提交文件都只限项目目录内；分支名属于整个仓库，会全部列出。工作树不包含该项目时（如 `core.worktree` 指向别处）按「没有仓库」处理。项目以外的其他工作树只给目录名。沿途有链接的文件不读取。
+- **并发修改**：暂存类操作带回 `git.status` 给出的原始记录 `record`、`head`、`branch` 和 `checkedAt`（B 的时钟，对 A 不透明），B 重新读取后逐项核对，并要求文件在那之后没有写过。提交带回每个已暂存文件的 `entry`（写法同 `diff-tree --raw`），与暂存区和候选提交都一致才移动分支。
+- **取消**：查询随时可以取消，git 及其子进程一起结束。暂存和提交一旦开始写入就不再响应取消，避免留下锁。一次请求总时限 20 秒。

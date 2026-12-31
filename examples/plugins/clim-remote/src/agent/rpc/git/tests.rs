@@ -433,3 +433,193 @@ fn a_folder_without_a_repository_is_explained_and_cancelling_is_an_error() {
     let err = dispatch(&f.state, &caller, "git.status", params, Vec::new()).unwrap_err();
     assert!(err.code == ErrorCode::Cancelled as i32);
 }
+
+impl Fixture {
+    fn identity(&self) {
+        self.git(&["config", "user.name", "Tester"]);
+        self.git(&["config", "user.email", "fixture@example.invalid"]);
+        self.git(&["config", "core.autocrlf", "false"]);
+    }
+
+    /// 按当前状态组出对某个文件的操作，相当于主控端刚刷新过面板。
+    fn edit(&self, file: &str) -> Value {
+        let (result, parts) = self.view("git.status", json!({}));
+        let field = |name: &str| {
+            let line = parts[0].split('\0').find_map(|r| r.strip_prefix(name));
+            line.unwrap().to_owned()
+        };
+        let full = format!("{}{file}", result["prefix"].as_str().unwrap());
+        let record: String = parts[0]
+            .split_inclusive('\0')
+            .filter(|r| !r.starts_with('#') && r.trim_end_matches('\0').ends_with(&full))
+            .collect();
+        json!({
+            "file": file,
+            "head": field("# branch.oid "),
+            "branch": field("# branch.head "),
+            "record": record,
+            "checkedAt": result["checkedAt"],
+        })
+    }
+
+    fn plan(&self, message: &str) -> Value {
+        let mut plan = self.edit("");
+        plan["files"] = plan["record"]
+            .as_str()
+            .unwrap()
+            .split_terminator('\0')
+            .filter(|r| r.starts_with("1 ") && !r.starts_with("1 ."))
+            .map(|r| {
+                let f: Vec<_> = r.splitn(9, ' ').collect();
+                let entry = format!(":{} {} {} {} {}", f[3], f[4], f[6], f[7], &f[1][..1]);
+                json!({ "path": f[8], "entry": entry })
+            })
+            .collect();
+        plan["message"] = json!(message);
+        plan
+    }
+
+    fn cached(&self) -> String {
+        self.git(&["diff", "--cached", "--name-status", "-z"])
+    }
+}
+
+#[test]
+fn staging_and_unstaging_touch_exactly_one_file() {
+    for project in ["", "子 项目"] {
+        let f = Fixture::new(project);
+        f.identity();
+        f.write("-样例[1].txt", "selected\n");
+        f.write("-样例1.txt", "untouched\n");
+        let prefix = match project {
+            "" => String::new(),
+            name => format!("{name}/"),
+        };
+        let name = "-样例[1].txt";
+        assert_eq!(f.fault("git.stage", f.edit(name)), "none");
+        assert_eq!(f.cached(), format!("A\0{prefix}{name}\0"));
+        // 尚无提交时没有 HEAD 可恢复，走另一条命令。
+        assert_eq!(f.fault("git.unstage", f.edit(name)), "none");
+        assert_eq!(f.cached(), "");
+        f.commit_all("seed");
+
+        f.write(name, "edited\n");
+        f.write("-样例1.txt", "edited too\n");
+        assert_eq!(f.fault("git.stage", f.edit(name)), "none");
+        assert_eq!(f.cached(), format!("M\0{prefix}{name}\0"));
+        assert_eq!(f.fault("git.unstage", f.edit(name)), "none");
+        assert_eq!(f.cached(), "");
+        assert_eq!(fs::read_to_string(f.root.join(name)).unwrap(), "edited\n");
+
+        fs::remove_file(f.root.join(name)).unwrap();
+        assert_eq!(f.fault("git.stage", f.edit(name)), "none");
+        assert_eq!(f.cached(), format!("D\0{prefix}{name}\0"));
+    }
+}
+
+#[test]
+fn anything_that_changed_since_the_last_look_is_refused() {
+    let f = Fixture::new("");
+    f.identity();
+    f.write("a.txt", "one\n");
+    f.commit_all("seed");
+    f.write("a.txt", "two\n");
+    let old = f.edit("a.txt");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    f.write("a.txt", "three\n");
+    assert_eq!(f.fault("git.stage", old), "changed");
+
+    let mut moved = f.edit("a.txt");
+    moved["branch"] = json!("other");
+    assert_eq!(f.fault("git.stage", moved), "changed");
+    let mut forged = f.edit("a.txt");
+    forged["checkedAt"] = json!("soon");
+    assert_eq!(f.fault("git.stage", forged), "changed");
+    // 本来就没有暂存的内容。
+    assert_eq!(f.fault("git.unstage", f.edit("a.txt")), "changed");
+
+    // 文件变成目录后，不能把目录里的东西一起暂存。
+    let edit = f.edit("a.txt");
+    fs::remove_file(f.root.join("a.txt")).unwrap();
+    f.write("a.txt/inner", "x\n");
+    assert_eq!(f.fault("git.stage", edit), "invalid_path");
+    fs::remove_dir_all(f.root.join("a.txt")).unwrap();
+
+    // 暂存后又从磁盘删除的新文件只剩暂存区这一份。
+    f.write("only.txt", "precious\n");
+    f.git(&["add", "only.txt"]);
+    fs::remove_file(f.root.join("only.txt")).unwrap();
+    assert_eq!(f.fault("git.unstage", f.edit("only.txt")), "changed");
+    assert!(f.cached().contains("only.txt"));
+
+    f.write("b.txt", "b\n");
+    let edit = f.edit("b.txt");
+    fs::write(f.root.join(".git/index.lock"), "").unwrap();
+    assert_eq!(f.fault("git.stage", edit), "index_update");
+}
+
+#[test]
+fn a_commit_contains_exactly_what_was_reviewed() {
+    let f = Fixture::new("");
+    f.write("a.txt", "one\n");
+    f.git(&["add", "a.txt"]);
+    let plan = f.plan("初次提交");
+    assert_eq!(f.fault("git.commit", plan.clone()), "identity");
+    f.identity();
+    f.write("later.txt", "not staged\n");
+    let reply = f.call_as(false, "git.commit", plan.clone()).unwrap();
+    let hash = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    assert_eq!(reply.result["hash"], hash);
+    let shown = f.git(&["show", "--format=%s", "--name-only", "HEAD"]);
+    assert_eq!(shown, "初次提交\n\na.txt\n");
+    assert_eq!(f.fault("git.commit", plan), "changed");
+
+    f.write("a.txt", "two\n");
+    f.git(&["add", "a.txt"]);
+    let plan = f.plan("second");
+    f.git(&["add", "later.txt"]);
+    assert_eq!(f.fault("git.commit", plan), "changed");
+    assert_eq!(
+        f.fault("git.commit", f.plan("line\nbreak")),
+        "commit_failed"
+    );
+    assert_eq!(f.fault("git.commit", f.plan("  ")), "commit_failed");
+    f.git(&["config", "commit.gpgsign", "true"]);
+    assert_eq!(f.fault("git.commit", f.plan("signed")), "commit_state");
+    f.git(&["config", "--unset", "commit.gpgsign"]);
+    fs::write(f.root.join(".git/MERGE_HEAD"), "").unwrap();
+    assert_eq!(f.fault("git.commit", f.plan("merging")), "commit_state");
+    fs::remove_file(f.root.join(".git/MERGE_HEAD")).unwrap();
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), hash);
+    assert_eq!(f.fault("git.commit", f.plan("second")), "none");
+    assert_eq!(f.git(&["rev-parse", "HEAD~1"]).trim(), hash);
+    f.git(&["checkout", "-q", "--detach"]);
+    f.write("a.txt", "three\n");
+    f.git(&["add", "a.txt"]);
+    assert_eq!(f.fault("git.commit", f.plan("detached")), "commit_state");
+
+    // 项目只是仓库的一部分时，看不全要提交什么。
+    let f = Fixture::new("sub");
+    f.identity();
+    f.write("a.txt", "one\n");
+    f.git(&["add", "a.txt"]);
+    assert_eq!(f.fault("git.commit", f.plan("partial")), "commit_scope");
+}
+
+#[test]
+fn view_only_devices_cannot_change_the_repository() {
+    let f = Fixture::new("");
+    f.identity();
+    f.write("a.txt", "one\n");
+    f.git(&["add", "a.txt"]);
+    let edit = f.edit("a.txt");
+    for (method, params) in [
+        ("git.stage", edit.clone()),
+        ("git.unstage", edit),
+        ("git.commit", f.plan("nope")),
+    ] {
+        let err = f.call_as(true, method, params).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ReadOnly as i32, "{method}");
+    }
+    assert_eq!(f.cached(), "A\0a.txt\0");
+}

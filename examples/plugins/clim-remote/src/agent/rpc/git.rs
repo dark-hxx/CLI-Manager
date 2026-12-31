@@ -5,6 +5,7 @@
 mod process;
 #[cfg(test)]
 mod tests;
+mod write;
 
 use super::{Access, Caller, Reply};
 use crate::agent::AgentState;
@@ -28,6 +29,12 @@ enum Fault {
     NoRepository,
     InvalidPath,
     Filters,
+    Changed,
+    IndexUpdate,
+    CommitScope,
+    CommitState,
+    Identity,
+    CommitFailed,
     Timeout,
     Failed,
     Cancelled,
@@ -40,6 +47,12 @@ impl Fault {
             Self::NoRepository => "no_repository",
             Self::InvalidPath => "invalid_path",
             Self::Filters => "filters",
+            Self::Changed => "changed",
+            Self::IndexUpdate => "index_update",
+            Self::CommitScope => "commit_scope",
+            Self::CommitState => "commit_state",
+            Self::Identity => "identity",
+            Self::CommitFailed => "commit_failed",
             Self::Timeout => "timeout",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -66,6 +79,7 @@ struct CommitFilesArgs {
 pub(super) fn access(method: &str) -> Option<Access> {
     match method {
         "git.status" | "git.diff" | "git.log" | "git.commit_files" => Some(Access::View),
+        "git.stage" | "git.unstage" | "git.commit" => Some(Access::Control),
         _ => None,
     }
 }
@@ -92,6 +106,14 @@ pub(super) fn call(
         "git.commit_files" => {
             let ask = args(params)?;
             open().and_then(|repo| commit_files(&repo, &ask))
+        }
+        "git.stage" | "git.unstage" => {
+            let ask = args(params)?;
+            open().and_then(|repo| write::index(&repo, &ask, method == "git.stage"))
+        }
+        "git.commit" => {
+            let ask = args(params)?;
+            open().and_then(|repo| write::commit(&repo, &ask))
         }
         _ => unreachable!("{method} has no access rule"),
     };

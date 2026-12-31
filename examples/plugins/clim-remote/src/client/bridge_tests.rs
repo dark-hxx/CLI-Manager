@@ -1,4 +1,6 @@
 //! 宿主桥接 → 主控端 → TLS → 被控端的整条链路，宿主一侧用最小实现代替。
+mod git;
+
 use super::*;
 use crate::agent::{AgentState, admin_ipc::AdminReq, rpc::testing, serve_on_listener};
 use clim_plugin_sdk::bridge::{
