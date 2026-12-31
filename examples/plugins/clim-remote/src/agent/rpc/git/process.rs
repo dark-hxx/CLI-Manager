@@ -4,7 +4,7 @@
 use super::Fault;
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -17,6 +17,8 @@ use std::{
 pub(super) const OUTPUT_LIMIT: usize = 384 * 1024;
 /// 一次请求里全部 git 命令合计的时限。主控端等得更久一些。
 const BUDGET: Duration = Duration::from_secs(20);
+/// 改写工作区文件的时限。中途结束会留下改了一半的工作区，所以放宽。
+const CHECKOUT_BUDGET: Duration = Duration::from_secs(120);
 const NULL: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 /// 图形界面启动的进程在 macOS 上拿不到登录 Shell 的 PATH。
 const FALLBACK: &[&str] = if cfg!(target_os = "macos") {
@@ -62,9 +64,8 @@ impl<'a> Repo<'a> {
         if !root.is_absolute() || !canonical.is_dir() {
             return Err(Fault::NoRepository);
         }
-        let path = env::var_os("PATH").unwrap_or_default();
         let mut repo = Self {
-            git: find_git(&canonical, &path, FALLBACK).ok_or(Fault::MissingGit)?,
+            git: find_git(&canonical, &search_path(), FALLBACK).ok_or(Fault::MissingGit)?,
             dir: plain(root),
             canonical,
             prefix: String::new(),
@@ -134,6 +135,35 @@ impl<'a> Repo<'a> {
         run(
             self.command().args(args),
             Instant::now() + BUDGET,
+            None,
+            OUTPUT_LIMIT,
+        )
+    }
+
+    /// 会改写工作区文件的命令。换行与长路径设置通常写在系统或全局配置里，而那两份配置不加载，
+    /// 要单独带上，否则写出的文件与用户自己执行 git 时不同。
+    pub(super) fn checkout(&self, args: &[&str]) -> Result<Output, Fault> {
+        let mut settings = Vec::new();
+        for key in ["core.autocrlf", "core.eol", "core.longpaths"] {
+            let value = run(
+                self.command()
+                    .env_remove("GIT_CONFIG_NOSYSTEM")
+                    .env_remove("GIT_CONFIG_GLOBAL")
+                    .args(["config", "--get", key]),
+                self.deadline,
+                Some(self.cancel),
+                OUTPUT_LIMIT,
+            )?;
+            if let Some(value) = value.line().filter(|_| value.done()) {
+                settings.extend(["-c".to_owned(), format!("{key}={value}")]);
+            }
+        }
+        if self.cancelled() {
+            return Err(Fault::Cancelled);
+        }
+        run(
+            self.command().args(settings).args(args),
+            Instant::now() + CHECKOUT_BUDGET,
             None,
             OUTPUT_LIMIT,
         )
@@ -242,6 +272,11 @@ fn run(
         clipped,
         code: status.and_then(|s| s.code()),
     })
+}
+
+/// 查找 git 的目录。插件由桌面版启动时环境是清空的，这里只剩系统目录。
+fn search_path() -> OsString {
+    env::var_os("PATH").unwrap_or_default()
 }
 
 /// 不使用项目目录里的同名程序，包括从别处链接过来的。`project` 须是规范路径。

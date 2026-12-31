@@ -2,6 +2,7 @@
 //!
 //! 主控端只能指定文件、分支和提交编号，子命令与参数全部由这里拼出。查询结果是 git 的原始
 //! 输出，由主控端用与本机相同的代码解析；多段输出依次放进正文，长度见 `parts`。
+mod branch;
 mod process;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,11 @@ enum Fault {
     CommitState,
     Identity,
     CommitFailed,
+    BranchScope,
+    BranchName,
+    BranchExists,
+    SwitchFailed,
+    Discard,
     Timeout,
     Failed,
     Cancelled,
@@ -53,6 +59,11 @@ impl Fault {
             Self::CommitState => "commit_state",
             Self::Identity => "identity",
             Self::CommitFailed => "commit_failed",
+            Self::BranchScope => "branch_scope",
+            Self::BranchName => "branch_name",
+            Self::BranchExists => "branch_exists",
+            Self::SwitchFailed => "switch_failed",
+            Self::Discard => "discard",
             Self::Timeout => "timeout",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -79,7 +90,8 @@ struct CommitFilesArgs {
 pub(super) fn access(method: &str) -> Option<Access> {
     match method {
         "git.status" | "git.diff" | "git.log" | "git.commit_files" => Some(Access::View),
-        "git.stage" | "git.unstage" | "git.commit" => Some(Access::Control),
+        "git.stage" | "git.unstage" | "git.discard" | "git.commit" | "git.switch"
+        | "git.create_branch" => Some(Access::Control),
         _ => None,
     }
 }
@@ -107,9 +119,22 @@ pub(super) fn call(
             let ask = args(params)?;
             open().and_then(|repo| commit_files(&repo, &ask))
         }
-        "git.stage" | "git.unstage" => {
+        "git.stage" | "git.unstage" | "git.discard" => {
             let ask = args(params)?;
-            open().and_then(|repo| write::index(&repo, &ask, method == "git.stage"))
+            let action = match method {
+                "git.stage" => write::Action::Stage,
+                "git.unstage" => write::Action::Unstage,
+                _ => write::Action::Discard,
+            };
+            open().and_then(|repo| write::file(&repo, &ask, action))
+        }
+        "git.switch" => {
+            let ask = args(params)?;
+            open().and_then(|repo| branch::switch(&repo, &ask))
+        }
+        "git.create_branch" => {
+            let ask = args(params)?;
+            open().and_then(|repo| branch::create(&repo, &ask))
         }
         "git.commit" => {
             let ask = args(params)?;

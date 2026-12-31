@@ -1,4 +1,4 @@
-//! 暂存、取消暂存与提交。规则与本机面板一致：主控端带回它看到的状态，执行前重新核对，
+//! 暂存、取消暂存、放弃改动与提交。规则与本机面板一致：主控端带回它看到的状态，执行前重新核对，
 //! 不一致就拒绝，不替用户决定。
 use super::{Fault, check_file, nanos, process::Repo, read_status, valid_hash};
 use crate::agent::rpc::Reply;
@@ -6,9 +6,17 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action {
+    Stage,
+    Unstage,
+    /// 用暂存区里的内容覆盖工作区文件。未跟踪的文件没有可恢复的版本，不处理。
+    Discard,
+}
+
 /// 主控端看到的一个改动。`record` 是状态输出里该文件的原始记录。
 #[derive(Deserialize)]
-pub(super) struct IndexArgs {
+pub(super) struct FileArgs {
     file: String,
     head: String,
     branch: String,
@@ -83,13 +91,13 @@ impl State {
 }
 
 /// 从记录得出要处理的那一栏的标记，以及文件是否同时出现在别的栏。
-fn mark(record: &str, stage: bool) -> Result<(char, bool), Fault> {
+fn mark(record: &str, action: Action) -> Result<(char, bool), Fault> {
     let mut groups = 0;
     let mut found = None;
     for entry in record.split_terminator('\0') {
         if entry.starts_with("? ") {
             groups += 1;
-            if stage {
+            if action == Action::Stage {
                 found = Some('?');
             }
             continue;
@@ -111,24 +119,26 @@ fn mark(record: &str, stage: bool) -> Result<(char, bool), Fault> {
                 continue;
             }
             groups += 1;
-            if staged != stage {
+            if staged == (action == Action::Unstage) {
                 found = Some(flag);
             }
         }
     }
     match found {
+        Some('A') if action == Action::Discard => Err(Fault::InvalidPath),
         Some(mark @ ('?' | 'A' | 'D' | 'M')) => Ok((mark, groups > 1)),
         Some(_) => Err(Fault::InvalidPath),
         None => Err(Fault::Changed),
     }
 }
 
-pub(super) fn index(repo: &Repo, ask: &IndexArgs, stage: bool) -> Result<Reply, Fault> {
+pub(super) fn file(repo: &Repo, ask: &FileArgs, action: Action) -> Result<Reply, Fault> {
     if ask.file.chars().any(char::is_control) {
         return Err(Fault::InvalidPath);
     }
     let checked_at: u128 = ask.checked_at.parse().map_err(|_| Fault::Changed)?;
-    let (mark, partial) = mark(&ask.record, stage)?;
+    let (mark, partial) = mark(&ask.record, action)?;
+    let discard = action == Action::Discard;
     let unchanged = || match check_file(repo, &ask.file)? {
         Some(meta) if !meta.is_file() => Err(Fault::InvalidPath),
         Some(meta) => {
@@ -139,8 +149,8 @@ pub(super) fn index(repo: &Repo, ask: &IndexArgs, stage: bool) -> Result<Reply, 
                 Ok(())
             }
         }
-        // 文件已从磁盘消失时，暂存区可能是仅存的一份，不能丢掉。
-        None if mark != 'D' || partial => Err(Fault::Changed),
+        // 文件已从磁盘消失时，暂存区可能是仅存的一份，不能丢掉。放弃改动不动暂存区。
+        None if mark != 'D' || partial && !discard => Err(Fault::Changed),
         None => Ok(()),
     };
     unchanged()?;
@@ -152,8 +162,28 @@ pub(super) fn index(repo: &Repo, ask: &IndexArgs, stage: bool) -> Result<Reply, 
     {
         return Err(Fault::Changed);
     }
+    if discard {
+        // 过滤器（如 Git LFS）没有加载，恢复出来的会是指针而不是文件内容。
+        let filter = repo.run(["check-attr", "-z", "filter", "--", &ask.file])?;
+        let value = filter.bytes.split(|&b| b == 0).nth(2).unwrap_or_default();
+        if !filter.done() {
+            return Err(Fault::Failed);
+        }
+        if !matches!(value, b"unspecified" | b"unset") {
+            return Err(Fault::Filters);
+        }
+    }
     unchanged()?;
-    let args = if stage {
+    if discard {
+        let args = ["restore", "--worktree", "--no-recurse-submodules", "--"];
+        let out = repo.checkout(&[&args[..], &[&ask.file]].concat())?;
+        return if out.done() {
+            Ok(json!({}).into())
+        } else {
+            Err(Fault::Discard)
+        };
+    }
+    let args = if action == Action::Stage {
         // 与 `git add` 不同，`update-index` 不会递归暂存整个目录。
         vec!["update-index", "--add", "--remove", "--", &ask.file]
     } else if state.initial() {
@@ -281,6 +311,18 @@ fn verify(repo: &Repo, ask: &CommitArgs, expected: &HashMap<&str, &str>) -> Resu
     if staged.is_empty() {
         return Err(Fault::CommitScope);
     }
+    idle(repo)?;
+    // 签名需要对方在场输入口令，不支持。
+    let signing = repo.run(["config", "--bool", "--get", "commit.gpgsign"])?;
+    if signing.code == Some(1) || signing.done() && signing.line() == Some("false") {
+        Ok(())
+    } else {
+        Err(Fault::CommitState)
+    }
+}
+
+/// 仓库没有处于合并、变基等过程中，也没有别的 git 正在写入。
+pub(super) fn idle(repo: &Repo) -> Result<(), Fault> {
     for name in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -298,13 +340,7 @@ fn verify(repo: &Repo, ask: &CommitArgs, expected: &HashMap<&str, &str>) -> Resu
             return Err(Fault::CommitState);
         }
     }
-    // 签名需要对方在场输入口令，不支持。
-    let signing = repo.run(["config", "--bool", "--get", "commit.gpgsign"])?;
-    if signing.code == Some(1) || signing.done() && signing.line() == Some("false") {
-        Ok(())
-    } else {
-        Err(Fault::CommitState)
-    }
+    Ok(())
 }
 
 /// 候选提交里的每一项都必须是用户确认过的，包括状态里不显示的子模块。

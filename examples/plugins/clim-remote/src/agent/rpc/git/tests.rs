@@ -479,6 +479,23 @@ impl Fixture {
         plan
     }
 
+    /// 切换或新建分支的参数，带上当前位置。
+    fn at(&self, key: &str, value: &str) -> Value {
+        let mut ask = self.edit("");
+        ask[key] = json!(value);
+        ask
+    }
+
+    fn head(&self) -> String {
+        self.git(&["symbolic-ref", "--quiet", "HEAD"])
+            .trim()
+            .to_owned()
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.root.join(name)).unwrap()
+    }
+
     fn cached(&self) -> String {
         self.git(&["diff", "--cached", "--name-status", "-z"])
     }
@@ -615,11 +632,209 @@ fn view_only_devices_cannot_change_the_repository() {
     let edit = f.edit("a.txt");
     for (method, params) in [
         ("git.stage", edit.clone()),
-        ("git.unstage", edit),
+        ("git.unstage", edit.clone()),
+        ("git.discard", edit),
         ("git.commit", f.plan("nope")),
+        ("git.switch", f.at("target", "refs/heads/main")),
+        ("git.create_branch", f.at("name", "nope")),
     ] {
         let err = f.call_as(true, method, params).unwrap_err();
         assert_eq!(err.code, ErrorCode::ReadOnly as i32, "{method}");
     }
     assert_eq!(f.cached(), "A\0a.txt\0");
+}
+
+#[test]
+fn discarding_restores_the_staged_version_of_one_file_only() {
+    for project in ["", "子 项目"] {
+        let f = Fixture::new(project);
+        f.identity();
+        for name in ["-样例[1].txt", "-样例1.txt"] {
+            f.write(name, "one\n");
+        }
+        f.commit_all("seed");
+        f.write("-样例[1].txt", "staged\n");
+        f.git(&["add", "-A"]);
+        for name in ["-样例[1].txt", "-样例1.txt"] {
+            f.write(name, "working\n");
+        }
+        assert_eq!(f.fault("git.discard", f.edit("-样例[1].txt")), "none");
+        assert_eq!(f.read("-样例[1].txt"), "staged\n");
+        assert_eq!(f.read("-样例1.txt"), "working\n");
+        assert!(f.cached().contains("-样例[1].txt"));
+        // 只剩已暂存的改动，没有可放弃的内容。
+        let edit = f.edit("-样例[1].txt");
+        assert_eq!(f.fault("git.discard", edit), "changed");
+
+        fs::remove_file(f.root.join("-样例1.txt")).unwrap();
+        assert_eq!(f.fault("git.discard", f.edit("-样例1.txt")), "none");
+        assert_eq!(f.read("-样例1.txt"), "one\n");
+    }
+}
+
+#[test]
+fn discarding_never_destroys_what_the_user_has_not_seen() {
+    let f = Fixture::new("");
+    f.identity();
+    f.write("a.txt", "one\n");
+    f.commit_all("seed");
+    f.write("a.txt", "two\n");
+    let old = f.edit("a.txt");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    f.write("a.txt", "newer\n");
+    assert_eq!(f.fault("git.discard", old), "changed");
+    // 未跟踪的文件没有别的副本。
+    f.write("new.txt", "only copy\n");
+    assert_eq!(f.fault("git.discard", f.edit("new.txt")), "changed");
+    // 只登记了路径的新文件，暂存区里是空内容。
+    f.git(&["add", "--intent-to-add", "new.txt"]);
+    assert_eq!(f.fault("git.discard", f.edit("new.txt")), "invalid_path");
+    assert_eq!(f.read("new.txt"), "only copy\n");
+
+    let edit = f.edit("a.txt");
+    fs::write(f.root.join(".git/index.lock"), "").unwrap();
+    assert_eq!(f.fault("git.discard", edit), "discard");
+    fs::remove_file(f.root.join(".git/index.lock")).unwrap();
+    // 过滤器写在没有加载的全局配置里时，恢复出来的不是真正的内容。
+    f.write(".git/info/attributes", "*.txt filter=lfs\n");
+    assert_eq!(f.fault("git.discard", f.edit("a.txt")), "filters");
+    assert_eq!(f.read("a.txt"), "newer\n");
+}
+
+#[test]
+fn switching_keeps_every_uncommitted_change_or_refuses() {
+    let f = Fixture::new("");
+    f.identity();
+    f.write("a.txt", "main\n");
+    f.write("b.txt", "same\n");
+    f.write(".gitignore", "*.log\n");
+    f.commit_all("seed");
+    f.git(&["switch", "-qc", "功能/a"]);
+    f.write("a.txt", "feature\n");
+    f.write("fresh.txt", "from the branch\n");
+    f.git(&["add", "-Af"]);
+    f.write("run.log", "tracked here\n");
+    f.git(&["add", "-f", "run.log"]);
+    f.commit_all("feature");
+    f.git(&["switch", "-q", "main"]);
+    let hook = f.root.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho x >executed\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let go = |name: &str| f.fault("git.switch", f.at("target", name));
+    // 不冲突的改动随着切换带过去。
+    f.write("b.txt", "edited\n");
+    assert_eq!(go("refs/heads/功能/a"), "none");
+    assert_eq!(f.head(), "refs/heads/功能/a");
+    assert_eq!(f.read("a.txt"), "feature\n");
+    assert_eq!(f.read("b.txt"), "edited\n");
+    assert!(!f.root.join("executed").exists());
+    assert_eq!(go("refs/heads/main"), "none");
+
+    for (name, text) in [
+        ("a.txt", "mine\n"),
+        ("fresh.txt", "untracked\n"),
+        ("run.log", "ignored\n"),
+    ] {
+        f.write(name, text);
+        assert_eq!(go("refs/heads/功能/a"), "switch_failed", "{name}");
+        assert_eq!(f.read(name), text);
+        assert_eq!(f.head(), "refs/heads/main");
+        if name == "a.txt" {
+            f.write(name, "main\n");
+        } else {
+            fs::remove_file(f.root.join(name)).unwrap();
+        }
+    }
+
+    f.git(&["tag", "v1"]);
+    for name in [
+        "main",
+        "refs/tags/v1",
+        "refs/heads/none",
+        "HEAD~1",
+        "--force",
+    ] {
+        assert_eq!(go(name), "invalid_path", "{name}");
+    }
+    let mut stale = f.at("target", "refs/heads/功能/a");
+    stale["head"] = json!("0".repeat(40));
+    assert_eq!(f.fault("git.switch", stale), "changed");
+    fs::write(f.root.join(".git/MERGE_HEAD"), "").unwrap();
+    assert_eq!(go("refs/heads/功能/a"), "commit_state");
+    fs::remove_file(f.root.join(".git/MERGE_HEAD")).unwrap();
+
+    // 分离状态下的提交还没有分支指向，离开就找不回来了。
+    f.git(&["checkout", "-q", "--detach"]);
+    f.commit_all("only here");
+    assert_eq!(go("refs/heads/main"), "commit_state");
+    f.git(&["branch", "kept"]);
+    assert_eq!(go("refs/heads/main"), "none");
+}
+
+#[test]
+fn switching_refuses_filtered_branches_and_partial_projects() {
+    let f = Fixture::new("");
+    f.identity();
+    f.write("a.txt", "one\n");
+    f.commit_all("seed");
+    f.git(&["switch", "-qc", "lfs"]);
+    f.write("素材/.gitattributes", "*.psd filter=lfs diff=lfs\n");
+    f.commit_all("lfs");
+    f.git(&["switch", "-q", "main"]);
+    let ask = f.at("target", "refs/heads/lfs");
+    assert_eq!(f.fault("git.switch", ask), "filters");
+
+    let f = Fixture::new("sub");
+    f.identity();
+    f.write("a.txt", "one\n");
+    f.commit_all("seed");
+    f.git(&["branch", "other"]);
+    let ask = f.at("target", "refs/heads/other");
+    assert_eq!(f.fault("git.switch", ask), "branch_scope");
+    assert_eq!(
+        f.fault("git.create_branch", f.at("name", "new")),
+        "branch_scope"
+    );
+    assert_eq!(f.head(), "refs/heads/main");
+}
+
+#[test]
+fn new_branches_start_here_and_leave_files_alone() {
+    let f = Fixture::new("");
+    f.identity();
+    f.write("a.txt", "one\n");
+    let make = |name: &str| f.fault("git.create_branch", f.at("name", name));
+    // 尚无提交时也能换名字，现有文件不动。
+    assert_eq!(make("start"), "none");
+    assert_eq!(f.head(), "refs/heads/start");
+    assert_eq!(
+        f.fault("git.switch", f.at("target", "refs/heads/start")),
+        "invalid_path"
+    );
+    let hash = f.commit_all("seed");
+    f.write("a.txt", "staged\n");
+    f.git(&["add", "a.txt"]);
+    f.write("a.txt", "working\n");
+    assert_eq!(make("功能/新 分支"), "branch_name");
+    assert_eq!(make("功能/新分支"), "none");
+    assert_eq!(f.head(), "refs/heads/功能/新分支");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), hash);
+    assert_eq!(f.read("a.txt"), "working\n");
+    assert_eq!(f.git(&["show", ":a.txt"]), "staged\n");
+
+    for name in [
+        "", "-f", "--force", "@{-1}", "a..b", "a\nb", "x.lock", "HEAD",
+    ] {
+        assert_eq!(make(name), "branch_name", "{name:?}");
+    }
+    assert_eq!(make("START"), "branch_exists");
+    let mut stale = f.at("name", "late");
+    stale["branch"] = json!("main");
+    assert_eq!(f.fault("git.create_branch", stale), "changed");
 }
