@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "clim-remote"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 publish = false
 description = "FarDock LAN remote development plugin and headless agent"
@@ -16,6 +16,7 @@ ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.12"
 ignore = "0.4"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 memchr = "2"
 qrcodegen = "1.8"
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }

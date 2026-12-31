@@ -271,9 +271,13 @@ impl Workspace {
 
     pub(super) fn live_card(&self, id: usize, p: Theme, cx: &Context<Self>) -> Div {
         let report = self.linked_report();
-        let today = (id == 2 && !self.on_remote_tab())
-            .then(|| self.project_usage())
-            .flatten();
+        // 前台是远程标签时只用对方的统计，不能拿本机项目的数字顶替。
+        let (today, note) = match id {
+            2 => self
+                .remote_project_usage()
+                .unwrap_or_else(|| (self.project_usage(), None)),
+            _ => (None, None),
+        };
         let tokens = || report.map_or([0; 4], DailyReport::totals);
         let context = report
             .and_then(|r| r.context)
@@ -406,7 +410,7 @@ impl Workspace {
         match id {
             0 => self.session_metrics(body, p, cx),
             1 => self.tokens_card(body, p),
-            2 => self.project_card(body, today, p),
+            2 => self.project_card(body, today, note, p),
             3 => {
                 let trend = report.map_or(&[][..], |r| r.trend.as_slice());
                 let peak = trend.iter().copied().max().unwrap_or(0);
@@ -514,14 +518,14 @@ impl Workspace {
         ]
     }
 
-    /// 「今日项目用量」来自本机历史，前台是远程标签时不能拿本机项目的数字顶替。
-    fn on_remote_tab(&self) -> bool {
-        self.active()
-            .and_then(|id| self.tab(id))
-            .is_some_and(|tab| tab.is_remote())
-    }
-
-    fn project_card(&self, body: Div, usage: Option<ProjectUsage>, p: Theme) -> Div {
+    /// `note` 是远程项目的说明，优先于本机的提示。
+    fn project_card(
+        &self,
+        body: Div,
+        usage: Option<ProjectUsage>,
+        note: Option<String>,
+        p: Theme,
+    ) -> Div {
         let colors = [p.green, yellow(p), p.blue, magenta(p)];
         let labels = self.token_labels();
         let amount = |index: Option<usize>| {
@@ -550,10 +554,6 @@ impl Workspace {
             .child(row().gap(px(6.)).child(item(0)).child(item(1)))
             .child(row().gap(px(6.)).child(item(2)).child(item(3)));
         let tip = match &usage {
-            None if self.on_remote_tab() => Some(self.t(
-                "暂不统计远程项目的今日用量",
-                "Today's usage is not available for remote projects",
-            )),
             None => Some(self.t(
                 "所选历史中暂无当前目录的今日记录",
                 "No usage for this directory today in selected sources",
@@ -564,6 +564,7 @@ impl Workspace {
             )),
             Some(_) => None,
         };
+        let tip = note.or_else(|| tip.map(Into::into));
         body.child(
             grid.id("today-project")
                 .when_some(tip, |el, tip| el.tooltip(p.tip(tip))),

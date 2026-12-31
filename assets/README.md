@@ -24,7 +24,7 @@
 | 插件 | 版本 | SHA-256 |
 | --- | --- | --- |
 | `cli-manager.themes` 内置主题 | 1.0.0 | `a2da4659a41407054216422bf31e727987b150f47428b706d17765e7841e24c1` |
-| `fardock.clim-remote` 局域网远程（仅 Windows x64，默认停用） | 0.1.6 | `e3059b9aff9b287c4d46dd34aaf2d0682cd4aee77a67d75be37a57fba71a128e` |
+| `fardock.clim-remote` 局域网远程（仅 Windows x64，默认停用） | 0.1.7 | `bc5dc7955ea17d2773c88d178822d182622b177bb404f6c9f5bee0cf46eee2be` |
 
 主题的打包结果是确定的，可用同一份源码复核。更新时在插件仓库改好并提高版本号，重新打包后覆盖这里的文件，再同步 `bundled.rs` 与上表：
 

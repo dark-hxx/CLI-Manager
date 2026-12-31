@@ -14,6 +14,7 @@ pub mod pty;
 pub mod rpc;
 pub mod tailer;
 mod terminal_stream;
+mod usage;
 
 pub use cli::run_cli;
 
@@ -54,6 +55,7 @@ pub struct AgentState {
     pub pairing: Mutex<devices::PairingManager>,
     pub ptys: Mutex<pty::PtyManager>,
     pub attachments: helpers::AttachmentStore,
+    usage: usage::Cache,
     pub admin_endpoint: String,
     pub default_read_only: Arc<AtomicBool>,
     /// 由桌面版带起：项目树归宿主管，不能直接改 `projects.json`。
@@ -92,6 +94,7 @@ impl AgentState {
             pairing: Mutex::new(devices::PairingManager::default()),
             ptys: Mutex::new(pty::PtyManager::default()),
             attachments: helpers::AttachmentStore::new(data_dir),
+            usage: usage::Cache::default(),
             admin_endpoint,
             default_read_only: Arc::new(AtomicBool::new(false)),
             desktop: AtomicBool::new(false),

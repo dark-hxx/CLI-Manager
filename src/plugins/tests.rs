@@ -1792,6 +1792,44 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
         assert_eq!(bytes, format!("{meta}\n").into_bytes());
         logs.close(None);
         shell.input(b"$log.Close(); exit\r\n".to_vec());
+
+        // Today's usage of the shared project is counted on the controlled side.
+        let now = jiff::Zoned::now();
+        let id = "018f0012-bbbb-4000-8181-0123456789ab";
+        let rows = [
+            serde_json::json!({"type": "session_meta", "payload": {
+                "id": id, "cwd": proj_dir.path()}}),
+            serde_json::json!({"type": "turn_context", "payload": {"model": "gpt-e2e"}}),
+            serde_json::json!({"type": "event_msg", "timestamp": now.timestamp().to_string(),
+                "payload": {"type": "token_count", "info": {"total_token_usage": {
+                    "input_tokens": 30, "cached_input_tokens": 10, "output_tokens": 5}}}}),
+        ];
+        let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        fs::write(
+            day.join(format!("rollout-2027-01-01T00-00-01-{id}.jsonl")),
+            text,
+        )?;
+        let place = crate::remote::place::Place {
+            plugin_id: plugin_id.clone(),
+            host_id: host_id.clone(),
+            project_id: remote_project_id.clone(),
+            rel: String::new(),
+        };
+        // The desktop panel normally registers the bridge.
+        crate::remote::link::register(&plugin_id, bridge.clone());
+        let usage = place.call(
+            "usage.today",
+            serde_json::json!({
+                "startMs": now.start_of_day()?.timestamp().as_millisecond(),
+                "endMs": now.tomorrow()?.start_of_day()?.timestamp().as_millisecond(),
+            }),
+            &[],
+            Duration::from_secs(20),
+        )?;
+        assert_eq!(
+            usage.result["rows"],
+            serde_json::json!({"gpt-e2e": [20, 5, 10, 0]})
+        );
     }
 
     // 5b. Normal interactive terminal, reader attach, and writer takeover.

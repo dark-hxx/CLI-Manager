@@ -7,6 +7,7 @@ mod project;
 mod telemetry;
 #[cfg(test)]
 pub mod testing;
+mod usage;
 mod workspace;
 
 use super::AgentState;
@@ -94,6 +95,12 @@ const GROUPS: &[Group] = &[
         feature: Some("git.v1"),
         access: git::access,
         call: git::call,
+    },
+    Group {
+        prefix: "usage.",
+        feature: Some("usage.v1"),
+        access: usage::access,
+        call: usage::call,
     },
     #[cfg(test)]
     Group {

@@ -165,6 +165,7 @@ impl Workspace {
             let _ = sender.try_send(());
         }
         self.preferences.daily_wanted = wanted;
+        self.wake_remote_usage();
         self.wake_quota();
     }
 
@@ -255,6 +256,16 @@ impl Workspace {
                 }
             }
         }
+        self.usage_totals(sessions, &rows, report.partial)
+    }
+
+    /// 合计各模型并按本机价格表估算费用；没有记录时返回 `None`。
+    pub(super) fn usage_totals(
+        &self,
+        sessions: usize,
+        rows: &std::collections::BTreeMap<String, [u64; 4]>,
+        partial: bool,
+    ) -> Option<ProjectUsage> {
         if rows.is_empty() {
             return None;
         }
@@ -264,12 +275,12 @@ impl Workspace {
                 *slot = slot.saturating_add(*n);
             }
         }
-        let (cost, missing) = self.prefs.pricing.usage_cost(&rows);
+        let (cost, missing) = self.prefs.pricing.usage_cost(rows);
         Some(ProjectUsage {
             sessions,
             tokens,
             cost: cost.map_or_else(|| "—".into(), Pricing::format_usd_e14),
-            partial: report.partial || missing > 0,
+            partial: partial || missing > 0,
         })
     }
     fn daily_metric(&self, id: usize) -> (String, String) {

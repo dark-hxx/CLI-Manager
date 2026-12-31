@@ -443,6 +443,7 @@ impl Workspace {
         ui.observe_project_files(window, cx);
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
+        ui.start_remote_usage(window, cx);
         ui.start_quota(window, cx);
         // 旧的对话模式插件随后就会移除，先存下从它带过来的设置。
         if adopted {
