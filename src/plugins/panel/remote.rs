@@ -1,4 +1,5 @@
 //! 远程工作区插件的桥接：主机列表、会话、日志流与附件上传。
+use crate::plugins::remote_bridge::{StreamHandle, StreamItem};
 use crate::workspace::Workspace;
 use gpui::{AppContext as _, Context};
 use std::time::Duration;
@@ -12,6 +13,33 @@ pub(super) struct Shared {
 }
 
 const SHARED_PROJECTS: &str = "workspace.shared_projects";
+
+/// 把日志帧写进缓冲，直到流关闭或标签关闭。
+fn follow_log(
+    stream: &StreamHandle,
+    buffer: &std::sync::Weak<std::sync::RwLock<crate::remote::RemoteLogBuffer>>,
+    notify: &async_channel::Sender<()>,
+) {
+    loop {
+        let item = stream.recv_timeout(Duration::from_secs(1));
+        let Some(buffer) = buffer.upgrade() else {
+            return;
+        };
+        match item {
+            Ok(StreamItem::Data { payload, .. }) => {
+                if buffer
+                    .write()
+                    .is_ok_and(|mut log| log.apply_frame(&payload))
+                {
+                    let _ = notify.try_send(());
+                }
+            }
+            Ok(StreamItem::Closed(_)) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_) => return,
+        }
+    }
+}
 
 impl Workspace {
     /// 本机项目树变化后，把已共享项目的名称、文件夹、图标等同步给远程插件。
@@ -287,44 +315,32 @@ impl Workspace {
         std::thread::Builder::new()
             .name(format!("remote-log-{tab_id}"))
             .spawn(move || {
-                let Some(bridge) = host_arc
-                    .lock()
-                    .ok()
-                    .and_then(|h| h.plugin_bridge(&plugin_id).cloned())
-                else {
-                    return;
-                };
-                let Ok((stream, resp)) = bridge.open_stream(
-                    "telemetry.subscribe_log",
-                    serde_json::json!({
-                        "hostId": host_id,
-                        "sessionId": session_id,
-                        "tool": tool_name,
-                    }),
-                    crate::plugins::remote_bridge::BULK_WINDOW,
-                    Duration::from_secs(10),
-                ) else {
-                    return;
-                };
-                if resp["accepted"].as_bool() != Some(true) {
-                    return;
-                }
-                while let Ok(item) = stream.recv() {
-                    let Some(buf_arc) = buf_weak.upgrade() else {
-                        break;
-                    };
-                    match item {
-                        crate::plugins::remote_bridge::StreamItem::Data { payload, .. } => {
-                            let applied = buf_arc
-                                .write()
-                                .ok()
-                                .is_some_and(|mut b| b.apply_frame(&payload));
-                            if applied {
-                                let _ = notify_tx.try_send(());
-                            }
+                // 断线或插件重启后重新订阅，标签关闭（缓冲释放）才结束。重连后对方从头发一遍。
+                while buf_weak.strong_count() > 0 {
+                    let bridge = host_arc
+                        .lock()
+                        .ok()
+                        .and_then(|h| h.plugin_bridge(&plugin_id).cloned());
+                    if let Some(bridge) = bridge
+                        && let Ok((stream, resp)) = bridge.open_stream(
+                            "telemetry.subscribe_log",
+                            serde_json::json!({
+                                "hostId": host_id,
+                                "sessionId": session_id,
+                                "tool": tool_name,
+                            }),
+                            crate::plugins::remote_bridge::BULK_WINDOW,
+                            Duration::from_secs(10),
+                        )
+                    {
+                        // 会话已结束。
+                        if resp["accepted"].as_bool() != Some(true) {
+                            return;
                         }
-                        crate::plugins::remote_bridge::StreamItem::Closed(_) => break,
+                        follow_log(&stream, &buf_weak, &notify_tx);
+                        stream.close(None);
                     }
+                    std::thread::sleep(Duration::from_secs(2));
                 }
             })
             .ok();

@@ -838,3 +838,30 @@ fn new_branches_start_here_and_leave_files_alone() {
     stale["branch"] = json!("main");
     assert_eq!(f.fault("git.create_branch", stale), "changed");
 }
+
+#[test]
+fn live_stats_show_the_branch_without_reading_files() {
+    let f = Fixture::new("sub");
+    let branch = || {
+        let reply = f.call_as(true, "telemetry.git_branch", json!({})).unwrap();
+        reply.result["branch"].as_str().map(str::to_owned)
+    };
+    assert_eq!(branch().as_deref(), Some("main"), "no commits yet");
+    // 过滤器只影响读取文件的命令，分支名照常显示。
+    f.git(&["config", "filter.x.clean", "false"]);
+    f.git(&["switch", "-qc", "功能/远程"]);
+    assert_eq!(branch().as_deref(), Some("功能/远程"));
+    f.write("a.txt", "one\n");
+    f.git(&["config", "--unset", "filter.x.clean"]);
+    let hash = f.commit_all("seed");
+    f.git(&["checkout", "-q", "--detach"]);
+    let shown = branch().unwrap();
+    assert!(hash.starts_with(shown.strip_prefix("HEAD@").unwrap()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("plain");
+    fs::create_dir_all(&root).unwrap();
+    let plain = Fixture::share(dir, root);
+    let reply = plain.call_as(true, "telemetry.git_branch", json!({}));
+    assert_eq!(reply.unwrap().result["branch"], Value::Null);
+}

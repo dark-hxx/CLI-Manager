@@ -3,7 +3,7 @@ resolver = "3"
 
 [package]
 name = "clim-remote"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 publish = false
 description = "FarDock LAN remote development plugin and headless agent"
@@ -45,6 +45,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Pipes",
+    "Win32_System_RestartManager",
     "Win32_System_Threading",
 ] }
 

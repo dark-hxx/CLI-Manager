@@ -1297,6 +1297,7 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     let host_dir = tempfile::tempdir()?;
     let agent_dir = tempfile::tempdir()?;
     let proj_dir = tempfile::tempdir()?;
+    let codex_dir = tempfile::tempdir()?;
     fs::write(proj_dir.path().join("hello.txt"), "remote fixture")?;
 
     // Allocate an ephemeral loopback port and launch the headless Agent process.
@@ -1314,6 +1315,7 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
             "--data-dir",
             agent_dir.path().to_str().unwrap(),
         ])
+        .env("CODEX_HOME", codex_dir.path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]
@@ -1726,7 +1728,7 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     // PowerShell lives outside System32 itself, so it must be found by full path.
     #[cfg(windows)]
     {
-        let (stream, _) = host.open_remote_terminal(
+        let (stream, opened) = host.open_remote_terminal(
             &plugin_id,
             TerminalOpenReq {
                 host_id: host_id.clone(),
@@ -1751,7 +1753,45 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
             assert!(Instant::now() < deadline, "PowerShell did not run: {text}");
             std::thread::sleep(Duration::from_millis(100));
         }
-        shell.input(b"exit\r\n".to_vec());
+
+        // Without any hook installed, live stats follow the log this terminal keeps open.
+        let id = "018f0012-aaaa-4000-8181-0123456789ab";
+        let day = codex_dir.path().join("sessions/2027/01/01");
+        fs::create_dir_all(&day)?;
+        let log = day.join(format!("rollout-2027-01-01T00-00-00-{id}.jsonl"));
+        let meta = serde_json::json!({"type": "session_meta", "payload": {
+            "id": id, "cwd": proj_dir.path()}});
+        fs::write(&log, format!("{meta}\n"))?;
+        let hold = format!(
+            "$log = [IO.File]::Open('{}', 'Append', 'Write', 'ReadWrite')\r\n",
+            log.display()
+        );
+        assert!(shell.input(hold.into_bytes()));
+        let (logs, accepted) = bridge.open_stream(
+            "telemetry.subscribe_log",
+            serde_json::json!({
+                "hostId": host_id,
+                "sessionId": opened.session_id,
+                "tool": "codex",
+            }),
+            BULK_WINDOW,
+            Duration::from_secs(10),
+        )?;
+        assert_eq!(accepted["accepted"], true);
+        let mut buffer = crate::remote::RemoteLogBuffer::new(crate::model::Tool::Codex);
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while buffer.stamp() == (0, 0) {
+            assert!(Instant::now() < deadline, "no log without hooks");
+            if let Ok(StreamItem::Data { payload, .. }) = logs.recv_timeout(Duration::from_secs(1))
+            {
+                assert!(buffer.apply_frame(&payload));
+            }
+        }
+        let (_, parent, bytes) = buffer.snapshot_bytes();
+        assert_eq!(parent, id);
+        assert_eq!(bytes, format!("{meta}\n").into_bytes());
+        logs.close(None);
+        shell.input(b"$log.Close(); exit\r\n".to_vec());
     }
 
     // 5b. Normal interactive terminal, reader attach, and writer takeover.

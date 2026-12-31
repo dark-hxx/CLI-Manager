@@ -1,5 +1,5 @@
 //! Read-only and session-scoped auxiliary RPCs for remote conversation mode
-//! and live stats (`git_branch`, `mention_paths`, `upload_attachment`,
+//! and live stats (`mention_paths`, `upload_attachment`,
 //! `read_cli_history`, `read_model_catalog`, `fetch_transcript_image`).
 #![allow(dead_code)]
 
@@ -10,7 +10,6 @@ use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    process::Command,
 };
 
 pub const MAX_MENTION_PATHS: usize = 100_000;
@@ -19,43 +18,6 @@ pub const MAX_HISTORY_BYTES: u64 = 1024 * 1024;
 pub const MAX_HISTORY_ENTRIES: usize = 200;
 pub const MAX_MODEL_CATALOG_BYTES: usize = 512 * 1024;
 pub const MAX_TRANSCRIPT_IMAGE_BYTES: usize = 20 * 1024 * 1024;
-
-pub fn git_branch(project_root: &Path) -> Option<String> {
-    let output = Command::new("git")
-        .current_dir(project_root)
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "diff.external=",
-            "rev-parse",
-            "--abbrev-ref",
-            "HEAD",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let name = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
-        return None;
-    }
-    if name == "HEAD" {
-        let short = Command::new("git")
-            .current_dir(project_root)
-            .args(["rev-parse", "--short", "HEAD"])
-            .output()
-            .ok()?;
-        if short.status.success() {
-            let hash = String::from_utf8_lossy(&short.stdout).trim().to_owned();
-            if !hash.is_empty() && hash.len() <= 32 {
-                return Some(format!("HEAD@{hash}"));
-            }
-        }
-    }
-    Some(name)
-}
 
 /// Collect relative paths respecting `.gitignore`, skipping `.git` and never reading contents.
 pub fn mention_paths(

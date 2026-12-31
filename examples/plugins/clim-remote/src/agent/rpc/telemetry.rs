@@ -1,5 +1,5 @@
 //! `telemetry.*`：远程对话与终端输入框要用的只读信息。
-use super::{Access, Caller, Reply, str_param};
+use super::{Access, Caller, Reply, git, str_param};
 use crate::agent::{AgentState, helpers};
 use clim_plugin_sdk::bridge::{ErrorCode, RpcError};
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ pub(super) fn access(method: &str) -> Option<Access> {
 
 pub(super) fn call(
     state: &Arc<AgentState>,
-    _: &Caller,
+    caller: &Caller,
     method: &str,
     params: Value,
     _: Vec<u8>,
@@ -26,7 +26,8 @@ pub(super) fn call(
     let limit = |default| params["limit"].as_u64().unwrap_or(default) as usize;
     let result = match method {
         "telemetry.git_branch" => {
-            json!({ "branch": helpers::git_branch(&state.project_root(&params)?) })
+            let root = state.project_root(&params)?;
+            json!({ "branch": git::current_branch(&root, &caller.cancel) })
         }
         "telemetry.mention_paths" => {
             let prefix = params["prefix"].as_str().unwrap_or("");

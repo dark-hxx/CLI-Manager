@@ -101,8 +101,14 @@ impl ClientEngine {
                 let _ = sender_c.close_stream(stream_id, None);
                 return;
             }
+            // 日志可能很久没有新内容，定时醒来看主控端是否已经不要了。
+            let mut input = wire::FrameReader::default();
             while !cancel.load(Ordering::Acquire) {
-                match wire::read_wire_frame(&mut remote).await {
+                let wait = std::time::Duration::from_millis(500);
+                let Ok(read) = tokio::time::timeout(wait, input.frame(&mut remote)).await else {
+                    continue;
+                };
+                match read {
                     Ok(frame) => {
                         if sender_c.send_data(stream_id, frame, 0).is_err() {
                             break;

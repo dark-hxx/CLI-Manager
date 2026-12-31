@@ -46,6 +46,20 @@ pub fn home() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+/// CLI 存放会话的配置目录。终端里的 CLI 能看到这些变量，查找时也要按它们来。
+pub fn cli_config(tool: &str) -> Option<PathBuf> {
+    let (key, folder) = match tool {
+        "claude" => ("CLAUDE_CONFIG_DIR", ".claude"),
+        "codex" => ("CODEX_HOME", ".codex"),
+        _ => return None,
+    };
+    vars()
+        .into_iter()
+        .find(|(name, value)| same_key(name, key) && !value.is_empty())
+        .map(|(_, value)| value.into())
+        .or_else(|| Some(home()?.join(folder)))
+}
+
 /// 写入一个变量。Windows 的变量名不分大小写，`Path` 与 `PATH` 并存时子进程取到哪个不确定。
 pub fn set(vars: &mut BTreeMap<String, String>, key: String, value: String) {
     vars.retain(|old, _| !same_key(old, &key));

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Component, Path},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -318,6 +318,19 @@ fn hide_outside_worktrees(repo: &Repo, bytes: &[u8]) -> Vec<u8> {
         shown.extend_from_slice(format!("worktree {name}\0").as_bytes());
     }
     shown
+}
+
+/// 实时统计里显示的分支名；分离状态显示提交短号，不是仓库时没有。
+pub(super) fn current_branch(root: &Path, cancel: &AtomicBool) -> Option<String> {
+    let repo = Repo::locate(root, cancel).ok()?;
+    let line = |args: &[&str]| {
+        let output = repo.run(args).ok()?;
+        let text = output.line().filter(|_| output.done())?;
+        let shown = !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control);
+        shown.then(|| text.to_owned())
+    };
+    line(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .or_else(|| Some(format!("HEAD@{}", line(&["rev-parse", "--short", "HEAD"])?)))
 }
 
 fn commit_files(repo: &Repo, ask: &CommitFilesArgs) -> Result<Reply, Fault> {

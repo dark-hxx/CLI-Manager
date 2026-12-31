@@ -271,7 +271,9 @@ impl Workspace {
 
     pub(super) fn live_card(&self, id: usize, p: Theme, cx: &Context<Self>) -> Div {
         let report = self.linked_report();
-        let today = (id == 2).then(|| self.project_usage()).flatten();
+        let today = (id == 2 && !self.on_remote_tab())
+            .then(|| self.project_usage())
+            .flatten();
         let tokens = || report.map_or([0; 4], DailyReport::totals);
         let context = report
             .and_then(|r| r.context)
@@ -512,6 +514,13 @@ impl Workspace {
         ]
     }
 
+    /// 「今日项目用量」来自本机历史，前台是远程标签时不能拿本机项目的数字顶替。
+    fn on_remote_tab(&self) -> bool {
+        self.active()
+            .and_then(|id| self.tab(id))
+            .is_some_and(|tab| tab.is_remote())
+    }
+
     fn project_card(&self, body: Div, usage: Option<ProjectUsage>, p: Theme) -> Div {
         let colors = [p.green, yellow(p), p.blue, magenta(p)];
         let labels = self.token_labels();
@@ -541,6 +550,10 @@ impl Workspace {
             .child(row().gap(px(6.)).child(item(0)).child(item(1)))
             .child(row().gap(px(6.)).child(item(2)).child(item(3)));
         let tip = match &usage {
+            None if self.on_remote_tab() => Some(self.t(
+                "暂不统计远程项目的今日用量",
+                "Today's usage is not available for remote projects",
+            )),
             None => Some(self.t(
                 "所选历史中暂无当前目录的今日记录",
                 "No usage for this directory today in selected sources",

@@ -7,6 +7,7 @@ pub mod devices;
 pub mod embedded;
 pub mod helpers;
 pub mod hooks;
+mod locate;
 mod log_stream;
 pub mod projects;
 pub mod pty;

@@ -60,6 +60,23 @@ pub(super) struct Repo<'a> {
 
 impl<'a> Repo<'a> {
     pub(super) fn open(root: &Path, cancel: &'a AtomicBool) -> Result<Self, Fault> {
+        let repo = Self::locate(root, cancel)?;
+        // 过滤器会在 status、diff 时执行，而且关不掉；宁可拒绝整个仓库。
+        let filters = repo.run([
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^filter\..*\.(clean|smudge|process)$",
+        ])?;
+        match filters.code {
+            Some(1) if !filters.clipped => Ok(repo),
+            Some(0) => Err(Fault::Filters),
+            _ => Err(Fault::Failed),
+        }
+    }
+
+    /// 只定位仓库，不检查过滤器。返回后只能执行不读工作区文件的命令。
+    pub(super) fn locate(root: &Path, cancel: &'a AtomicBool) -> Result<Self, Fault> {
         let canonical = fs::canonicalize(root).map_err(|_| Fault::NoRepository)?;
         if !root.is_absolute() || !canonical.is_dir() {
             return Err(Fault::NoRepository);
@@ -97,18 +114,7 @@ impl<'a> Repo<'a> {
         }
         repo.prefix = prefix.to_owned();
         repo.git_dir = git_dir.into();
-        // 过滤器会在 status、diff 时执行，而且关不掉；宁可拒绝整个仓库。
-        let filters = repo.run([
-            "config",
-            "--name-only",
-            "--get-regexp",
-            r"^filter\..*\.(clean|smudge|process)$",
-        ])?;
-        match filters.code {
-            Some(1) if !filters.clipped => Ok(repo),
-            Some(0) => Err(Fault::Filters),
-            _ => Err(Fault::Failed),
-        }
+        Ok(repo)
     }
 
     pub(super) fn cancelled(&self) -> bool {

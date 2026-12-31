@@ -424,6 +424,51 @@ mod remote_tests {
     use crate::remote::RemoteLogBuffer;
 
     #[test]
+    fn remote_codex_log_fills_every_live_figure_even_without_its_head() {
+        let count = |input: u64, cached: u64, output: u64| {
+            serde_json::json!({
+                "timestamp": "2027-01-01T01:00:03Z", "type": "event_msg",
+                "payload": {"type": "token_count", "info": {
+                    "total_token_usage": {"input_tokens": input, "cached_input_tokens": cached,
+                        "output_tokens": output, "total_tokens": input + output},
+                    "last_token_usage": {"input_tokens": 1000, "output_tokens": 50,
+                        "total_tokens": 1050},
+                    "model_context_window": 258400
+                }}
+            })
+        };
+        let head = serde_json::json!({"timestamp": "2027-01-01T01:00:00Z", "type": "session_meta",
+            "payload": {"id": "sid-9", "cwd": "/srv/demo"}});
+        let body = [
+            serde_json::json!({"timestamp": "2027-01-01T01:00:01Z", "type": "turn_context",
+                "payload": {"model": "gpt-5.2-codex", "effort": "high"}}),
+            serde_json::json!({"timestamp": "2027-01-01T01:00:02Z", "type": "event_msg",
+                "payload": {"type": "user_message", "message": "hi"}}),
+            serde_json::json!({"timestamp": "2027-01-01T01:00:02Z", "type": "response_item",
+                "payload": {"type": "function_call", "name": "shell", "call_id": "c1",
+                    "arguments": "{}"}}),
+            count(1000, 400, 50),
+            count(3000, 1400, 150),
+        ]
+        .map(|row| format!("{row}\n"))
+        .concat();
+        // 日志超过上限时只有尾部，首行不再是会话头。
+        for (text, truncated) in [(format!("{head}\n{body}"), false), (body, true)] {
+            let mut log = RemoteLogBuffer::new(Tool::Codex);
+            log.push_reset(1, 0, "sid-9".into(), truncated, text.as_bytes());
+            let sample = linked_remote_sample(Tool::Codex, &log, None, &|| true)
+                .unwrap()
+                .unwrap();
+            let report = sample.report();
+            assert_eq!(report.totals(), [1600, 150, 1400, 0]);
+            assert_eq!(report.active_model, "gpt-5.2-codex");
+            assert!(report.context.is_some());
+            assert_eq!(report.trend.len(), 2);
+            assert_eq!(report.activity[0], 1);
+        }
+    }
+
+    #[test]
     fn linked_remote_sample_parses_claude_codex_and_agy_in_memory() {
         // Claude
         let mut cbuf = RemoteLogBuffer::new(Tool::Claude);

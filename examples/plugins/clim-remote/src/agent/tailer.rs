@@ -240,25 +240,17 @@ impl LogTailer {
 /// Locate a native transcript file on Machine A when a `native_parent` ID is known.
 /// For Antigravity CLI, `transcript_full.jsonl` is always preferred.
 pub fn locate_native_log(tool: &str, native_parent: &str) -> Option<PathBuf> {
-    if native_parent.is_empty()
-        || !native_parent
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
+    if !valid_id(native_parent) {
         return None;
     }
-    let home = crate::user_env::home()?;
     match tool {
-        "claude" => {
-            let projects = home.join(".claude").join("projects");
-            find_file_named(&projects, &format!("{native_parent}.jsonl"), 4)
-        }
+        "claude" => claude_log(&crate::user_env::cli_config(tool)?, native_parent),
         "codex" => {
-            let sessions = home.join(".codex").join("sessions");
+            let sessions = crate::user_env::cli_config(tool)?.join("sessions");
             find_codex_rollout(&sessions, native_parent, 5)
         }
         "agy" => {
-            let root = home.join(".antigravity");
+            let root = crate::user_env::home()?.join(".antigravity");
             find_file_named(&root, "transcript_full.jsonl", 6)
                 .filter(|p| p.to_string_lossy().contains(native_parent))
                 .or_else(|| {
@@ -268,6 +260,20 @@ pub fn locate_native_log(tool: &str, native_parent: &str) -> Option<PathBuf> {
         }
         _ => None,
     }
+}
+
+/// 会话编号会拼进文件名，只放行不含路径成分的字符。
+pub(super) fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub(super) fn claude_log(config: &Path, id: &str) -> Option<PathBuf> {
+    valid_id(id)
+        .then(|| find_file_named(&config.join("projects"), &format!("{id}.jsonl"), 4))
+        .flatten()
 }
 
 fn find_file_named(dir: &Path, target: &str, depth: usize) -> Option<PathBuf> {
