@@ -17,7 +17,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use clim_plugin_sdk::bridge::{
     BridgeClient, BridgeInput, BridgeSender, ErrorCode, FLAG_END_STREAM, REMOTE_CALL, RpcError,
-    workspace::{RemoteHost, RemoteHostState, RemoteOs, RemoteProject},
+    workspace::{RemoteFolder, RemoteHost, RemoteHostState, RemoteOs, RemoteProject},
 };
 use futures_util::AsyncWriteExt;
 use serde::{Deserialize, Serialize};
@@ -111,6 +111,7 @@ struct HostRuntime {
     arch: String,
     error: Option<String>,
     projects: Vec<RemoteProject>,
+    folders: Vec<RemoteFolder>,
     /// 最近一次握手时对方声明的能力与对本机的限制。
     features: Vec<String>,
     denied_control: bool,
@@ -130,6 +131,7 @@ impl HostRuntime {
             arch: String::new(),
             error: None,
             projects: Vec::new(),
+            folders: Vec::new(),
             features: Vec::new(),
             denied_control: false,
             rpc_tx: None,
@@ -234,6 +236,13 @@ impl ClientState {
         list
     }
 
+    fn project_tree(&self, host_id: &str) -> Value {
+        match self.hosts.get(host_id) {
+            Some(h) => json!({ "projects": h.projects, "folders": h.folders }),
+            None => json!({ "projects": [], "folders": [] }),
+        }
+    }
+
     fn emit_hosts(&self) {
         if let Some(ref bridge) = self.bridge {
             let _ = bridge.emit_event(
@@ -245,14 +254,18 @@ impl ClientState {
 
     fn emit_projects(&self, host_id: &str) {
         if let Some(ref bridge) = self.bridge
-            && let Some(h) = self.hosts.get(host_id)
+            && self.hosts.contains_key(host_id)
         {
-            let _ = bridge.emit_event(
-                "workspace.projects_changed",
-                json!({ "hostId": host_id, "projects": h.projects }),
-            );
+            let mut data = self.project_tree(host_id);
+            data["hostId"] = json!(host_id);
+            let _ = bridge.emit_event("workspace.projects_changed", data);
         }
     }
+}
+
+/// 旧版被控端不发 `folders`。
+fn folders_of(data: &Value) -> Vec<RemoteFolder> {
+    serde_json::from_value(data["folders"].clone()).unwrap_or_default()
 }
 
 #[derive(Clone)]
@@ -673,12 +686,7 @@ impl ClientEngine {
             "workspace.list_projects" => {
                 let host_id = params["hostId"].as_str().unwrap_or("");
                 let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let projects = st
-                    .hosts
-                    .get(host_id)
-                    .map(|h| h.projects.clone())
-                    .unwrap_or_default();
-                Ok(json!({ "projects": projects }))
+                Ok(st.project_tree(host_id))
             }
             "workspace.connect_host" => {
                 let host_id = params["hostId"].as_str().unwrap_or("");
@@ -962,6 +970,7 @@ async fn connect_once(
                 && let Some(h) = st.hosts.get_mut(&hid_fetch)
             {
                 h.projects = projs;
+                h.folders = folders_of(&val);
                 st.emit_projects(&hid_fetch);
             }
         }
@@ -1008,6 +1017,7 @@ async fn connect_once(
                             pushed.store(true, Ordering::Release);
                             if let Some(h) = st.hosts.get_mut(&saved.host_id) {
                                 h.projects = projs;
+                                h.folders = folders_of(&ev.data);
                                 st.emit_projects(&saved.host_id);
                             }
                         }

@@ -227,3 +227,69 @@ async fn connect_by_addr_normalizes_pairs_with_password_and_honors_read_only() -
     .await;
     Ok(())
 }
+
+/// 主控端改对方的项目，自己的列表随推送更新；对方收回控制权后立即不能再改。
+#[tokio::test]
+async fn editing_remote_projects_updates_the_controlling_side() -> Result<()> {
+    let agent_dir = tempfile::tempdir()?;
+    let client_dir = tempfile::tempdir()?;
+    let work = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let agent = AgentState::load(agent_dir.path(), listener.local_addr()?)?;
+    let server = tokio::spawn(serve_on_listener(agent.clone(), listener));
+    let uri = agent
+        .handle_admin(crate::agent::admin_ipc::AdminReq {
+            method: "pair".into(),
+            params: json!({ "ttl": 120 }),
+        })
+        .result
+        .unwrap()["uri"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let engine = ClientEngine::load(client_dir.path())?;
+    let pairing = engine.clone();
+    let saved = tokio::task::spawn_blocking(move || pairing.pair_and_save(&uri, None)).await??;
+    let until = async |ready: &dyn Fn(&HostRuntime) -> bool| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !ready(&engine.state.lock().unwrap().hosts[&saved.host_id]) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    };
+    until(&|h| h.features.iter().any(|f| f == "projects.v1")).await?;
+
+    let call = |method: &str, params: Value| engine.request(&saved.host_id, method, params);
+    call("project.folder.create", json!({ "path": ["Work"] })).await?;
+    let made = call(
+        "project.create",
+        json!({ "project": {
+            "name": "api", "path": work.path(), "group": ["Work"], "tool": "claude",
+            "env": { "set": { "DEMO": "value-one" } },
+        } }),
+    )
+    .await?;
+    until(&|h| h.projects.len() == 1 && h.folders.len() == 1).await?;
+    {
+        let st = engine.state.lock().unwrap();
+        let host = &st.hosts[&saved.host_id];
+        assert_eq!(host.projects[0].group, ["Work"]);
+        assert_eq!(host.projects[0].default_tool.as_deref(), Some("claude"));
+        assert!(!serde_json::to_string(&host.projects)?.contains("value-one"));
+    }
+    let id = &made["project"]["id"];
+    call("project.remove", json!({ "remoteProjectId": id })).await?;
+    // 空目录仍然可见。
+    until(&|h| h.projects.is_empty() && h.folders.len() == 1).await?;
+
+    agent.default_read_only.store(true, Ordering::Release);
+    let refused = call("project.folder.remove", json!({ "path": ["Work"] })).await;
+    let err = refused.unwrap_err();
+    assert_eq!(err.code, ErrorCode::ReadOnly as i32);
+
+    engine.disconnect_host(&saved.host_id);
+    server.abort();
+    tokio::task::spawn_blocking(move || drop(engine)).await?;
+    Ok(())
+}

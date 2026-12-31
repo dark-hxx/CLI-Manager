@@ -111,6 +111,9 @@ impl EmbeddedAgent {
         }
         let initial_addr = SocketAddr::new(bind_ip, prefs.port);
         let state = AgentState::load(data_dir, initial_addr)?;
+        state
+            .desktop
+            .store(true, std::sync::atomic::Ordering::Release);
         state.default_read_only.store(
             prefs.incoming_read_only,
             std::sync::atomic::Ordering::Release,

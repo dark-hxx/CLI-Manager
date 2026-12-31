@@ -55,6 +55,8 @@ pub struct AgentState {
     pub attachments: helpers::AttachmentStore,
     pub admin_endpoint: String,
     pub default_read_only: Arc<AtomicBool>,
+    /// 由桌面版带起：项目树归宿主管，不能直接改 `projects.json`。
+    pub desktop: AtomicBool,
     pub hooks_tx: broadcast::Sender<WireEvent>,
     pub shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
@@ -91,6 +93,7 @@ impl AgentState {
             attachments: helpers::AttachmentStore::new(data_dir),
             admin_endpoint,
             default_read_only: Arc::new(AtomicBool::new(false)),
+            desktop: AtomicBool::new(false),
             hooks_tx,
             shutdown_tx,
         }))
@@ -121,12 +124,14 @@ impl AgentState {
                     "uri": uri.format(),
                 }))
             }
-            "projects.list" => Ok(serde_json::to_value(
-                self.projects
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .list(),
-            )?),
+            "projects.list" => Ok(self
+                .projects
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .list()
+                .iter()
+                .map(projects::redacted)
+                .collect()),
             "projects.add" => {
                 let dir = req.params["dir"].as_str().context("missing dir")?;
                 let name = req.params["name"].as_str().map(str::to_owned);
@@ -137,7 +142,7 @@ impl AgentState {
                     .unwrap_or_else(|e| e.into_inner())
                     .add(Path::new(dir), name, allow_root)?;
                 self.announce_projects();
-                Ok(serde_json::to_value(added)?)
+                Ok(projects::redacted(&added))
             }
             "projects.remove" => {
                 let id = req.params["id"].as_str().context("missing id")?;
@@ -234,16 +239,23 @@ impl AgentState {
         projs
     }
 
+    /// `workspace.list_projects` 的结果，也是推送给对端的内容。
+    pub fn project_tree(&self) -> Value {
+        let folders = self
+            .projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remote_folders();
+        json!({ "projects": self.remote_projects(), "folders": folders })
+    }
+
     /// 对端只在连接成功时拉取一次项目列表，之后的共享变更由本机推送。
     /// 调用前须释放 `projects` 锁。
     pub fn announce_projects(&self) {
         if self.hooks_tx.receiver_count() == 0 {
             return;
         }
-        self.emit(
-            wire::PROJECTS_CHANGED,
-            json!({ "projects": self.remote_projects() }),
-        );
+        self.emit(wire::PROJECTS_CHANGED, self.project_tree());
     }
 }
 

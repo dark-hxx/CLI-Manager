@@ -82,7 +82,8 @@ pub fn run_cli(args: &[String]) -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&resp.result)?);
                     } else {
                         let store = projects::ProjectStore::load(&data_dir)?;
-                        println!("{}", serde_json::to_string_pretty(store.list())?);
+                        let rows: Value = store.list().iter().map(projects::redacted).collect();
+                        println!("{}", serde_json::to_string_pretty(&rows)?);
                     }
                     Ok(())
                 }
@@ -100,7 +101,10 @@ pub fn run_cli(args: &[String]) -> Result<()> {
                     } else {
                         let mut store = projects::ProjectStore::load(&data_dir)?;
                         let added = store.add(Path::new(dir), name, allow_root)?;
-                        println!("{}", serde_json::to_string_pretty(&added)?);
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&projects::redacted(&added))?
+                        );
                     }
                     Ok(())
                 }

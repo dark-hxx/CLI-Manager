@@ -21,7 +21,7 @@ pub(super) fn call(
     _: Vec<u8>,
 ) -> Result<Reply, RpcError> {
     match method {
-        "workspace.list_projects" => Ok(json!({ "projects": state.remote_projects() }).into()),
+        "workspace.list_projects" => Ok(state.project_tree().into()),
         "workspace.terminate_session" => {
             let sid = str_param(&params, "sessionId")?;
             let killed = state
