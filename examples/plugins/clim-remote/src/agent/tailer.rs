@@ -247,7 +247,7 @@ pub fn locate_native_log(tool: &str, native_parent: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let home = dirs::home_dir()?;
+    let home = crate::user_env::home()?;
     match tool {
         "claude" => {
             let projects = home.join(".claude").join("projects");

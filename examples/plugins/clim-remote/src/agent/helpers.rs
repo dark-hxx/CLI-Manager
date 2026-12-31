@@ -184,7 +184,7 @@ fn sanitize_filename(raw: &str) -> String {
 }
 
 pub fn read_cli_history(tool: &str, limit: usize) -> Result<Vec<String>, RpcError> {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = crate::user_env::home() else {
         return Ok(Vec::new());
     };
     let path = match tool {
@@ -238,7 +238,7 @@ pub fn read_model_catalog(tool: &str) -> Result<String, RpcError> {
     if tool != "codex" {
         return Ok("{}".into());
     }
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = crate::user_env::home() else {
         return Ok("{}".into());
     };
     let path = home.join(".codex").join("models_cache.json");

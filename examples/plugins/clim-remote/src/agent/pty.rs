@@ -713,9 +713,9 @@ mod platform {
     }
 
     fn build_env_block(extra: Vec<(String, String)>) -> Vec<u16> {
-        let mut map: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        let mut map = crate::user_env::vars();
         for (k, v) in extra {
-            map.insert(k, v);
+            crate::user_env::set(&mut map, k, v);
         }
         map.entry("TERM".into())
             .or_insert_with(|| "xterm-256color".into());
@@ -884,6 +884,10 @@ mod platform {
         ptr,
     };
 
+    unsafe extern "C" {
+        static mut environ: *const *const libc::c_char;
+    }
+
     struct UnixPty {
         master: File,
         child_pid: libc::pid_t,
@@ -950,10 +954,18 @@ mod platform {
         };
         let prog_c = CString::new(prog)?;
         let cwd_c = CString::new(cwd.as_os_str().as_bytes())?;
-        let env_c: Vec<CString> = extra_env
+        let mut vars = crate::user_env::vars();
+        for (k, v) in extra_env {
+            crate::user_env::set(&mut vars, k, v);
+        }
+        crate::user_env::set(&mut vars, "TERM".into(), "xterm-256color".into());
+        // fork 之后不能再分配内存，环境表在这之前备好。
+        let env_c: Vec<CString> = vars
             .into_iter()
             .filter_map(|(k, v)| CString::new(format!("{k}={v}")).ok())
             .collect();
+        let mut env_ptrs: Vec<*const libc::c_char> = env_c.iter().map(|kv| kv.as_ptr()).collect();
+        env_ptrs.push(ptr::null());
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             unsafe {
@@ -974,11 +986,8 @@ mod platform {
                     libc::close(slave_fd);
                 }
                 libc::chdir(cwd_c.as_ptr());
-                let term = CString::new("TERM=xterm-256color").unwrap();
-                libc::putenv(term.into_raw());
-                for kv in env_c {
-                    libc::putenv(kv.into_raw());
-                }
+                // 整体替换而不是逐个追加，execvp 也随之按新的 PATH 查找。
+                environ = env_ptrs.as_ptr();
                 if matches!(tool, "claude" | "codex" | "agy") {
                     let arg_c = CString::new("-c").unwrap();
                     let cmd_c = CString::new(format!("{tool}; exec sh")).unwrap();

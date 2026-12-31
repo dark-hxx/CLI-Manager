@@ -343,7 +343,7 @@ pub fn resolve_inside_project(root: &Path, rel: &str) -> Result<PathBuf, RpcErro
 }
 
 fn find_in_path(bin: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
+    let Some(path_var) = crate::user_env::path() else {
         return false;
     };
     #[cfg(windows)]

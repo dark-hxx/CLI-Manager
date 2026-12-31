@@ -103,7 +103,8 @@ pub fn build_signal(
 }
 
 pub fn config_path_for(tool: &str) -> Result<PathBuf> {
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("home directory unavailable"))?;
+    let home =
+        crate::user_env::home().ok_or_else(|| anyhow::anyhow!("home directory unavailable"))?;
     match tool {
         "claude" => Ok(home.join(".claude").join("settings.json")),
         "codex" => Ok(home.join(".codex").join("hooks.json")),

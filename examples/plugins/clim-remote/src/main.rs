@@ -7,6 +7,7 @@ mod client;
 mod net_if;
 mod panel;
 mod tls;
+mod user_env;
 mod wire;
 
 use serde::Deserialize;
@@ -64,6 +65,7 @@ fn main() {
         }
     }
 
+    user_env::mark_hosted();
     let storage = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let embedded = match agent::embedded::EmbeddedAgent::start_auto(&storage) {
         Ok(a) => a,
