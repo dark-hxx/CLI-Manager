@@ -262,7 +262,7 @@ impl Workspace {
                 .filter(|path| self.chat_attach(id, path))
                 .count();
             if added < paths.len() {
-                self.show(Issue::Path.message(self.lang()), cx);
+                self.show(self.chat_attachment_issue(id), cx);
             }
             cx.notify();
             return;
@@ -290,12 +290,19 @@ impl Workspace {
                 };
                 tab.paste.busy = false;
                 match result {
-                    Ok(mut batch) => {
-                        let paths: Vec<_> = batch.paths.iter().map(|p| p.to_path_buf()).collect();
-                        // 图片由 CLI 稍后读取，标签关闭时才清理。
-                        tab.paste.attachments.append(&mut batch.paths);
-                        if !paths.iter().all(|path| ui.chat_attach(id, path)) {
-                            ui.show(Issue::Path.message(ui.lang()), cx);
+                    Ok(batch) => {
+                        // 只延长成功插入的临时图片的生命周期，未引用的立即释放。
+                        let count = batch.paths.len();
+                        let attached: Vec<_> = batch
+                            .paths
+                            .into_iter()
+                            .filter(|path| ui.chat_attach(id, path))
+                            .collect();
+                        if attached.len() < count {
+                            ui.show(ui.chat_attachment_issue(id), cx);
+                        }
+                        if let Some(tab) = ui.tabs.iter_mut().find(|tab| tab.id == id) {
+                            tab.paste.attachments.extend(attached);
                         }
                     }
                     Err(issue) => ui.show(issue.message(ui.lang()), cx),

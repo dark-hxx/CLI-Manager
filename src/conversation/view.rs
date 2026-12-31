@@ -273,13 +273,7 @@ impl Workspace {
             .filter(|path| self.chat_attach(id, path))
             .count();
         if added < count {
-            self.show(
-                self.t(
-                    "部分路径无法引用，已跳过",
-                    "Some paths cannot be referenced and were skipped",
-                ),
-                cx,
-            );
+            self.show(self.chat_attachment_issue(id), cx);
         }
         cx.notify();
     }
