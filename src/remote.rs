@@ -19,6 +19,7 @@ use std::{
 
 pub(crate) const MAX_HOSTS_PER_PLUGIN: usize = 64;
 pub(crate) const MAX_PROJECTS_PER_HOST: usize = 512;
+const MAX_FOLDER_DEPTH: usize = 32;
 pub(crate) const REMOTE_LOG_MAX_BYTES: usize = 12 * 1024 * 1024;
 pub(crate) const REMOTE_IMAGE_MAX_BYTES: usize = 20 * 1024 * 1024;
 pub(crate) const REMOTE_IMAGE_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -247,6 +248,19 @@ pub(crate) struct RemoteProject {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<u32>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+/// 对方项目树里的一个目录，`path` 是从顶层开始的逐级名称。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RemoteFolder {
+    pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -468,6 +482,7 @@ impl RemoteTabMeta {
 pub(crate) struct RemoteRegistry {
     hosts_by_plugin: HashMap<String, Vec<RemoteHost>>,
     projects_by_host: HashMap<(String, String), Vec<RemoteProject>>,
+    folders_by_host: HashMap<(String, String), Vec<RemoteFolder>>,
     pub collapsed_hosts: HashSet<(String, String)>,
     pub collapsed_folders: HashSet<(String, String, String)>,
     pub section_collapsed: bool,
@@ -506,7 +521,7 @@ fn sanitize_project(mut p: RemoteProject) -> Option<RemoteProject> {
         return None;
     }
     p.group.retain(|g| safe_text(g, 80) && !g.is_empty());
-    p.group.truncate(8);
+    p.group.truncate(MAX_FOLDER_DEPTH);
     if p.icon.as_deref().is_some_and(|i| !safe_text(i, 64)) {
         p.icon = None;
     }
@@ -514,6 +529,20 @@ fn sanitize_project(mut p: RemoteProject) -> Option<RemoteProject> {
         p.default_tool = None;
     }
     Some(p)
+}
+
+// 目录按整条路径定位，删掉其中一级就会指向别的目录，因此不合格的整条不要。
+fn sanitize_folder(mut f: RemoteFolder) -> Option<RemoteFolder> {
+    if f.path.is_empty()
+        || f.path.len() > MAX_FOLDER_DEPTH
+        || f.path.iter().any(|g| g.is_empty() || !safe_text(g, 80))
+    {
+        return None;
+    }
+    if f.icon.as_deref().is_some_and(|i| !safe_text(i, 64)) {
+        f.icon = None;
+    }
+    Some(f)
 }
 
 impl RemoteRegistry {
@@ -538,6 +567,14 @@ impl RemoteRegistry {
 
     pub(crate) fn projects_for(&self, plugin_id: &str, host_id: &str) -> &[RemoteProject] {
         self.projects_by_host
+            .get(&(plugin_id.to_owned(), host_id.to_owned()))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// 对方声明的目录，含没有项目的；旧版本为空。
+    pub(crate) fn folders_for(&self, plugin_id: &str, host_id: &str) -> &[RemoteFolder] {
+        self.folders_by_host
             .get(&(plugin_id.to_owned(), host_id.to_owned()))
             .map(Vec::as_slice)
             .unwrap_or(&[])
@@ -570,6 +607,8 @@ impl RemoteRegistry {
         let live_ids: HashSet<String> = filtered.iter().map(|h| h.host_id.clone()).collect();
         self.projects_by_host
             .retain(|(pid, hid), _| pid != plugin_id || live_ids.contains(hid));
+        self.folders_by_host
+            .retain(|(pid, hid), _| pid != plugin_id || live_ids.contains(hid));
         self.hosts_by_plugin.insert(plugin_id.to_owned(), filtered);
     }
 
@@ -588,9 +627,20 @@ impl RemoteRegistry {
             .insert((plugin_id.to_owned(), host_id.to_owned()), filtered);
     }
 
+    fn set_folders(&mut self, plugin_id: &str, host_id: &str, folders: Vec<RemoteFolder>) {
+        let folders = folders
+            .into_iter()
+            .filter_map(sanitize_folder)
+            .take(MAX_PROJECTS_PER_HOST)
+            .collect();
+        self.folders_by_host
+            .insert((plugin_id.to_owned(), host_id.to_owned()), folders);
+    }
+
     pub(crate) fn clear_plugin(&mut self, plugin_id: &str) {
         self.hosts_by_plugin.remove(plugin_id);
         self.projects_by_host.retain(|(pid, _), _| pid != plugin_id);
+        self.folders_by_host.retain(|(pid, _), _| pid != plugin_id);
         self.collapsed_hosts.retain(|(pid, _)| pid != plugin_id);
         self.collapsed_folders
             .retain(|(pid, _, _)| pid != plugin_id);
@@ -647,6 +697,8 @@ impl RemoteRegistry {
                         serde_json::from_value::<Vec<RemoteProject>>(data["projects"].clone())
                 {
                     self.set_projects(plugin_id, host_id, projects);
+                    let folders = serde_json::from_value(data["folders"].clone());
+                    self.set_folders(plugin_id, host_id, folders.unwrap_or_default());
                     return true;
                 }
             }
@@ -738,6 +790,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folders_arrive_with_projects_and_bad_paths_are_dropped_whole() {
+        let mut reg = RemoteRegistry::default();
+        let data = serde_json::json!({
+            "hostId": "h",
+            "projects": [],
+            "folders": [
+                { "path": ["工作", "后端"], "color": 255 },
+                { "path": ["工作", ""] },
+                { "path": [] },
+            ],
+        });
+        assert!(reg.apply_event("p", "workspace.projects_changed", &data));
+        let folders = reg.folders_for("p", "h");
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].path, ["工作", "后端"]);
+        // 旧版本不发目录。
+        let old = serde_json::json!({ "hostId": "h", "projects": [] });
+        assert!(reg.apply_event("p", "workspace.projects_changed", &old));
+        assert!(reg.folders_for("p", "h").is_empty());
+    }
+
+    #[test]
     fn remote_log_buffer_evicts_by_whole_line_and_resets_stale_cursor() {
         let mut buf = RemoteLogBuffer::new(Tool::Codex);
         buf.push_reset(1, 0, "p-1".into(), false, b"{\"i\":0}\n");
@@ -823,6 +897,7 @@ mod tests {
                 default_tool: None,
                 icon: None,
                 color: None,
+                pinned: false,
             })
             .collect();
         reg.set_projects("p", "h-1", too_many);

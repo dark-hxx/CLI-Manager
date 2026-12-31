@@ -248,6 +248,7 @@ impl ProjectStore {
                 default_tool: p.default_tool.clone(),
                 icon: p.icon.clone(),
                 color: p.color,
+                pinned: false,
             })
             .collect()
     }

@@ -261,6 +261,20 @@ pub mod workspace {
         pub icon: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub color: Option<u32>,
+        #[serde(default)]
+        pub pinned: bool,
+    }
+
+    /// 对方项目树里的一个目录，`path` 是从顶层开始的逐级名称。
+    /// 没有项目的目录只能靠它显示；旧版本不发，主控端按项目的 `group` 推出。
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RemoteFolder {
+        pub path: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub color: Option<u32>,
     }
 }
 

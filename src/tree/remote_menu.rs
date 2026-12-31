@@ -786,6 +786,7 @@ mod tests {
             default_tool: None,
             icon: None,
             color: None,
+            pinned: false,
         }
     }
 

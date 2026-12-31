@@ -8,6 +8,7 @@
 | 窗口、组件、交互和视图状态 | [GPUI 界面](frontend/index.md) |
 | 领域规则、存储、后台服务和平台差异 | [Rust 服务](backend/index.md) |
 | 终端输入输出、生命周期、恢复 | [终端跨层约定](backend/terminal-contracts.md) |
+| 局域网远程的项目、文件、Git、历史 | [远程调用约定](backend/remote-calls.md) |
 
 ## 重构原则
 
