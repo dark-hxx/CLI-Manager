@@ -26,6 +26,7 @@ class Sandbox:
         self.root = root.resolve()
         self.base = "Software\\CLI-ManagerQA_" + uuid.uuid4().hex
         self.key = self.base + r"\Uninstall"
+        self.legacy_key = self.base + r"\LegacyUninstall"
         self.start = root / "Start" / "CLI-Manager.lnk"
         self.desktop = root / "Desktop.lnk"
         self.target = root / "测试 目录"
@@ -36,6 +37,7 @@ class Sandbox:
         script = (source / "windows.nsi").read_text(encoding="utf-8")
         for field, value in [
             ("REGKEY", self.key),
+            ("LEGACY_REGKEY", self.legacy_key),
             ("VERB", self.base + r"\Explorer"),
             ("LINK_DIR", self.start.parent),
             ("LINK", self.start),
@@ -71,6 +73,13 @@ class Sandbox:
         except FileNotFoundError:
             return None
 
+    def legacy_write(self, location, version="1.5.14"):
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self.legacy_key, 0,
+                                winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "CLI-Manager")
+            winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, version)
+            winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, str(location))
+
     def install(self, flags="", success=True):
         # NSIS consumes the entire final unquoted argument including spaces.
         result = subprocess.run(f'"{self.setup}" /S {flags} /D={self.target}', timeout=45)
@@ -79,7 +88,12 @@ class Sandbox:
             assert self.read("InstallLocation") == str(self.target)
             assert self.read("MarketPayload") == 1
             assert (self.target / MARKET.name).read_bytes() == MARKET.read_bytes()
-            assert (self.target / "data/.cli-manager-install-data").read_bytes() == b"CLI-Manager"
+            current_marker = self.target / "data/.cli-manager-install-data"
+            legacy_marker = self.target / "data/.fardock-install-data"
+            if legacy_marker.exists():
+                assert legacy_marker.read_bytes() == b"FarDock" and not current_marker.exists()
+            else:
+                assert current_marker.read_bytes() == b"CLI-Manager"
             for path, arg in [(r"\shell", "%1"), (r"\Background\shell", "%V")]:
                 value = self.read("", r"\Explorer" + path + r"\CLI-Manager\command")
                 assert value == f'"{self.target}\\cli-manager.exe" --open-terminal "{arg}\\."', value
@@ -138,6 +152,43 @@ def smoke(qa):
     assert not qa.desktop.exists() and qa.start.exists()
     qa.uninstall()
     assert not qa.start.exists() and data.read_bytes() == b"preserve"
+
+    # Simulate a prior FarDock-branded install at this same location.
+    qa.install()
+    data_dir = qa.target / "data"
+    current_marker = data_dir / ".cli-manager-install-data"
+    legacy_marker = data_dir / ".fardock-install-data"
+    current_marker.unlink()
+    legacy_marker.write_bytes(b"FarDock")
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, qa.key, 0,
+                        winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        values = {name: winreg.QueryValueEx(key, name)
+                  for name in ("DisplayName", "DisplayVersion", "InstallLocation", "MarketPayload")}
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, qa.legacy_key, 0,
+                            winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as key:
+        for name, (value, value_type) in values.items():
+            winreg.SetValueEx(key, name, 0, value_type, value)
+    winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, qa.key, winreg.KEY_WOW64_64KEY)
+    qa.install("/UPDATE")
+    assert qa.read("InstallLocation") == str(qa.target)
+    assert qa.read("", r"\LegacyUninstall") is None
+    assert legacy_marker.read_bytes() == b"FarDock" and not current_marker.exists()
+    qa.uninstall()
+
+    # Distinct current and legacy paths are ambiguous; reject without mutation.
+    qa.install()
+    qa.legacy_write(qa.root / "other-install")
+    qa.install("/UPDATE", success=False)
+    assert qa.read("InstallLocation") == str(qa.target)
+    assert qa.read("InstallLocation", r"\LegacyUninstall") == str(qa.root / "other-install")
+    qa.uninstall()
+    winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, qa.legacy_key, winreg.KEY_WOW64_64KEY)
+
+    # Malformed legacy records with no path are not silently ignored.
+    qa.legacy_write("")
+    qa.install("/UPDATE", success=False)
+    winreg.DeleteKeyEx(winreg.HKEY_CURRENT_USER, qa.legacy_key, winreg.KEY_WOW64_64KEY)
+
     qa.install("/NS")
     assert not qa.start.exists() and not qa.desktop.exists()
     qa.uninstall()
@@ -146,7 +197,7 @@ def smoke(qa):
     qa.uninstall()
     assert not qa.start.exists() and qa.desktop.read_bytes() == b"not our shortcut"
     assert data.read_bytes() == b"preserve" and inside.exists()
-    print("OK: isolated install, market payload, Explorer entries, update, shortcuts, uninstall and data retention")
+    print("OK: isolated install, legacy migration, duplicate-registration refusal, market payload, Explorer entries, update, shortcuts, uninstall and data retention")
 
 
 if __name__ == "__main__":

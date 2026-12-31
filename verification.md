@@ -1,3 +1,9 @@
+# Windows · 2026-12-31 · 1.5.15 安装器旧标识兼容
+
+- `python scripts/test-installer.py` 隔离测试通过：常规安装/升级/卸载、同目录 FarDock 登记与旧数据标记迁移、不同目录双登记拒绝并保持登记、缺安装路径的损坏旧登记拒绝。所有测试注册表与安装文件都位于本次临时 QA 沙箱。
+- `scripts/package.ps1 -Profile release` 通过，NSIS 安装器与便携 ZIP 均完成包内版本、载荷和完整性校验。安装包 SHA-256：`83415037ED7476CDB84FD8DF0CDF2FC852F7775B2BB209D609B43169D2F2D91A`；便携包：`8DC70BC9DA20EA3FF49497ABDE459B1F4B80D58448BC8EECCB1A0C545A0B8810`。
+- 旧数据标记迁移后仍保留；未安装新包，未更改真实安装、真实注册表或用户数据。
+
 # Windows + WSL Ubuntu 24.04 · 2026-12-31 · WSL 供应商绑定与会话归档
 
 - Ubuntu 24.04 隔离验证项目绑定链：通过 FarDock 项目绑定分别选公司和 Relay 供应商，经 `LaunchProvider` 生成目标发行版专属 Codex profile；两次启动表名、端点、API key 环境变量都匹配选择，密钥不落入 profile 文件。当前 Codex `0.180.0` 在临时 `CODEX_HOME` 下执行 `codex --profile company exec --help` 成功；未发送模型请求、未读取或改动真实 Codex Home/密钥。
