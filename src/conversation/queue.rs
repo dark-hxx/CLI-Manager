@@ -126,6 +126,30 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn chat_send_template(
+        &mut self,
+        id: u64,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.chat_shown(id) || !self.chat_open(id, cx) {
+            return false;
+        }
+        let clean: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        let clean = clean.trim().to_owned();
+        if clean.is_empty() {
+            return false;
+        }
+        let way = self.chat_way(id);
+        self.chat_deliver(id, clean, way, cx);
+        true
+    }
+
     /// 排队中的一条：立即发出、移回输入框或取消。
     fn chat_queued(&mut self, id: u64, item: u64, act: Act, cx: &mut Context<Self>) {
         let Some(view) = self.chat_mut(id) else {

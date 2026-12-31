@@ -1,9 +1,12 @@
-use super::form::{category_pill, scope_pill, subtle_icon_button};
+use super::form::{
+    action_icon_button, category_icon, category_pill, scope_pill, star_amber, tag_pill,
+    use_count_pill,
+};
 use super::*;
 use crate::settings::mix;
 use gpui::{MouseButton, MouseDownEvent, Stateful};
 
-fn preview_lines(command: &str) -> (Vec<String>, usize) {
+pub(super) fn preview_lines(command: &str) -> (Vec<String>, usize) {
     let lines: Vec<&str> = command.lines().collect();
     if lines.is_empty() {
         return (Vec::new(), 0);
@@ -35,6 +38,8 @@ impl Workspace {
                         ui.templates.filter = filter;
                         ui.templates.reset_results();
                         if ui.quick_target().is_some() {
+                            ui.templates.quick_cursor =
+                                ui.quick_items().first().map(|(key, _)| *key);
                             ui.templates.focus(Some(Field::Search));
                         }
                         cx.notify();
@@ -47,32 +52,51 @@ impl Workspace {
         visible_only: bool,
         p: Theme,
         cx: &Context<Self>,
-    ) -> Option<Div> {
+    ) -> Div {
         let categories = self.template_categories(visible_only, true);
-        if categories.is_empty() && self.templates.category_filter.is_none() {
-            return None;
-        }
-        let current = self.templates.category_filter.as_deref();
+        let total = self.template_scope_total(visible_only);
+        let current = &self.templates.category_tab;
+        let amber = star_amber(p);
+        let all_label = if self.lang() == Language::Chinese {
+            format!("全部 ({total})")
+        } else {
+            format!("All ({total})")
+        };
+
         let chip = |id: (&'static str, usize),
+                    leading_icon: Option<(&'static str, u32, bool)>,
                     label: String,
                     active: bool,
-                    value: Option<String>| {
+                    highlight: u32,
+                    target: CategoryTab| {
+            let border = if active {
+                highlight
+            } else {
+                mix(p.panel, p.text, 10)
+            };
+            let bg = if active {
+                mix(p.panel, highlight, if p.light_surface() { 14 } else { 18 })
+            } else {
+                mix(p.panel, p.text, 4)
+            };
+            let fg = if active { highlight } else { p.sub };
             row()
                 .id(id)
-                .h(px(24.))
-                .px(px(8.))
-                .rounded(px(6.))
+                .h(px(if visible_only { 24. } else { 26. }))
+                .px(px(if visible_only { 8. } else { 10. }))
+                .gap(px(4.))
+                .rounded_full()
                 .cursor_pointer()
                 .border_1()
-                .border_color(rgb(if active { p.accent } else { p.line }))
-                .bg(rgb(if active { p.active } else { p.panel }))
-                .text_size(px(11.5))
+                .border_color(rgb(border))
+                .bg(rgb(bg))
+                .text_size(px(if visible_only { 11. } else { 11.5 }))
                 .font_weight(if active {
-                    FontWeight::MEDIUM
+                    FontWeight::SEMIBOLD
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(rgb(if active { p.accent } else { p.sub }))
+                .text_color(rgb(fg))
                 .hover(move |s| {
                     if active {
                         s
@@ -80,38 +104,66 @@ impl Workspace {
                         s.border_color(rgb(p.muted)).text_color(rgb(p.text))
                     }
                 })
+                .when_some(leading_icon, |el, (glyph, color, themed)| {
+                    el.child(if themed {
+                        p.home(glyph, 11.5, color)
+                    } else {
+                        icon(glyph, 11.5, color)
+                    })
+                })
                 .child(label)
                 .on_click(cx.listener(move |ui, _, window, cx| {
                     window.focus(&ui.focus, cx);
-                    ui.templates.category_filter = value.clone();
+                    ui.templates.category_tab = target.clone();
                     ui.templates.reset_results();
                     if ui.quick_target().is_some() {
+                        ui.templates.quick_cursor =
+                            ui.quick_items().first().map(|(key, _)| *key);
                         ui.templates.focus(Some(Field::Search));
                     }
                     cx.notify();
                 }))
         };
-        Some(
-            row()
-                .flex_none()
-                .gap(px(6.))
-                .flex_wrap()
-                .child(chip(
-                    ("tpl-cat-filter", 0),
-                    self.t("全部分类", "All categories").to_owned(),
-                    current.is_none(),
-                    None,
-                ))
-                .children(categories.into_iter().enumerate().map(|(index, cat)| {
-                    let active = current.is_some_and(|c| c.to_lowercase() == cat.to_lowercase());
-                    chip(
-                        ("tpl-cat-filter", index + 1),
-                        cat.clone(),
-                        active,
-                        Some(cat),
-                    )
-                })),
-        )
+
+        let all_active = *current == CategoryTab::All;
+        let freq_active = *current == CategoryTab::Frequent;
+
+        row()
+            .flex_none()
+            .gap(px(6.))
+            .flex_wrap()
+            .child(chip(
+                ("tpl-cat-filter", 0),
+                None,
+                all_label,
+                all_active,
+                amber,
+                CategoryTab::All,
+            ))
+            .child(chip(
+                ("tpl-cat-filter", 1),
+                Some(("StarFilled", amber, false)),
+                self.t("常用", "Frequent").to_owned(),
+                freq_active,
+                amber,
+                CategoryTab::Frequent,
+            ))
+            .children(categories.into_iter().enumerate().map(|(index, cat)| {
+                let active = matches!(
+                    current,
+                    CategoryTab::Category(selected)
+                        if selected.to_lowercase() == cat.to_lowercase()
+                );
+                let glyph = category_icon(&cat);
+                chip(
+                    ("tpl-cat-filter", index + 2),
+                    Some((glyph, if active { p.accent } else { p.sub }, !active)),
+                    cat.clone(),
+                    active,
+                    p.accent,
+                    CategoryTab::Category(cat),
+                )
+            }))
     }
 
     fn template_row_card(
@@ -126,6 +178,7 @@ impl Workspace {
         let deleting =
             matches!(self.templates.pending, Some(Pending::Delete(target)) if target == key);
         let scope = self.template_label(key, item);
+        let amber = star_amber(p);
         let row_id = match key {
             Key::Saved(id) => ("template", id),
             Key::Session { id, .. } => ("session-template", id),
@@ -171,19 +224,23 @@ impl Workspace {
             .on_click(cx.listener(move |ui, _, _, cx| ui.open_template_editor(Some(key), cx)))
             .child(
                 row()
-                    .gap(px(7.))
+                    .gap(px(6.))
                     .flex_wrap()
-                    .when(item.pinned, |el| el.child(icon(PIN, 13., p.accent)))
+                    .when(item.pinned, |el| el.child(icon("StarFilled", 12.5, amber)))
                     .child(
                         text(&item.name, 13.5, p.text)
                             .font_weight(FontWeight::SEMIBOLD)
                             .min_w_0()
                             .truncate(),
                     )
-                    .child(scope_pill(key, item, &scope, p))
                     .when(!item.category.is_empty(), |el| {
                         el.child(category_pill(&item.category, p))
                     })
+                    .when(item.use_count > 0, |el| {
+                        el.child(use_count_pill(item.use_count, self.lang(), p))
+                    })
+                    .child(scope_pill(key, item, &scope, p))
+                    .children(item.tags.iter().take(3).map(|tag| tag_pill(tag, p)))
                     .when(line_count > 1, |el| {
                         el.child(
                             div()
@@ -282,66 +339,106 @@ impl Workspace {
             };
             row()
                 .flex_none()
-                .gap(px(2.))
-                .when(!highlighted, |el| {
-                    el.invisible().group_hover("tpl-row", |s| s.visible())
-                })
+                .gap(px(4.))
                 .child(
-                    subtle_icon_button(
-                        ("tpl-pin", index),
-                        PIN,
-                        if item.pinned { p.accent } else { p.sub },
+                    action_icon_button(
+                        ("tpl-insert", index),
+                        TERMINAL,
+                        p.sub,
+                        false,
+                        p.accent,
+                        false,
                         28.,
-                        14.,
+                        13.5,
+                        p,
+                    )
+                    .tooltip(p.tip(insert_tip))
+                    .when(!can_insert, |el| el.opacity(0.35).cursor_default())
+                    .when(can_insert, |el| {
+                        el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.insert_template_by_key(key, shell_tab, cx)
+                            }))
+                    }),
+                )
+                .child(
+                    action_icon_button(
+                        ("tpl-copy", index),
+                        COPY,
+                        p.sub,
+                        false,
+                        p.accent,
+                        false,
+                        28.,
+                        13.5,
+                        p,
+                    )
+                    .tooltip(p.tip(self.t("复制命令", "Copy command")))
+                    .when(!can_copy, |el| el.opacity(0.35).cursor_default())
+                    .when(can_copy, |el| {
+                        el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.copy_template_by_key(key, cx)
+                            }))
+                    }),
+                )
+                .child(
+                    action_icon_button(
+                        ("tpl-pin", index),
+                        if item.pinned { "StarFilled" } else { "Star" },
+                        mix(p.sub, amber, 55),
+                        item.pinned,
+                        amber,
+                        false,
+                        28.,
+                        13.5,
                         p,
                     )
                     .tooltip(p.tip(if item.pinned {
                         self.t("取消置顶", "Unpin")
                     } else {
-                        self.t("置顶常用", "Pin")
+                        self.t("收藏常用", "Star")
                     }))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |ui, _, _, cx| ui.toggle_template_pin(key, cx))),
                 )
                 .child(
-                    subtle_icon_button(("tpl-copy", index), COPY, p.sub, 28., 14., p)
-                        .tooltip(p.tip(self.t("复制命令", "Copy command")))
-                        .when(!can_copy, |el| el.opacity(0.35).cursor_default())
-                        .when(can_copy, |el| {
-                            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.copy_template_by_key(key, cx)
-                                }))
-                        }),
+                    action_icon_button(
+                        ("tpl-edit", index),
+                        PEN,
+                        p.sub,
+                        false,
+                        p.accent,
+                        false,
+                        28.,
+                        13.5,
+                        p,
+                    )
+                    .tooltip(p.tip(self.t("编辑模板", "Edit template")))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.open_template_editor(Some(key), cx)
+                    })),
                 )
                 .child(
-                    subtle_icon_button(("tpl-insert", index), TERMINAL, p.sub, 28., 14., p)
-                        .tooltip(p.tip(insert_tip))
-                        .when(!can_insert, |el| el.opacity(0.35).cursor_default())
-                        .when(can_insert, |el| {
-                            el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.insert_template_by_key(key, shell_tab, cx)
-                                }))
-                        }),
-                )
-                .child(
-                    subtle_icon_button(("tpl-edit", index), PEN, p.sub, 28., 14., p)
-                        .tooltip(p.tip(self.t("编辑模板", "Edit template")))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.open_template_editor(Some(key), cx)
-                        })),
-                )
-                .child(
-                    subtle_icon_button(("tpl-delete", index), TRASH, p.sub, 28., 14., p)
-                        .tooltip(p.tip(self.t("删除模板", "Delete template")))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.preedit.clear();
-                            ui.templates.pending = Some(Pending::Delete(key));
-                            cx.notify();
-                        })),
+                    action_icon_button(
+                        ("tpl-delete", index),
+                        TRASH,
+                        p.sub,
+                        false,
+                        p.red,
+                        true,
+                        28.,
+                        13.5,
+                        p,
+                    )
+                    .tooltip(p.tip(self.t("删除模板", "Delete template")))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        ui.preedit.clear();
+                        ui.templates.pending = Some(Pending::Delete(key));
+                        cx.notify();
+                    })),
                 )
         };
 
@@ -367,10 +464,8 @@ impl Workspace {
         let narrow = f32::from(width) <= 720.;
         let items = self.matching_templates();
         let filtered = self.templates.filter != Filter::All
-            || self.templates.category_filter.is_some()
-            || self.templates.pinned_only
+            || self.templates.category_tab != CategoryTab::All
             || !self.templates.value(Field::Search).trim().is_empty();
-        let show_pin_filter = self.has_pinned_templates(false) || self.templates.pinned_only;
         let multiple_shells = self
             .here()
             .filter(|tab| self.compatible_shell(tab))
@@ -380,14 +475,14 @@ impl Workspace {
             .template_field_input(
                 Field::Search,
                 self.t(
-                    "搜索名称、命令、分类或项目",
-                    "Search name, command, category or project",
+                    "搜索名称、命令、分类、标签或项目",
+                    "Search name, command, category, tags or project",
                 ),
                 p,
                 cx,
             )
             .when(narrow, |el| el.w_full())
-            .when(!narrow, |el| el.w(px(268.)));
+            .when(!narrow, |el| el.w(px(280.)));
 
         let toolbar = col()
             .flex_none()
@@ -406,38 +501,6 @@ impl Workspace {
                             .gap(px(10.))
                             .child(search)
                             .child(self.template_filters(p, cx))
-                            .when(show_pin_filter, |el| {
-                                let on = self.templates.pinned_only;
-                                el.child(
-                                    row()
-                                        .id("template-pin-filter")
-                                        .h(px(30.))
-                                        .px(px(9.))
-                                        .gap(px(5.))
-                                        .rounded(px(7.))
-                                        .cursor_pointer()
-                                        .border_1()
-                                        .border_color(rgb(if on { p.accent } else { p.line }))
-                                        .bg(rgb(if on { p.active } else { p.panel }))
-                                        .text_size(px(12.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if on { p.accent } else { p.sub }))
-                                        .hover(move |s| {
-                                            if on {
-                                                s
-                                            } else {
-                                                s.border_color(rgb(p.muted))
-                                            }
-                                        })
-                                        .child(icon(PIN, 13., if on { p.accent } else { p.muted }))
-                                        .child(self.t("仅置顶", "Pinned"))
-                                        .on_click(cx.listener(|ui, _, _, cx| {
-                                            ui.templates.pinned_only = !ui.templates.pinned_only;
-                                            ui.templates.reset_results();
-                                            cx.notify();
-                                        })),
-                                )
-                            })
                             .when(multiple_shells, |el| {
                                 el.child(
                                     div()
@@ -462,7 +525,7 @@ impl Workspace {
                                     })),
                             ),
                     )
-                    .children(self.template_category_bar(false, p, cx)),
+                    .child(self.template_category_bar(false, p, cx)),
             );
 
         let empty_card = if filtered {
@@ -490,8 +553,7 @@ impl Workspace {
                                 *line = Line::default();
                             }
                             ui.templates.filter = Filter::All;
-                            ui.templates.category_filter = None;
-                            ui.templates.pinned_only = false;
+                            ui.templates.category_tab = CategoryTab::All;
                             ui.templates.reset_results();
                             cx.notify();
                         })),

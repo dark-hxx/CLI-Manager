@@ -529,6 +529,9 @@ impl Plan {
                 description: template.description.clone(),
                 category: String::new(),
                 pinned: false,
+                tags: Vec::new(),
+                use_count: 0,
+                last_used_at: None,
             });
             summary.templates_added += 1;
         }
@@ -1000,6 +1003,9 @@ fn parse_plan(
             description: description.to_owned(),
             category: String::new(),
             pinned: false,
+            tags: Vec::new(),
+            use_count: 0,
+            last_used_at: None,
         };
         if !candidate.valid() {
             skipped.skipped_invalid += 1;

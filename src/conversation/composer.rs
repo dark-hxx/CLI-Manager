@@ -733,6 +733,78 @@ impl Workspace {
         true
     }
 
+    pub(crate) fn chat_insert_template(
+        &mut self,
+        id: u64,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.chat_shown(id) {
+            return false;
+        }
+        let Some(view) = self.chat_mut(id) else {
+            return false;
+        };
+        if !view.alive {
+            self.show(self.t("CLI 已退出，无法填入", "The CLI has exited"), cx);
+            return false;
+        }
+        if view.card_input_active() {
+            view.selection = None;
+            let clean: String = text
+                .replace("\r\n", " ")
+                .replace(['\r', '\n'], " ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect();
+            if clean.is_empty() {
+                return false;
+            }
+            view.answer.insert(&clean, MAX_ANSWER_CHARS);
+            cx.notify();
+            return true;
+        }
+        let clean: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        if clean.trim().is_empty() {
+            return false;
+        }
+        let expanded_len = view.composer.expand(view.composer.text()).len();
+        let sep = if view.composer.blank() || view.composer.text().ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        if expanded_len + sep.len() + clean.len() > MAX_TEXT {
+            self.show(
+                self.t(
+                    "未填入：输入框最多 512 KiB",
+                    "Not inserted: the message box holds up to 512 KiB",
+                ),
+                cx,
+            );
+            return false;
+        }
+        view.selection = None;
+        if view.composer.blank() {
+            view.composer.set(&clean);
+        } else {
+            let end = view.composer.text().len();
+            view.composer.buffer.jump(end, false);
+            if !sep.is_empty() {
+                view.composer.insert(sep);
+            }
+            view.composer.insert(&clean);
+        }
+        self.chat_mention(id, false, cx);
+        cx.notify();
+        true
+    }
+
     pub(crate) fn chat_paste_text(&mut self, id: u64, text: &str, cx: &mut Context<Self>) {
         if let Some(view) = self.chat_mut(id)
             && view.card_input_active()

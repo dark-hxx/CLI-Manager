@@ -550,6 +550,10 @@ impl Workspace {
         self.tab(id)?.chat.view.as_deref()
     }
 
+    pub(crate) fn chat_alive(&self, id: u64) -> bool {
+        self.chat(id).is_some_and(|view| view.alive)
+    }
+
     pub(crate) fn chat_found_source(&self, id: u64) -> Option<Source> {
         self.chat(id)?.found.clone()
     }

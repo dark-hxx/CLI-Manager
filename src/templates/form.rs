@@ -2,6 +2,62 @@ use super::*;
 use crate::{editor::provider::code::Slot, settings::mix};
 use gpui::{MouseButton, MouseDownEvent, Stateful, rgba};
 
+pub(super) fn star_amber(p: Theme) -> u32 {
+    if p.light_surface() {
+        0xc97b10
+    } else {
+        0xf5b942
+    }
+}
+
+pub(super) fn category_icon(category: &str) -> &'static str {
+    let lower = category.trim().to_lowercase();
+    if lower.contains("规划") || lower.contains("plan") {
+        "Zap"
+    } else if lower.contains("排查")
+        || lower.contains("核对")
+        || lower.contains("审查")
+        || lower.contains("review")
+        || lower.contains("debug")
+    {
+        "Search"
+    } else if lower.contains("验证")
+        || lower.contains("验收")
+        || lower.contains("测试")
+        || lower.contains("verify")
+        || lower.contains("test")
+    {
+        "ShieldCheck"
+    } else if lower.contains("交付")
+        || lower.contains("收口")
+        || lower.contains("发布")
+        || lower.contains("deliver")
+        || lower.contains("release")
+    {
+        "Package"
+    } else if lower.contains("git") {
+        "GitBranch"
+    } else if lower.contains("嵌入")
+        || lower.contains("硬件")
+        || lower.contains("embedded")
+        || lower.contains("mcu")
+    {
+        "Cpu"
+    } else if lower.contains("数据") || lower.contains("db") || lower.contains("sql") {
+        "Database"
+    } else if lower.contains("服务")
+        || lower.contains("部署")
+        || lower.contains("ops")
+        || lower.contains("server")
+    {
+        "Server"
+    } else if lower.contains("自定") || lower.contains("custom") {
+        "Pin"
+    } else {
+        LAYERS
+    }
+}
+
 pub(super) fn subtle_icon_button(
     id: impl Into<gpui::ElementId>,
     glyph: &'static str,
@@ -19,7 +75,93 @@ pub(super) fn subtle_icon_button(
         .flex_none()
         .hover(move |s| s.bg(rgb(p.hover)))
         .active(move |s| s.bg(rgb(p.pressed)))
-        .child(icon(glyph, icon_size, color))
+        .child(p.home(glyph, icon_size, color))
+}
+
+pub(super) fn action_icon_button(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static str,
+    color: u32,
+    highlighted: bool,
+    highlight_color: u32,
+    danger: bool,
+    size: f32,
+    icon_size: f32,
+    p: Theme,
+) -> Stateful<Div> {
+    let border = if highlighted {
+        mix(p.panel, highlight_color, 45)
+    } else {
+        mix(p.panel, p.text, 12)
+    };
+    let bg = if highlighted {
+        mix(p.panel, highlight_color, 14)
+    } else {
+        mix(p.panel, p.text, 4)
+    };
+    let hover_bg = if danger {
+        mix(p.panel, p.red, 14)
+    } else if highlighted {
+        mix(p.panel, highlight_color, 22)
+    } else {
+        p.hover
+    };
+    let hover_border = if danger {
+        mix(p.panel, p.red, 40)
+    } else if highlighted {
+        mix(p.panel, highlight_color, 60)
+    } else {
+        p.muted
+    };
+    row()
+        .id(id)
+        .size(px(size))
+        .justify_center()
+        .rounded(px(7.))
+        .flex_none()
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(hover_bg)).border_color(rgb(hover_border)))
+        .active(move |s| s.bg(rgb(p.pressed)))
+        .child(if highlighted {
+            icon(glyph, icon_size, highlight_color)
+        } else {
+            p.home(glyph, icon_size, color)
+        })
+}
+
+pub(super) fn direct_send_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    enabled: bool,
+    p: Theme,
+) -> Stateful<Div> {
+    let bg = mix(p.panel, p.blue, if p.light_surface() { 11 } else { 14 });
+    let border = mix(p.panel, p.blue, 36);
+    let hover_bg = mix(p.panel, p.blue, if p.light_surface() { 18 } else { 24 });
+    row()
+        .id(id)
+        .h(px(24.))
+        .px(px(7.))
+        .gap(px(3.))
+        .rounded(px(6.))
+        .flex_none()
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.blue))
+        .child(icon("Zap", 11.5, star_amber(p)))
+        .child(label)
+        .when(!enabled, |el| el.opacity(0.35).cursor_default())
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.bg(rgb(hover_bg)).border_color(rgb(p.blue)))
+                .active(move |s| s.bg(rgb(p.pressed)))
+        })
 }
 
 pub(super) fn scope_pill(key: Key, item: &Template, label: &str, p: Theme) -> Div {
@@ -45,19 +187,54 @@ pub(super) fn scope_pill(key: Key, item: &Template, label: &str, p: Theme) -> Di
 }
 
 pub(super) fn category_pill(label: &str, p: Theme) -> Div {
+    row()
+        .flex_none()
+        .gap(px(4.))
+        .px(px(7.))
+        .py(px(1.5))
+        .rounded_full()
+        .bg(rgb(mix(p.panel, p.text, 5)))
+        .border_1()
+        .border_color(rgb(p.line))
+        .text_color(rgb(p.sub))
+        .text_size(px(11.))
+        .max_w(px(124.))
+        .child(p.home(category_icon(label), 11., p.sub))
+        .child(div().min_w_0().truncate().child(label.to_owned()))
+}
+
+pub(super) fn use_count_pill(count: u32, lang: Language, p: Theme) -> Div {
+    let label = if lang == Language::Chinese {
+        format!("已用 {count}")
+    } else {
+        format!("Used {count}")
+    };
+    div()
+        .flex_none()
+        .px(px(7.))
+        .py(px(1.5))
+        .rounded_full()
+        .bg(rgb(mix(p.panel, p.green, 12)))
+        .border_1()
+        .border_color(rgb(mix(p.panel, p.green, 34)))
+        .text_color(rgb(p.green))
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(label)
+}
+
+pub(super) fn tag_pill(tag: &str, p: Theme) -> Div {
     div()
         .flex_none()
         .px(px(6.))
         .py(px(1.))
-        .rounded(px(5.))
-        .bg(rgb(mix(p.panel, p.text, 5)))
-        .border_1()
-        .border_color(rgb(p.line))
+        .rounded(px(4.))
+        .bg(rgb(mix(p.panel, p.text, 4)))
         .text_color(rgb(p.muted))
-        .text_size(px(11.))
-        .max_w(px(110.))
+        .text_size(px(10.5))
+        .max_w(px(96.))
         .truncate()
-        .child(label.to_owned())
+        .child(tag.to_owned())
 }
 
 impl Workspace {
@@ -88,7 +265,7 @@ impl Workspace {
             .cursor_text()
             .overflow_hidden()
             .when(!active, |el| el.hover(move |s| s.border_color(rgb(p.muted))))
-            .when(search, |el| el.child(icon(SEARCH, 14., p.muted)))
+            .when(search, |el| el.child(p.home(SEARCH, 14., p.muted)))
             .when(search && !active, |el| {
                 el.tooltip(p.tip(self.t(
                     "Ctrl+F 搜索，↑ ↓ 选择，Enter 编辑",
@@ -122,6 +299,10 @@ impl Workspace {
                                 *line = Line::default();
                             }
                             ui.templates.reset_results();
+                            if ui.quick_target().is_some() {
+                                ui.templates.quick_cursor =
+                                    ui.quick_items().first().map(|(id, _)| *id);
+                            }
                             ui.templates.focus(Some(Field::Search));
                             ui.preedit.clear();
                             cx.notify();
@@ -151,6 +332,7 @@ impl Workspace {
     fn template_pin_toggle(&self, p: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let pinned = self.templates.pinned;
         let locked = self.templates.pending.is_some();
+        let amber = star_amber(p);
         row()
             .id("template-form-pin")
             .h(px(26.))
@@ -158,9 +340,9 @@ impl Workspace {
             .gap(px(5.))
             .rounded(px(6.))
             .border_1()
-            .border_color(rgb(if pinned { p.accent } else { p.line }))
-            .bg(rgb(if pinned { p.active } else { p.bg }))
-            .text_color(rgb(if pinned { p.accent } else { p.sub }))
+            .border_color(rgb(if pinned { mix(p.panel, amber, 50) } else { p.line }))
+            .bg(rgb(if pinned { mix(p.panel, amber, 14) } else { p.bg }))
+            .text_color(rgb(if pinned { amber } else { p.sub }))
             .text_size(px(12.))
             .font_weight(FontWeight::MEDIUM)
             .when(!locked, |el| {
@@ -172,15 +354,19 @@ impl Workspace {
                         cx.notify();
                     }))
             })
-            .child(icon(PIN, 13., if pinned { p.accent } else { p.muted }))
+            .child(icon(
+                if pinned { "StarFilled" } else { "Star" },
+                13.,
+                if pinned { amber } else { p.muted },
+            ))
             .child(if pinned {
-                self.t("已置顶", "Pinned")
+                self.t("已收藏常用", "Starred")
             } else {
-                self.t("置顶常用", "Pin")
+                self.t("收藏常用", "Star")
             })
             .tooltip(p.tip(self.t(
-                "置顶后在列表和快捷弹窗中优先显示",
-                "Pin to keep this template at the top",
+                "收藏后在列表和「常用」分组中置顶显示",
+                "Star to keep this template at the top",
             )))
     }
 
@@ -261,7 +447,22 @@ impl Workspace {
                 text(s, 12., p.text).font_weight(FontWeight::MEDIUM),
             ).when(required, |el| el.child(text("*", 12., p.red)))
         };
-        let categories = self.template_categories(false, false);
+        let mut categories = Vec::new();
+        let mut seen = BTreeSet::new();
+        let presets: [&'static str; 6] = if self.lang() == Language::Chinese {
+            ["推进规划", "核对排查", "验证验收", "收口交付", "常用命令", "自定义"]
+        } else {
+            ["Planning", "Review", "Verify", "Deliver", "Commands", "Custom"]
+        };
+        for cat in self
+            .template_categories(false, false)
+            .into_iter()
+            .chain(presets.into_iter().map(str::to_owned))
+        {
+            if seen.insert(cat.to_lowercase()) {
+                categories.push(cat);
+            }
+        }
         let show_category_chips = !categories.is_empty()
             && (form.focus == Some(Field::Category)
                 || form.value(Field::Category).trim().is_empty());
@@ -272,8 +473,8 @@ impl Workspace {
             || !form.value(Field::Description).is_empty()
             || form.focus == Some(Field::Description);
         let command_placeholder = self.t(
-            "输入单行或多行命令，例如：\ncargo test --workspace",
-            "Enter a single or multi-line command, e.g.\ncargo test --workspace",
+            "输入单行或多行命令、提示词，例如：\ncargo test --workspace",
+            "Enter a single or multi-line command or prompt, e.g.\ncargo test --workspace",
         );
 
         col()
@@ -313,7 +514,7 @@ impl Workspace {
                                     .child(label(self.t("分类", "Category"), false))
                                     .child(self.template_field_input(
                                         Field::Category,
-                                        self.t("可选，如 Git", "Optional"),
+                                        self.t("可选，如 推进规划", "Optional, e.g. Git"),
                                         p,
                                         cx,
                                     )),
@@ -325,16 +526,18 @@ impl Workspace {
                             row()
                                 .gap(px(5.))
                                 .flex_wrap()
-                                .child(text(self.t("已有分类:", "Existing:"), 11., p.muted))
-                                .children(categories.into_iter().take(6).enumerate().map(
+                                .child(text(self.t("分类建议:", "Categories:"), 11., p.muted))
+                                .children(categories.into_iter().take(7).enumerate().map(
                                     |(idx, cat)| {
                                         let active = current_cat.eq_ignore_ascii_case(&cat);
                                         let value = cat.clone();
+                                        let icon_name = category_icon(&cat);
                                         row()
                                             .id(("template-cat-chip", idx))
+                                            .gap(px(4.))
                                             .px(px(7.))
                                             .py(px(2.))
-                                            .rounded(px(5.))
+                                            .rounded_full()
                                             .cursor_pointer()
                                             .border_1()
                                             .border_color(rgb(if active { p.accent } else { p.line }))
@@ -342,6 +545,11 @@ impl Workspace {
                                             .text_size(px(11.))
                                             .text_color(rgb(if active { p.accent } else { p.sub }))
                                             .hover(move |s| s.border_color(rgb(p.muted)))
+                                            .child(icon(
+                                                icon_name,
+                                                11.,
+                                                if active { p.accent } else { p.sub },
+                                            ))
                                             .child(cat)
                                             .on_click(cx.listener(move |ui, _, _, cx| {
                                                 if ui.templates.pending.is_some() {
@@ -364,11 +572,26 @@ impl Workspace {
                 col()
                     .flex_none()
                     .gap(px(5.))
+                    .child(label(self.t("标签（可选）", "Tags (optional)"), false))
+                    .child(self.template_field_input(
+                        Field::Tags,
+                        self.t(
+                            "逗号或空格分隔，如 git, 方案, 排查",
+                            "Comma or space separated, e.g. git, plan, debug",
+                        ),
+                        p,
+                        cx,
+                    )),
+            )
+            .child(
+                col()
+                    .flex_none()
+                    .gap(px(5.))
                     .child(
                         row()
                             .justify_between()
                             .gap(px(8.))
-                            .child(label(self.t("命令", "Command"), true))
+                            .child(label(self.t("命令 / 提示词", "Command / Prompt"), true))
                             .child(text(
                                 self.t("支持多行 · Ctrl+Enter 保存", "Multi-line · Ctrl+Enter to save"),
                                 11.,

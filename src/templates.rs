@@ -22,10 +22,48 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) const MAX_TAGS: usize = 8;
+pub(crate) const MAX_TAG_CHARS: usize = 20;
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
+}
+
+pub(crate) fn parse_tags(raw: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    let mut seen = BTreeSet::new();
+    for part in raw.split(|c: char| c == ',' || c == '，' || c.is_whitespace()) {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clipped: String = trimmed.chars().take(MAX_TAG_CHARS).collect();
+        let lower = clipped.to_lowercase();
+        if seen.insert(lower) {
+            tags.push(clipped);
+            if tags.len() >= MAX_TAGS {
+                break;
+            }
+        }
+    }
+    tags
+}
+
+pub(crate) fn format_tags(tags: &[String]) -> String {
+    tags.join(", ")
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +78,12 @@ pub struct Template {
     pub category: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub use_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
 }
 
 pub(crate) fn single_line(value: &str) -> bool {
@@ -72,6 +116,12 @@ impl Template {
             && self.name.chars().count() <= Field::Name.limit()
             && single_line(&self.category)
             && self.category.chars().count() <= Field::Category.limit()
+            && self.tags.len() <= MAX_TAGS
+            && self.tags.iter().all(|tag| {
+                !tag.trim().is_empty()
+                    && single_line(tag)
+                    && tag.chars().count() <= MAX_TAG_CHARS
+            })
             && single_line(&self.description)
             && self.description.chars().count() <= Field::Description.limit()
             && multiline_command(&self.command)
@@ -94,6 +144,7 @@ impl Template {
         self.command.contains("${projectPath}") || self.command.contains("${projectName}")
     }
 
+    #[cfg(test)]
     pub(crate) fn line_count(&self) -> usize {
         if self.command.is_empty() {
             0
@@ -112,6 +163,10 @@ impl Template {
             || [&self.name, &self.command, &self.description, &self.category]
                 .iter()
                 .any(|text| text.to_lowercase().contains(query))
+            || self
+                .tags
+                .iter()
+                .any(|tag| tag.to_lowercase().contains(query))
             || self
                 .project
                 .and_then(|id| prefs.project(id))
@@ -180,6 +235,7 @@ pub(crate) enum Field {
     Search,
     Name,
     Category,
+    Tags,
     Command,
     Description,
 }
@@ -190,6 +246,7 @@ impl Field {
             Self::Search => 128,
             Self::Name => 80,
             Self::Category => 32,
+            Self::Tags => 180,
             Self::Command => 8192,
             Self::Description => 256,
         }
@@ -200,10 +257,19 @@ impl Field {
             Self::Search => Some(0),
             Self::Name => Some(1),
             Self::Category => Some(2),
-            Self::Description => Some(3),
+            Self::Tags => Some(3),
+            Self::Description => Some(4),
             Self::Command => None,
         }
     }
+}
+
+#[derive(Default, Clone, PartialEq, Eq, Debug)]
+pub(crate) enum CategoryTab {
+    #[default]
+    All,
+    Frequent,
+    Category(String),
 }
 
 #[derive(Clone, Copy)]
@@ -307,11 +373,10 @@ struct SessionLibrary {
 }
 
 pub struct Templates {
-    lines: [Line; 4],
+    lines: [Line; 5],
     command_code: Code,
     filter: Filter,
-    category_filter: Option<String>,
-    pinned_only: bool,
+    category_tab: CategoryTab,
     search_cursor: Option<Key>,
     quick_cursor: Option<Key>,
     list_scroll: gpui::ScrollHandle,
@@ -339,8 +404,7 @@ impl Default for Templates {
             lines: Default::default(),
             command_code: Code::plain(""),
             filter: Filter::default(),
-            category_filter: None,
-            pinned_only: false,
+            category_tab: CategoryTab::default(),
             search_cursor: None,
             quick_cursor: None,
             list_scroll: Default::default(),
@@ -519,6 +583,7 @@ impl Templates {
             self.scope.project() != t.project
                 || self.value(Field::Name) != t.name
                 || self.value(Field::Category) != t.category
+                || parse_tags(self.value(Field::Tags)) != t.tags
                 || self.command_code.raw() != t.command
                 || self.value(Field::Description) != t.description
                 || self.pinned != t.pinned
@@ -526,7 +591,7 @@ impl Templates {
             self.scope != Scope::Global
                 || self.pinned
                 || !self.command_code.raw().is_empty()
-                || [Field::Name, Field::Category, Field::Description]
+                || [Field::Name, Field::Category, Field::Tags, Field::Description]
                     .into_iter()
                     .any(|f| !self.value(f).is_empty())
         }
@@ -547,7 +612,7 @@ impl Templates {
         self.pinned = false;
         self.command_code = Code::plain("");
         self.form_scroll = Default::default();
-        for field in [Field::Name, Field::Category, Field::Description] {
+        for field in [Field::Name, Field::Category, Field::Tags, Field::Description] {
             if let Some(line) = self.line_mut(field) {
                 *line = Line::default();
             }
@@ -584,6 +649,9 @@ impl Templates {
         if let Some(line) = self.line_mut(Field::Category) {
             *line = Line::from_text(item.category);
         }
+        if let Some(line) = self.line_mut(Field::Tags) {
+            *line = Line::from_text(format_tags(&item.tags));
+        }
         if let Some(line) = self.line_mut(Field::Description) {
             *line = Line::from_text(item.description);
         }
@@ -597,6 +665,9 @@ impl Templates {
             description: self.value(Field::Description).trim().to_owned(),
             category: self.value(Field::Category).trim().to_owned(),
             pinned: self.pinned,
+            tags: parse_tags(self.value(Field::Tags)),
+            use_count: 0,
+            last_used_at: None,
             project: self.scope.project(),
         }
     }
@@ -654,6 +725,8 @@ impl Templates {
                     .find(|(owner, t)| *owner == tab && t.id == id)
                     .ok_or(missing)?;
                 entry.id = id;
+                entry.use_count = old.use_count;
+                entry.last_used_at = old.last_used_at;
                 *old = entry;
             }
             (None, Some(tab)) => {
@@ -669,6 +742,8 @@ impl Templates {
                     .find(|t| t.id == id)
                     .ok_or(missing)?;
                 entry.id = id;
+                entry.use_count = old.use_count;
+                entry.last_used_at = old.last_used_at;
                 *old = entry;
             }
             (None, None) => {
@@ -688,22 +763,45 @@ impl Templates {
             && let Some(t) = self.saved(prefs)
         {
             let reset_filter = !self.filter.includes(key, t);
-            let reset_category = self
-                .category_filter
-                .as_ref()
-                .is_some_and(|cat| cat.to_lowercase() != t.category.to_lowercase());
-            let reset_pinned = self.pinned_only && !t.pinned;
+            let reset_category = match &self.category_tab {
+                CategoryTab::All => false,
+                CategoryTab::Frequent => !t.pinned && t.use_count == 0,
+                CategoryTab::Category(cat) => cat.to_lowercase() != t.category.to_lowercase(),
+            };
             if reset_filter {
                 self.filter = Filter::All;
             }
             if reset_category {
-                self.category_filter = None;
-            }
-            if reset_pinned {
-                self.pinned_only = false;
+                self.category_tab = CategoryTab::All;
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn record_use(&mut self, key: Key, prefs: &mut Settings, now: i64) -> bool {
+        match key {
+            Key::Saved(id) => {
+                let Some(item) = prefs.templates.iter_mut().find(|t| t.id == id) else {
+                    return false;
+                };
+                item.use_count = item.use_count.saturating_add(1);
+                item.last_used_at = Some(now);
+                true
+            }
+            Key::Session { tab, id } => {
+                let Some((_, item)) = self
+                    .local
+                    .items
+                    .iter_mut()
+                    .find(|(owner, t)| *owner == tab && t.id == id)
+                else {
+                    return false;
+                };
+                item.use_count = item.use_count.saturating_add(1);
+                item.last_used_at = Some(now);
+                true
+            }
+        }
     }
 
     fn delete(&mut self, key: Key, prefs: &mut Settings) -> bool {
@@ -738,6 +836,23 @@ pub(super) fn insert_payload(command: &str, mode: TermMode) -> Result<Vec<u8>, I
     Ok(keys::paste(command, mode))
 }
 
+pub(crate) fn compare_templates(a: (Key, &Template), b: (Key, &Template)) -> std::cmp::Ordering {
+    let (ak, x) = a;
+    let (bk, y) = b;
+    y.pinned
+        .cmp(&x.pinned)
+        .then_with(|| (y.use_count > 0).cmp(&(x.use_count > 0)))
+        .then_with(|| y.use_count.cmp(&x.use_count))
+        .then_with(|| {
+            y.last_used_at
+                .unwrap_or(i64::MIN)
+                .cmp(&x.last_used_at.unwrap_or(i64::MIN))
+        })
+        .then_with(|| matches!(ak, Key::Session { .. }).cmp(&matches!(bk, Key::Session { .. })))
+        .then_with(|| x.name.to_lowercase().cmp(&y.name.to_lowercase()))
+        .then_with(|| x.name.cmp(&y.name))
+}
+
 impl Workspace {
     // 设置页没有终端输入焦点；使用布局中真正选中的活动标签，而不是最近打开的标签。
     fn template_session(&self) -> Option<u64> {
@@ -752,15 +867,15 @@ impl Workspace {
 
     fn matching_templates(&self) -> Vec<(Key, &Template)> {
         let query = self.templates.value(Field::Search).trim().to_lowercase();
-        let cat_filter = self.templates.category_filter.as_deref();
-        let pinned_only = self.templates.pinned_only;
+        let tab = &self.templates.category_tab;
         let mut items: Vec<_> = self
             .templates
             .entries(&self.prefs, self.template_session())
             .filter(|(key, item)| self.templates.filter.includes(*key, item))
-            .filter(|(_, item)| !pinned_only || item.pinned)
-            .filter(|(_, item)| {
-                cat_filter.is_none_or(|cat| item.category.to_lowercase() == cat.to_lowercase())
+            .filter(|(_, item)| match tab {
+                CategoryTab::All => true,
+                CategoryTab::Frequent => item.pinned || item.use_count > 0,
+                CategoryTab::Category(cat) => item.category.to_lowercase() == cat.to_lowercase(),
             })
             .filter(|(key, item)| {
                 item.matches(&query, &self.prefs)
@@ -770,15 +885,7 @@ impl Workspace {
                         .contains(&query)
             })
             .collect();
-        items.sort_by(|(a, x), (b, y)| {
-            y.pinned
-                .cmp(&x.pinned)
-                .then_with(|| {
-                    matches!(a, Key::Session { .. }).cmp(&matches!(b, Key::Session { .. }))
-                })
-                .then_with(|| x.name.to_lowercase().cmp(&y.name.to_lowercase()))
-                .then_with(|| x.name.cmp(&y.name))
-        });
+        items.sort_by(|&a, &b| compare_templates(a, b));
         items
     }
 
@@ -800,14 +907,24 @@ impl Workspace {
         seen.into_values().collect()
     }
 
-    fn has_pinned_templates(&self, visible_only: bool) -> bool {
+    fn template_scope_total(&self, visible_only: bool) -> usize {
         self.templates
             .entries(&self.prefs, self.template_session())
-            .any(|(key, item)| {
+            .filter(|(key, item)| {
                 (!visible_only || item.visible_to(self.project_id()))
-                    && self.templates.filter.includes(key, item)
-                    && item.pinned
+                    && self.templates.filter.includes(*key, item)
             })
+            .count()
+    }
+
+    pub(super) fn record_template_use(&mut self, key: Key) {
+        let now = now_unix_secs();
+        if self.templates.record_use(key, &mut self.prefs, now)
+            && matches!(key, Key::Saved(_))
+            && self.workspace_writable()
+        {
+            self.save();
+        }
     }
 
     fn template_label(&self, key: Key, item: &Template) -> String {
@@ -1004,7 +1121,9 @@ impl Workspace {
             self.show(self.t("目标终端已变更", "Terminal changed"), cx);
             return;
         }
-        self.insert_shell_command(expected, &command, cx);
+        if self.insert_shell_command(expected, &command, cx) {
+            self.record_template_use(key);
+        }
     }
 
     pub(super) fn delete_template_by_key(&mut self, key: Key, cx: &mut Context<Self>) {
@@ -1127,7 +1246,7 @@ impl Workspace {
             "s" if ctrl => self.save_template(cx),
             "enter" if ctrl => self.save_template(cx),
             "tab" => {
-                let mut fields = vec![Field::Name, Field::Category, Field::Command];
+                let mut fields = vec![Field::Name, Field::Category, Field::Tags, Field::Command];
                 if self.templates.show_description
                     || !self.templates.value(Field::Description).is_empty()
                 {
@@ -1181,7 +1300,8 @@ impl Workspace {
                             } else {
                                 let next = match field {
                                     Field::Name => Field::Category,
-                                    Field::Category => Field::Command,
+                                    Field::Category => Field::Tags,
+                                    Field::Tags => Field::Command,
                                     _ => Field::Command,
                                 };
                                 self.templates.focus(Some(next));
@@ -1378,14 +1498,21 @@ impl Workspace {
             .map(|(_, item)| item.expand(self.project(), self.lang()));
         match command {
             Some(Ok(command)) if self.active() == Some(target) => {
-                self.insert_shell_command(target, &command, cx)
+                if self.insert_shell_command(target, &command, cx) {
+                    self.record_template_use(key);
+                }
             }
             Some(Err(message)) => self.show(message, cx),
             _ => self.show(self.t("目标终端已变更", "Terminal changed"), cx),
         }
     }
 
-    fn insert_shell_command(&mut self, expected: u64, command: &str, cx: &mut Context<Self>) {
+    fn insert_shell_command(
+        &mut self,
+        expected: u64,
+        command: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(session) = self.session(expected) else {
             self.show(
                 self.t(
@@ -1394,7 +1521,7 @@ impl Workspace {
                 ),
                 cx,
             );
-            return;
+            return false;
         };
         let bytes = match insert_payload(command, session.mode()) {
             Ok(bytes) => bytes,
@@ -1406,7 +1533,7 @@ impl Workspace {
                     ),
                     cx,
                 );
-                return;
+                return false;
             }
             Err(InsertError::NeedsBracketedPaste) => {
                 self.show(
@@ -1416,7 +1543,7 @@ impl Workspace {
                     ),
                     cx,
                 );
-                return;
+                return false;
             }
         };
         if session.input(bytes) {
@@ -1428,6 +1555,7 @@ impl Workspace {
                 ),
                 cx,
             );
+            true
         } else {
             self.show(
                 self.t(
@@ -1436,6 +1564,7 @@ impl Workspace {
                 ),
                 cx,
             );
+            false
         }
     }
 }

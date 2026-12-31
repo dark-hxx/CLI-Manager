@@ -1070,6 +1070,9 @@ mod tests {
                 description: String::new(),
                 category: String::new(),
                 pinned: false,
+                tags: Vec::new(),
+                use_count: 0,
+                last_used_at: None,
             });
         }
         settings.remove(first);

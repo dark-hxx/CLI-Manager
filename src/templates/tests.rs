@@ -9,6 +9,9 @@ fn entry(command: &str) -> Template {
         description: "前端服务".into(),
         category: String::new(),
         pinned: false,
+        tags: Vec::new(),
+        use_count: 0,
+        last_used_at: None,
     }
 }
 
@@ -90,6 +93,9 @@ fn legacy_blank_global_template_loads_but_requires_command_to_save_or_run() -> a
         description: "echo 备注".into(),
         category: String::new(),
         pinned: false,
+        tags: Vec::new(),
+        use_count: 0,
+        last_used_at: None,
     });
     prefs.save(&file)?;
 
@@ -182,14 +188,16 @@ fn template_scope_filter_separates_session_from_project_and_keeps_visible_saves(
         );
     }
     form.filter = Filter::Global;
-    form.category_filter = Some("Git".into());
-    form.pinned_only = true;
+    form.category_tab = CategoryTab::Category("Git".into());
     form.select(Some(Key::Saved(prefs.templates[0].id)), &prefs);
     assert!(form.filter == Filter::Global);
     form.save_to(&mut prefs, Some(9)).unwrap();
     assert!(form.filter == Filter::Global);
-    assert!(form.category_filter.is_none());
-    assert!(!form.pinned_only);
+    assert_eq!(form.category_tab, CategoryTab::All);
+
+    form.category_tab = CategoryTab::Frequent;
+    form.save_to(&mut prefs, Some(9)).unwrap();
+    assert_eq!(form.category_tab, CategoryTab::All);
 
     form.filter = Filter::Project;
     form.save_to(&mut prefs, Some(9)).unwrap();
@@ -443,12 +451,18 @@ fn categories_and_pinned_roundtrip_leniently_and_skip_defaults() -> anyhow::Resu
     let legacy: Template = serde_json::from_str(legacy_json)?;
     assert_eq!(legacy.category, "");
     assert!(!legacy.pinned);
+    assert!(legacy.tags.is_empty());
+    assert_eq!(legacy.use_count, 0);
+    assert_eq!(legacy.last_used_at, None);
     assert!(legacy.valid());
 
     let serialized = serde_json::to_string(&legacy)?;
     assert!(!serialized.contains("category"));
     assert!(!serialized.contains("pinned"));
     assert!(!serialized.contains("description"));
+    assert!(!serialized.contains("tags"));
+    assert!(!serialized.contains("use_count"));
+    assert!(!serialized.contains("last_used_at"));
 
     let mut prefs = Settings::default();
     let mut form = Templates::default();
@@ -505,11 +519,7 @@ fn pinned_first_ordering_and_category_filtering_apply_consistently() {
         form.save_to(&mut prefs, None).unwrap();
     }
     let mut items: Vec<_> = form.entries(&prefs, None).collect();
-    items.sort_by(|(_, x), (_, y)| {
-        y.pinned
-            .cmp(&x.pinned)
-            .then_with(|| x.name.to_lowercase().cmp(&y.name.to_lowercase()))
-    });
+    items.sort_by(|&a, &b| compare_templates(a, b));
     let names: Vec<_> = items.iter().map(|(_, t)| t.name.as_str()).collect();
     assert_eq!(names, vec!["Beta", "Zeta", "Alpha"]);
     let git_only: Vec<_> = items
@@ -518,4 +528,120 @@ fn pinned_first_ordering_and_category_filtering_apply_consistently() {
         .map(|(_, t)| t.name.as_str())
         .collect();
     assert_eq!(git_only, vec!["Beta", "Alpha"]);
+}
+
+#[test]
+fn tags_parse_dedup_search_validate_and_roundtrip() -> anyhow::Result<()> {
+    let parsed = parse_tags("git，方案 排查, Git, 方案, a, b, c, d, e, f, g");
+    assert_eq!(parsed.len(), MAX_TAGS);
+    assert_eq!(parsed, vec!["git", "方案", "排查", "a", "b", "c", "d", "e"]);
+    assert_eq!(format_tags(&["git".into(), "方案".into()]), "git, 方案");
+
+    let long = parse_tags(&"超".repeat(MAX_TAG_CHARS + 5));
+    assert_eq!(long[0].chars().count(), MAX_TAG_CHARS);
+
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("workspace.json");
+    let mut prefs = Settings::default();
+    let mut form = Templates::default();
+    form.select(None, &prefs);
+    form.insert(Field::Name, "核对进度", prefs.lang);
+    form.insert(Field::Category, "推进规划", prefs.lang);
+    form.insert(Field::Tags, "进度，git  只读", prefs.lang);
+    form.insert(Field::Command, "git status", prefs.lang);
+    form.save_to(&mut prefs, None).unwrap();
+    let id = form.id.unwrap();
+    assert!(!form.dirty(&prefs));
+    assert!(form.saved(&prefs).unwrap().matches("只读", &prefs));
+    assert!(form.saved(&prefs).unwrap().matches("git", &prefs));
+
+    form.line_mut(Field::Tags).unwrap().collapse_selection();
+    form.insert(Field::Tags, ", 方案", prefs.lang);
+    assert!(form.dirty(&prefs));
+    form.save_to(&mut prefs, None).unwrap();
+
+    prefs.save(&file)?;
+    let prefs = Settings::load(&file)?;
+    form.blur();
+    form.select(Some(id), &prefs);
+    assert_eq!(
+        form.saved(&prefs).unwrap().tags,
+        vec!["进度", "git", "只读", "方案"]
+    );
+    assert_eq!(form.value(Field::Tags), "进度, git, 只读, 方案");
+    assert!(!form.dirty(&prefs));
+
+    let mut invalid = entry("git status");
+    invalid.tags = vec!["bad\ntag".into()];
+    assert!(!invalid.valid());
+    invalid.tags = (0..=MAX_TAGS).map(|i| format!("t{i}")).collect();
+    assert!(!invalid.valid());
+    Ok(())
+}
+
+#[test]
+fn usage_tracking_ranks_templates_and_survives_edits() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("workspace.json");
+    let mut prefs = Settings::default();
+    let project = prefs.select(dir.path().join("app"));
+    let mut form = Templates::default();
+
+    for (name, pinned) in [("Unused", false), ("Once", false), ("Twice", false), ("Pinned", true)] {
+        form.select(None, &prefs);
+        form.insert(Field::Name, name, prefs.lang);
+        form.insert(Field::Command, "echo ok", prefs.lang);
+        form.pinned = pinned;
+        form.save_to(&mut prefs, None).unwrap();
+    }
+    let once = Key::Saved(prefs.templates[1].id);
+    let twice = Key::Saved(prefs.templates[2].id);
+
+    assert!(form.record_use(once, &mut prefs, 100));
+    assert!(form.record_use(twice, &mut prefs, 90));
+    assert!(form.record_use(twice, &mut prefs, 95));
+
+    // Also verify session usage tracking
+    form.select(None, &prefs);
+    form.change_scope(Scope::Session { tab: 7, project });
+    form.insert(Field::Name, "SessionCmd", prefs.lang);
+    form.insert(Field::Command, "pwd", prefs.lang);
+    form.save_to(&mut prefs, Some(7)).unwrap();
+    let sess = form.id.unwrap();
+    assert!(form.record_use(sess, &mut prefs, 200));
+    assert_eq!(form.saved(&prefs).unwrap().use_count, 1);
+    assert_eq!(form.saved(&prefs).unwrap().last_used_at, Some(200));
+
+    // Editing an existing template preserves use_count and last_used_at
+    form.select(Some(twice), &prefs);
+    form.command_code.buffer.select_all();
+    form.insert(Field::Command, "echo updated", prefs.lang);
+    form.save_to(&mut prefs, None).unwrap();
+    assert_eq!(form.saved(&prefs).unwrap().use_count, 2);
+    assert_eq!(form.saved(&prefs).unwrap().last_used_at, Some(95));
+
+    // Session edit also preserves usage stats
+    form.select(Some(sess), &prefs);
+    form.command_code.buffer.select_all();
+    form.insert(Field::Command, "pwd -P", prefs.lang);
+    form.save_to(&mut prefs, Some(7)).unwrap();
+    assert_eq!(form.saved(&prefs).unwrap().use_count, 1);
+    assert_eq!(form.saved(&prefs).unwrap().last_used_at, Some(200));
+
+    // Saved usage stats persist across save & reload
+    prefs.save(&file)?;
+    let prefs = Settings::load(&file)?;
+    let mut items: Vec<_> = form.entries(&prefs, None).collect();
+    items.sort_by(|&a, &b| compare_templates(a, b));
+    let ranked: Vec<_> = items.iter().map(|(_, t)| t.name.as_str()).collect();
+    assert_eq!(ranked, vec!["Pinned", "Twice", "Once", "Unused"]);
+
+    // Frequent tab includes pinned or use_count > 0
+    let frequent: Vec<_> = items
+        .iter()
+        .filter(|(_, t)| t.pinned || t.use_count > 0)
+        .map(|(_, t)| t.name.as_str())
+        .collect();
+    assert_eq!(frequent, vec!["Pinned", "Twice", "Once"]);
+    Ok(())
 }
