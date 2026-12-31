@@ -198,3 +198,108 @@ fn horizontal_distance_measures_gap_outside_bounds() {
     assert_eq!(horizontal_distance(b, px(120.)), px(0.));
     assert_eq!(horizontal_distance(b, px(210.)), px(30.));
 }
+
+#[test]
+fn extract_selected_text_keeps_inserted_prompts_and_per_segment_folding() {
+    let mut items = Vec::new();
+    let mut push_item = |id: u64, body: Body| {
+        items.push(Arc::new(Item { id, at: None, body }));
+    };
+
+    push_item(
+        0,
+        Body::Prompt {
+            text: "原提问".to_owned(),
+            pictures: Vec::<Picture>::new(),
+            inserted: false,
+        },
+    );
+    push_item(
+        1,
+        Body::Thought {
+            text: "前段思考".to_owned(),
+            ms: Some(1200),
+        },
+    );
+    push_item(
+        2,
+        Body::Prompt {
+            text: "中途插话".to_owned(),
+            pictures: Vec::<Picture>::new(),
+            inserted: true,
+        },
+    );
+    push_item(
+        3,
+        Body::Thought {
+            text: "后段思考".to_owned(),
+            ms: Some(1200),
+        },
+    );
+    let reply_md = "最终答复";
+    push_item(
+        4,
+        Body::Reply {
+            text: reply_md.to_owned(),
+            blocks: markdown::parse(reply_md).into(),
+            last: true,
+            by: None,
+        },
+    );
+
+    let rows = timeline::rows(&items);
+    let rounds = timeline::rounds(&items, &rows);
+    let reply_key = rows[1].key;
+    let snapshot = Snapshot {
+        items: items.into(),
+        rows: rows.into(),
+        rounds: rounds.into(),
+        tasks: Arc::from([]),
+        progress: Progress::Idle,
+        active: None,
+        set: Told::default(),
+        model: None,
+        effort: None,
+        usage: None,
+        sent: 2,
+        limited: false,
+        more: false,
+    };
+
+    let mut view = View::new();
+    view.snapshot = Some(snapshot);
+    // 预先打开两条思考自身的折叠，确保下面测试直接反映前后两段 Fold::Turn 的独立收放。
+    view.folds.insert((Fold::Thought, 1), true);
+    view.folds.insert((Fold::Thought, 3), true);
+    view.selection = Some(ChatSelection {
+        anchor: ChatPoint {
+            seg: SegId::new(0, 0, 0, 0, 0),
+            offset: 0,
+        },
+        anchor_end: None,
+        head: ChatPoint {
+            seg: SegId::new(1, 4, 0, 0, 0),
+            offset: reply_md.len(),
+        },
+        press_pos: point(px(0.), px(0.)),
+        dragging: false,
+        active: true,
+        mode: SelectMode::Char,
+        pending_link: None,
+    });
+
+    // 默认折叠时，前后过程收起，但插话气泡仍可见且参与复制。
+    let standard = extract_selected_text(&view, "图片", ProcessDensity::Standard).unwrap();
+    assert_eq!(standard, "原提问\n中途插话\n最终答复");
+
+    // 单独展开前段（seg_key = items[1].id = 1），仅纳入前段思考。
+    view.folds.insert((Fold::Turn, 1), true);
+    let first_open = extract_selected_text(&view, "图片", ProcessDensity::Standard).unwrap();
+    assert_eq!(first_open, "原提问\n前段思考\n中途插话\n最终答复");
+
+    // 改展末段（seg_key = reply_key = 4），仅纳入后段思考。
+    view.folds.remove(&(Fold::Turn, 1));
+    view.folds.insert((Fold::Turn, reply_key), true);
+    let second_open = extract_selected_text(&view, "图片", ProcessDensity::Standard).unwrap();
+    assert_eq!(second_open, "原提问\n中途插话\n后段思考\n最终答复");
+}

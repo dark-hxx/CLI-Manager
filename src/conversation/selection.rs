@@ -414,38 +414,63 @@ pub(super) fn extract_selected_text(
             }
             Shape::Steps(_) => {}
             Shape::Turn { process, reply } => {
-                let open = view.folded(Fold::Turn, row.key, density == ProcessDensity::Detailed);
-                if open {
-                    for sub in timeline::split(&snapshot.items, process.clone()) {
-                        if let Shape::One(at) = sub.shape
-                            && let Some(item) = snapshot.item(at)
-                        {
-                            collect_item(
-                                row_ix,
-                                item,
-                                view,
-                                picture_word,
-                                density,
-                                sel,
-                                &mut lines,
-                            );
+                for part in timeline::parts(&snapshot.items, process.clone()) {
+                    match part {
+                        timeline::Part::Inserted(at) => {
+                            if let Some(item) = snapshot.item(at) {
+                                collect_item(
+                                    row_ix,
+                                    item,
+                                    view,
+                                    picture_word,
+                                    density,
+                                    sel,
+                                    &mut lines,
+                                );
+                            }
                         }
-                    }
-                } else {
-                    for item in &snapshot.items[process.clone()] {
-                        if timeline::notable(item)
-                            && (density != ProcessDensity::Concise
-                                || !matches!(item.body, Body::Mark(Tone::Notice, _)))
-                        {
-                            collect_item(
-                                row_ix,
-                                item,
-                                view,
-                                picture_word,
-                                density,
-                                sel,
-                                &mut lines,
+                        timeline::Part::Process(seg) => {
+                            let seg_key =
+                                timeline::segment_key(&snapshot.items, &seg, process.end, row.key);
+                            let open = view.folded(
+                                Fold::Turn,
+                                seg_key,
+                                density == ProcessDensity::Detailed,
                             );
+                            if open {
+                                for sub in timeline::split(&snapshot.items, seg) {
+                                    if let Shape::One(at) = sub.shape
+                                        && let Some(item) = snapshot.item(at)
+                                    {
+                                        collect_item(
+                                            row_ix,
+                                            item,
+                                            view,
+                                            picture_word,
+                                            density,
+                                            sel,
+                                            &mut lines,
+                                        );
+                                    }
+                                }
+                            } else {
+                                for item in snapshot.items.get(seg).into_iter().flatten() {
+                                    if timeline::notable(item)
+                                        && (density != ProcessDensity::Concise
+                                            || !matches!(item.body, Body::Mark(Tone::Notice, _)))
+                                    {
+                                        collect_item(
+                                            row_ix,
+                                            item,
+                                            view,
+                                            picture_word,
+                                            density,
+                                            sel,
+                                            &mut lines,
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                 }

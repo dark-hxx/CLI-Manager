@@ -3,7 +3,7 @@ use super::{
     Fold, View,
     feed::Snapshot,
     markdown::{self, Block},
-    timeline::{self, Row, Shape},
+    timeline::{self, Shape},
 };
 use crate::{
     cli::{
@@ -414,36 +414,7 @@ impl Workspace {
             return div();
         };
         let density = self.chat_options().density;
-        let open = view.folded(Fold::Turn, key, density == ProcessDensity::Detailed);
-        let summary = timeline::summary(items, process.clone());
         let spent = timeline::spent(items, &process, reply);
-        let actions = self.chat_actions(&summary);
-        let worked = match spent {
-            Some(ms) => format!(
-                "{} {}",
-                self.t("工作了", "worked for"),
-                timeline::duration(ms)
-            ),
-            None => self.t("本轮过程", "steps").into(),
-        };
-        let tools = timeline::tools_spent(items, process.clone());
-        let split = spent.filter(|_| tools >= 1000).map(|ms| {
-            format!(
-                "{} {} · {} {}",
-                self.t("模型", "Model"),
-                timeline::duration(ms - tools),
-                self.t("工具", "Tools"),
-                timeline::duration(tools)
-            )
-        });
-        let inner = |row: Row| match row.shape {
-            Shape::Steps(range) => self.chat_steps(id, view, index, range, false, p, cx),
-            Shape::One(at) => match snapshot.item(at) {
-                Some(item) => self.chat_item(id, view, index, item, false, p, cx),
-                None => div(),
-            },
-            Shape::Turn { .. } => div(),
-        };
         let copy = raw.clone();
         let home = snapshot
             .rounds
@@ -455,78 +426,34 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .gap(px(8.))
-            .when(!process.is_empty(), |el| {
-                el.child(
-                    row()
-                        .id(("chat-turn", key as usize))
-                        .w_full()
-                        .min_w_0()
-                        .h(px(24.))
-                        .gap(px(7.))
-                        .cursor_pointer()
-                        .child(icon(if open { DOWN } else { CHEVRON }, 12., p.muted))
-                        .when_some(by.as_deref(), |el, by| {
-                            el.child(
-                                text(by.to_owned(), 12., p.sub)
-                                    .flex_none()
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                        })
-                        .child(text(worked, 12., p.sub).flex_none())
-                        .when(!open && !actions.is_empty(), |el| {
-                            el.child(
-                                text(actions, 11., p.muted)
-                                    .min_w_0()
-                                    .truncate()
-                                    .px(px(8.))
-                                    .py(px(1.))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .bg(rgb(mix(p.bg, p.text, 3))),
-                            )
-                        })
-                        .children(super::steps::changes(summary.added, summary.removed, p))
-                        .when(summary.failed > 0, |el| {
-                            el.child(
-                                text(
-                                    format!("{} {}", summary.failed, self.t("失败", "failed")),
-                                    11.,
-                                    p.red,
-                                )
-                                .flex_none(),
-                            )
-                        })
-                        .when_some(split.filter(|_| open), |el, split| {
-                            el.child(text(split, 11., p.muted).min_w_0().truncate())
-                        })
-                        .child(div().flex_1().min_w(px(12.)).h(px(1.)).bg(rgb(p.line)))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.chat_fold(id, index, Fold::Turn, key, !open);
-                            cx.notify();
-                        })),
-                )
-            })
-            .map(|el| {
-                if open {
-                    el.children(
-                        timeline::split(items, process.clone())
-                            .into_iter()
-                            .map(inner),
-                    )
-                } else {
-                    el.children(
-                        items[process.clone()]
-                            .iter()
-                            .filter(|item| {
-                                timeline::notable(item)
-                                    && (density != ProcessDensity::Concise
-                                        || !matches!(item.body, Body::Mark(Tone::Notice, _)))
+            .children(
+                timeline::parts(items, process.clone())
+                    .into_iter()
+                    .flat_map(|part| match part {
+                        timeline::Part::Inserted(at) => snapshot
+                            .item(at)
+                            .map(|item| {
+                                self.chat_item(id, view, index, item, false, p, cx)
+                                    .into_any_element()
                             })
-                            .map(|item| self.chat_item(id, view, index, item, false, p, cx)),
-                    )
-                }
-            })
+                            .into_iter()
+                            .collect(),
+                        timeline::Part::Process(seg) => self.chat_turn_segment(
+                            id,
+                            view,
+                            snapshot,
+                            index,
+                            key,
+                            &process,
+                            seg,
+                            reply,
+                            by.as_deref(),
+                            density,
+                            p,
+                            cx,
+                        ),
+                    }),
+            )
             .child(self.chat_markdown(id, view, index, answer.id, blocks, p, cx))
             .children(self.chat_outcome(id, view, index, key, items, process, p, cx))
             .child(
@@ -576,6 +503,128 @@ impl Workspace {
                         .ml(px(4.)),
                     ),
             )
+    }
+
+    /// 收起或展开的一段工作过程；轮内含中途插话时，前后各段单独收放与计时。
+    #[allow(clippy::too_many_arguments)]
+    fn chat_turn_segment(
+        &self,
+        id: u64,
+        view: &View,
+        snapshot: &Snapshot,
+        index: usize,
+        reply_key: u64,
+        process: &Range<usize>,
+        seg: Range<usize>,
+        reply: usize,
+        by: Option<&str>,
+        density: ProcessDensity,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let items = &snapshot.items;
+        let seg_key = timeline::segment_key(items, &seg, process.end, reply_key);
+        let open = view.folded(Fold::Turn, seg_key, density == ProcessDensity::Detailed);
+        let summary = timeline::summary(items, seg.clone());
+        let seg_spent = timeline::segment_spent(items, process, &seg, reply);
+        let actions = self.chat_actions(&summary);
+        let worked = match seg_spent {
+            Some(ms) => format!(
+                "{} {}",
+                self.t("工作了", "worked for"),
+                timeline::duration(ms)
+            ),
+            None => self.t("本轮过程", "steps").into(),
+        };
+        let tools = timeline::tools_spent(items, seg.clone());
+        let split = seg_spent.filter(|_| tools >= 1000).map(|ms| {
+            format!(
+                "{} {} · {} {}",
+                self.t("模型", "Model"),
+                timeline::duration(ms.saturating_sub(tools)),
+                self.t("工具", "Tools"),
+                timeline::duration(tools)
+            )
+        });
+        let header = row()
+            .id(("chat-turn", seg_key as usize))
+            .w_full()
+            .min_w_0()
+            .h(px(24.))
+            .gap(px(7.))
+            .cursor_pointer()
+            .child(icon(if open { DOWN } else { CHEVRON }, 12., p.muted))
+            .when_some(by, |el, by| {
+                el.child(
+                    text(by.to_owned(), 12., p.sub)
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM),
+                )
+            })
+            .child(text(worked, 12., p.sub).flex_none())
+            .when(!open && !actions.is_empty(), |el| {
+                el.child(
+                    text(actions, 11., p.muted)
+                        .min_w_0()
+                        .truncate()
+                        .px(px(8.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .bg(rgb(mix(p.bg, p.text, 3))),
+                )
+            })
+            .children(super::steps::changes(summary.added, summary.removed, p))
+            .when(summary.failed > 0, |el| {
+                el.child(
+                    text(
+                        format!("{} {}", summary.failed, self.t("失败", "failed")),
+                        11.,
+                        p.red,
+                    )
+                    .flex_none(),
+                )
+            })
+            .when_some(split.filter(|_| open), |el, split| {
+                el.child(text(split, 11., p.muted).min_w_0().truncate())
+            })
+            .child(div().flex_1().min_w(px(12.)).h(px(1.)).bg(rgb(p.line)))
+            .on_click(cx.listener(move |ui, _, _, cx| {
+                ui.chat_fold(id, index, Fold::Turn, seg_key, !open);
+                cx.notify();
+            }));
+        let mut nodes = vec![header.into_any_element()];
+        if open {
+            nodes.extend(timeline::split(items, seg).into_iter().map(|row| {
+                match row.shape {
+                    Shape::Steps(range) => self.chat_steps(id, view, index, range, false, p, cx),
+                    Shape::One(at) => match snapshot.item(at) {
+                        Some(item) => self.chat_item(id, view, index, item, false, p, cx),
+                        None => div(),
+                    },
+                    Shape::Turn { .. } => div(),
+                }
+                .into_any_element()
+            }));
+        } else {
+            nodes.extend(
+                items
+                    .get(seg)
+                    .into_iter()
+                    .flatten()
+                    .filter(|item| {
+                        timeline::notable(item)
+                            && (density != ProcessDensity::Concise
+                                || !matches!(item.body, Body::Mark(Tone::Notice, _)))
+                    })
+                    .map(|item| {
+                        self.chat_item(id, view, index, item, false, p, cx)
+                            .into_any_element()
+                    }),
+            );
+        }
+        nodes
     }
 
     /// 改过文件或跑过测试的一轮，在答复下面写结论，点开看每一项。

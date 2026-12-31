@@ -484,6 +484,47 @@ fn claude_pictures_come_from_the_rows_after_the_prompt() {
 }
 
 #[test]
+fn claude_queued_command_handles_text_pictures_image_only_and_peer_origins() {
+    let queued = |origin: &str, prompt: Value, ids: Value| {
+        json!({
+            "type":"attachment","sessionId":ID,"timestamp":"2026-12-28T01:00:05Z",
+            "attachment":{
+                "type":"queued_command","commandMode":"prompt",
+                "origin":{"kind":origin},
+                "prompt":prompt,
+                "imagePasteIds":ids
+            }
+        })
+    };
+    let log = log(
+        Tool::Claude,
+        &[
+            queued("human", json!("纯文字插话"), json!([])),
+            queued(
+                "human",
+                json!([
+                    {"type":"text","text":"[Image #2] 图文插话"},
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUFB"}}
+                ]),
+                json!([2]),
+            ),
+            queued(
+                "human",
+                json!([
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QkJC"}}
+                ]),
+                json!([3]),
+            ),
+            queued("peer", json!("子代理汇报"), json!([])),
+        ],
+    );
+    assert_eq!(outline(&log), ["+纯文字插话", "+[Image #2] 图文插话", "+"]);
+    assert_eq!(shown(&log, 1), "图文插话");
+    assert_eq!(pictures(&log, 1).len(), 1);
+    assert_eq!(pictures(&log, 2).len(), 1);
+}
+
+#[test]
 fn a_picture_read_by_a_tool_stays_with_its_step() {
     let log = log(
         Tool::Claude,

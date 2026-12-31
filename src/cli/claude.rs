@@ -449,12 +449,12 @@ fn record(log: &mut Log, session: &str, row: &Value) {
             let text = readable(&a["prompt"]);
             let mut pictures = step::pictures(&a["prompt"]);
             number(&mut pictures, &a["imagePasteIds"], &text);
+            let human = a["origin"]["kind"].as_str().is_none_or(|k| k == "human");
             match (string(&a["commandMode"]), typed(&text)) {
                 ("task-notification", Typed::Task(text)) => log.mark(at, Tone::Task, &text),
-                ("prompt", Typed::Prompt(text))
-                    if a["origin"]["kind"].as_str().is_none_or(|k| k == "human") =>
-                {
-                    log.prompt(at, &text, pictures, true)
+                ("prompt", Typed::Prompt(text)) if human => log.prompt(at, &text, pictures, true),
+                ("prompt", Typed::Hidden) if human && !pictures.is_empty() => {
+                    log.prompt(at, "", pictures, true)
                 }
                 _ => {}
             }
