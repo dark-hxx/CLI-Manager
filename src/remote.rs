@@ -8,6 +8,7 @@
 pub(crate) mod events;
 pub(crate) mod link;
 pub(crate) mod place;
+pub(crate) mod scope;
 
 use crate::{model::Tool, plugins::remote_terminal::RemoteProcessState};
 use serde::{Deserialize, Serialize};
@@ -486,6 +487,7 @@ pub(crate) struct RemoteRegistry {
     pub collapsed_hosts: HashSet<(String, String)>,
     pub collapsed_folders: HashSet<(String, String, String)>,
     pub section_collapsed: bool,
+    pub pinned: Option<scope::Pinned>,
 }
 
 fn safe_text(s: &str, max: usize) -> bool {

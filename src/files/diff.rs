@@ -57,9 +57,10 @@ impl Workspace {
         mark: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<(u64, Arc<AtomicBool>)> {
+        let (project, root) = self.work_scope()?;
         let key = DiffKey {
-            project: self.project_id()?,
-            root: self.project_dir()?.to_owned(),
+            project,
+            root,
             path,
             group,
         };
@@ -126,8 +127,7 @@ impl Workspace {
         result: Result<(Vec<String>, usize, usize, bool, bool), &'static str>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if Some(key.project) != self.project_id() || Some(key.root.as_path()) != self.project_dir()
-        {
+        if !self.in_work_scope(key.project, &key.root) {
             return false;
         }
         let Some(tab) = self.files.diff_tabs.get_mut(key) else {
@@ -153,10 +153,7 @@ impl Workspace {
     }
 
     pub(super) fn activate_diff(&mut self, key: DiffKey, cx: &mut Context<Self>) {
-        if Some(key.project) != self.project_id()
-            || Some(key.root.as_path()) != self.project_dir()
-            || !self.files.diff_tabs.contains_key(&key)
-        {
+        if !self.in_work_scope(key.project, &key.root) || !self.files.diff_tabs.contains_key(&key) {
             return;
         }
         self.reset_input();
@@ -182,10 +179,7 @@ impl Workspace {
                 .files
                 .diff_tabs
                 .values()
-                .filter(|tab| {
-                    Some(tab.key.project) == self.project_id()
-                        && Some(tab.key.root.as_path()) == self.project_dir()
-                })
+                .filter(|tab| self.in_work_scope(tab.key.project, &tab.key.root))
                 .max_by_key(|tab| tab.visited)
                 .map(|tab| tab.key.clone());
             if let Some(next) = next {

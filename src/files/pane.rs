@@ -207,9 +207,7 @@ impl Workspace {
             return false;
         }
         if self.files.active_diff.as_ref().is_some_and(|key| {
-            Some(key.project) == self.project_id()
-                && Some(key.root.as_path()) == self.project_dir()
-                && self.files.diff_tabs.contains_key(key)
+            self.in_work_scope(key.project, &key.root) && self.files.diff_tabs.contains_key(key)
         }) {
             return true;
         }
@@ -228,9 +226,11 @@ impl Workspace {
     pub(crate) fn has_file_tabs(&self) -> bool {
         self.files.drafts.keys().any(|k| {
             Some(k.project) == self.project_id() && Some(k.root.as_path()) == self.project_dir()
-        }) || self.files.diff_tabs.keys().any(|k| {
-            Some(k.project) == self.project_id() && Some(k.root.as_path()) == self.project_dir()
-        })
+        }) || self
+            .files
+            .diff_tabs
+            .keys()
+            .any(|k| self.in_work_scope(k.project, &k.root))
     }
 
     pub(super) fn activate_file(&mut self, key: Key, cx: &mut Context<Self>) {
@@ -364,10 +364,7 @@ impl Workspace {
             .files
             .diff_tabs
             .values()
-            .filter(|tab| {
-                Some(tab.key.project) == self.project_id()
-                    && Some(tab.key.root.as_path()) == self.project_dir()
-            })
+            .filter(|tab| self.in_work_scope(tab.key.project, &tab.key.root))
             .max_by_key(|tab| tab.visited);
         if let Some(diff) = diff
             && document
@@ -501,10 +498,7 @@ impl Workspace {
                 self.files
                     .diff_tabs
                     .values()
-                    .filter(|tab| {
-                        Some(tab.key.project) == self.project_id()
-                            && Some(tab.key.root.as_path()) == self.project_dir()
-                    })
+                    .filter(|tab| self.in_work_scope(tab.key.project, &tab.key.root))
                     .map(|tab| {
                         let k = tab.key.clone();
                         let close = k.clone();

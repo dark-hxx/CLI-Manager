@@ -177,10 +177,7 @@ impl Workspace {
             .files
             .diff_tabs
             .keys()
-            .filter(|key| {
-                Some(key.project) == self.project_id()
-                    && Some(key.root.as_path()) == self.project_dir()
-            })
+            .filter(|key| self.in_work_scope(key.project, &key.root))
             .cloned()
             .collect();
         self.request_close_tabs(keys, diffs, cx);
