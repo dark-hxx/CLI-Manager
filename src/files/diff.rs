@@ -218,7 +218,8 @@ impl Workspace {
                         p.muted,
                     )),
             );
-        if tab.status != "D" {
+        let remote = crate::remote::place::is_remote(&key.root);
+        if tab.status != "D" && !remote {
             header = header.child(
                 p.icon_button("git-diff-source", CODE)
                     .tooltip(p.tip(self.t("打开工作区文件", "Open working file")))
@@ -296,6 +297,11 @@ impl Workspace {
                 CODE,
                 if tab.binary {
                     self.t("二进制文件不显示差异", "Binary diff not shown")
+                } else if tab.status == "U" && remote {
+                    self.t(
+                        "存在合并冲突，请在对方电脑上处理",
+                        "Merge conflict. Resolve it on the remote computer.",
+                    )
                 } else if tab.status == "U" {
                     self.t(
                         "存在合并冲突，请打开工作区文件处理",

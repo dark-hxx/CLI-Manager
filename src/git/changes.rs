@@ -1,6 +1,6 @@
 use super::{
     GitPanel, Workspace,
-    reader::{Group, Item, Snapshot},
+    reader::{Group, Item, Snapshot, Target},
     tree::{Entry, FileTree},
 };
 use crate::style::*;
@@ -132,33 +132,37 @@ impl Workspace {
                 };
                 let target = change.clone();
                 let token = self.git.cancel.clone();
-                let drag = self.project_file_drag_source(
-                    base.pl(px(17. + crate::dock::tree_indent(*depth)))
-                        .pr(px(5.))
-                        .flex_1()
-                        .min_w_0()
-                        .tooltip(p.tip(change.path.display().to_string()))
-                        .child(crate::artwork::file(&label, 16.))
-                        .child(text(label, 12., name_color).flex_1().min_w_0().truncate())
-                        .child(crate::files::git_badge(tag, self, p))
-                        .when_some(change_stats(change.stats), |row, (added, removed)| {
-                            row.child(text(format!("+{added}"), 10., p.green).flex_none())
-                                .child(text(format!("−{removed}"), 10., p.red).flex_none())
-                        }),
-                    change.path.clone(),
-                    false,
-                    p,
-                );
+                let entry = base
+                    .pl(px(17. + crate::dock::tree_indent(*depth)))
+                    .pr(px(5.))
+                    .flex_1()
+                    .min_w_0()
+                    .tooltip(p.tip(change.path.display().to_string()))
+                    .child(crate::artwork::file(&label, 16.))
+                    .child(text(label, 12., name_color).flex_1().min_w_0().truncate())
+                    .child(crate::files::git_badge(tag, self, p))
+                    .when_some(change_stats(change.stats), |row, (added, removed)| {
+                        row.child(text(format!("+{added}"), 10., p.green).flex_none())
+                            .child(text(format!("−{removed}"), 10., p.red).flex_none())
+                    });
+                // 拖出的是本机路径，远程文件没有。
+                let entry = if self.git.remote() {
+                    entry
+                } else {
+                    self.project_file_drag_source(entry, change.path.clone(), false, p)
+                };
                 return Some(
                     line.pr(px(6.))
-                        .child(drag.on_click(cx.listener(move |ui, _, _, cx| {
+                        .child(entry.on_click(cx.listener(move |ui, _, _, cx| {
                             if std::sync::Arc::ptr_eq(&token, &ui.git.cancel) {
                                 ui.view_change(target.clone(), cx);
                             }
                         })))
-                        .when(matches!(tag, "?" | "M" | "A" | "D"), |line| {
-                            line.child(self.index_button(change, p, cx))
-                        }),
+                        .children(
+                            self.index_actions(change)
+                                .into_iter()
+                                .map(|action| self.index_button(change, action, p, cx)),
+                        ),
                 );
             }
         };
@@ -231,25 +235,14 @@ impl Workspace {
     }
 
     pub(crate) fn git_panel(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
-        if self
-            .active()
-            .and_then(|id| self.tab(id))
-            .is_some_and(|t| t.is_remote())
-        {
-            return p.panel_message(
-                CODE,
-                self.t(
-                    "远程终端暂不支持本地 Git 面板",
-                    "Local Git panel is unavailable for remote tabs",
-                ),
-                p.muted,
-            );
-        }
         if let Some(commit) = &self.git.commit {
             return self.commit_review(commit, p, cx);
         }
         if let Some(edit) = &self.git.edit {
             return self.index_review(edit, p, cx);
+        }
+        if let Some(branch) = &self.git.branch {
+            return self.branch_review(branch, p, cx);
         }
         if self.git.updating {
             return p.panel_message(
@@ -368,14 +361,10 @@ impl Workspace {
                     .bg(rgba((p.blue << 8) | 0x16))
                     .child(icon(FOLDER, 14., p.blue))
                     .child(
-                        text(
-                            self.project().map(|p| p.name.as_str()).unwrap_or_default(),
-                            13.,
-                            p.blue,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .truncate(),
+                        text(self.work_scope_name().unwrap_or_default(), 13., p.blue)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
                     )
                     .child(icon(BRANCH, 12., amber))
                     .child(
@@ -384,7 +373,21 @@ impl Workspace {
                             .truncate()
                             .id("git-branch-name")
                             .tooltip(p.tree_tip(branch)),
-                    ),
+                    )
+                    .when(self.git.remote() && self.git_writable(), |r| {
+                        r.child(
+                            p.icon_button("git-branch-new", ADD)
+                                .size(px(21.))
+                                .tooltip(p.tip(self.t(
+                                    "新建分支；切换分支请到「历史」",
+                                    "New branch. Switch branches in History.",
+                                )))
+                                .on_click(cx.listener(|ui, _, window, cx| {
+                                    let target = Target::Create(String::new());
+                                    ui.review_branch(target, window, cx);
+                                })),
+                        )
+                    }),
             )
             .child(
                 row()

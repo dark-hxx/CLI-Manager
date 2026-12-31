@@ -1,7 +1,7 @@
 mod details;
 use super::{
     GitPanel,
-    reader::{self, Fault, History},
+    reader::{self, Fault, History, Target},
 };
 use crate::{find::Line, style::*, workspace::Workspace};
 use gpui::{
@@ -133,12 +133,19 @@ impl GitPanel {
         self.commit = None;
         if !self.updating {
             self.edit = None;
+            self.branch = None;
         }
     }
     pub(crate) fn insert(&mut self, text: &str) -> bool {
         if let Some(commit) = &mut self.commit {
             if !self.updating {
                 commit.insert(text);
+            }
+            return true;
+        }
+        if let Some(branch) = &mut self.branch {
+            if !self.updating {
+                branch.insert(text);
             }
             return true;
         }
@@ -153,8 +160,7 @@ impl GitPanel {
 
 impl Workspace {
     pub(super) fn load_log(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
-        let (Some(owner), Some(root)) = (self.project_id(), self.project_dir().map(Path::to_owned))
-        else {
+        let Some((owner, root)) = self.work_scope() else {
             return;
         };
         let mut log = Log::default();
@@ -175,8 +181,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (root, token, result) = task.await;
             let _ = this.update(cx, |ui, cx| {
-                if ui.project_id() == Some(owner)
-                    && ui.project_dir() == Some(root.as_path())
+                if ui.in_work_scope(owner, &root)
                     && let Some(log) = ui.git.history.as_mut()
                     && Arc::ptr_eq(&log.cancel, &token)
                 {
@@ -194,8 +199,7 @@ impl Workspace {
     }
 
     fn select_commit(&mut self, i: usize, cx: &mut Context<Self>) {
-        let (Some(owner), Some(root)) = (self.project_id(), self.project_dir().map(Path::to_owned))
-        else {
+        let Some((owner, root)) = self.work_scope() else {
             return;
         };
         let Some(log) = self.git.history.as_mut() else {
@@ -219,8 +223,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (root, token, files) = task.await;
             let _ = this.update(cx, |ui, cx| {
-                if ui.project_id() == Some(owner)
-                    && ui.project_dir() == Some(root.as_path())
+                if ui.in_work_scope(owner, &root)
                     && let Some(log) = ui.git.history.as_mut()
                     && Arc::ptr_eq(&log.details, &token)
                 {
@@ -244,6 +247,9 @@ impl Workspace {
         }
         if self.git.commit.is_some() {
             return self.commit_key(key, cx);
+        }
+        if self.git.branch.is_some() {
+            return self.branch_key(key, cx);
         }
         if key.key == "escape" && self.git.edit.is_some() && !self.git.updating {
             self.git.edit = None;
@@ -403,6 +409,12 @@ impl Workspace {
                 let name = history.branches.get(index)?.clone();
                 let label = name.splitn(3, '/').nth(2)?;
                 let selected = log.branch.as_ref() == Some(&name);
+                let current = self.git.status().map(|status| status.branch.as_str());
+                let switch = (self.git.remote()
+                    && self.git_writable()
+                    && name.starts_with(PREFIXES[0])
+                    && current.is_some_and(|branch| branch != label))
+                .then(|| name.clone());
                 base.px_0().child(
                     row()
                         .id(("git-ref", i))
@@ -421,6 +433,18 @@ impl Workspace {
                                 .min_w_0()
                                 .truncate(),
                         )
+                        .when_some(switch, |r, target| {
+                            r.child(
+                                p.icon_button(("git-switch", i), TRANSFER)
+                                    .size(px(21.))
+                                    .tooltip(p.tip(self.t("切换到此分支", "Switch to this branch")))
+                                    .on_click(cx.listener(move |ui, _, window, cx| {
+                                        cx.stop_propagation();
+                                        let target = Target::Switch(target.clone());
+                                        ui.review_branch(target, window, cx);
+                                    })),
+                            )
+                        })
                         .on_click(
                             cx.listener(move |ui, _, _, cx| ui.load_log(Some(name.clone()), cx)),
                         ),
@@ -596,16 +620,10 @@ impl Workspace {
             )
             .child(icon(FOLDER, 14., p.blue))
             .child(
-                text(
-                    self.project()
-                        .map(|item| item.name.as_str())
-                        .unwrap_or_default(),
-                    13.,
-                    p.text,
-                )
-                .flex_1()
-                .min_w_0()
-                .truncate(),
+                text(self.work_scope_name().unwrap_or_default(), 13., p.text)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
             )
             .child(row().w(px(275.)).child(self.log_search(log, false, p, cx)))
             .child(
@@ -631,7 +649,7 @@ impl Workspace {
             .status()
             .filter(|status| !status.branch.is_empty())
             .map(|status| status.branch.as_str())
-            .or(self.branch.as_deref())
+            .or(self.branch.as_deref().filter(|_| !self.git.remote()))
             .unwrap_or("HEAD");
         let refs = col()
             .w(px((width * 0.19).clamp(157., 245.)))

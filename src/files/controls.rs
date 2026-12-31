@@ -328,7 +328,7 @@ impl Workspace {
                     Ok((path, tree)) => {
                         ui.files.editor = None;
                         if !folder {
-                            ui.refresh_file_git(cx);
+                            ui.refresh_local_git(cx);
                         }
                         if let Ok(listing) = tree
                             && let Some(index) =
