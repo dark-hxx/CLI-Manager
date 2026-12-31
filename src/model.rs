@@ -256,6 +256,9 @@ pub enum Panel {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct PanelWidths {
+    // Old builds also stored preview widths in right_width. Only accept the
+    // expanded range after an intentional drag in the adaptive layout.
+    pub merged_resized: bool,
     pub files: u16,
     pub git: u16,
     pub stats: u16,
@@ -266,6 +269,7 @@ pub(crate) struct PanelWidths {
 impl Default for PanelWidths {
     fn default() -> Self {
         Self {
+            merged_resized: false,
             files: 220,
             git: 196,
             stats: 203,
@@ -295,7 +299,8 @@ impl PanelWidths {
 }
 
 pub(crate) const SIDEBAR_MIN: u16 = 168;
-pub(crate) const SIDEBAR_MAX: u16 = 500;
+// Persistence guard only. The live drag range follows the viewport.
+pub(crate) const SIDEBAR_MAX: u16 = 2048;
 
 // Missing values restore the original left sidebar, right tools and top tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -535,10 +540,16 @@ impl Settings {
         state.left_width = state.left_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         // Old workspaces shared one width up to 820, often widened to read code.
         // Do not carry an oversized preview into the new navigation pane.
-        if state.right_width > 500 {
-            state.right_width = 300;
+        if state.panel_widths.merged_resized {
+            state.right_width = state
+                .right_width
+                .clamp(PanelWidths::default().files, SIDEBAR_MAX);
+        } else {
+            if state.right_width > 500 {
+                state.right_width = 300;
+            }
+            state.right_width = state.right_width.max(300);
         }
-        state.right_width = state.right_width.max(300);
         state.history_width = state.history_width.clamp(240, 540);
         state.appearance.prune_retired_shortcuts();
         state.appearance.adopt_default_theme();
