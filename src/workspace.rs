@@ -771,6 +771,7 @@ impl Workspace {
         let Some(item) = self.prefs.project(project) else {
             return;
         };
+        self.remote.pinned = None;
         if !item.pinned {
             self.prefs.expand_ancestors(item.parent);
         }
@@ -834,6 +835,7 @@ impl Workspace {
         let Some(owner) = self.tab(id).map(|t| t.project) else {
             return;
         };
+        self.remote.pinned = None;
         let changed = self.desktop.focus() != Some(id);
         if changed {
             self.reset_input();

@@ -2,6 +2,7 @@
 //!
 //! 权限只在这里判断，主控端的按钮置灰只是提示。新增方法时先给出 [`Access`]，
 //! 没有声明的方法一律拒绝。
+mod git;
 mod project;
 mod telemetry;
 #[cfg(test)]
@@ -87,6 +88,12 @@ const GROUPS: &[Group] = &[
         feature: Some("projects.v1"),
         access: project::access,
         call: project::call,
+    },
+    Group {
+        prefix: "git.",
+        feature: Some("git.v1"),
+        access: git::access,
+        call: git::call,
     },
     #[cfg(test)]
     Group {
