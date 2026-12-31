@@ -49,7 +49,12 @@ impl Workspace {
             .flex_none()
             .border_t_1()
             .border_color(rgb(p.line))
-            .child(if count == 0 {
+            .child(if !self.git_writable() {
+                button
+                    .opacity(0.5)
+                    .cursor(gpui::CursorStyle::Arrow)
+                    .tooltip(p.tip(self.git_issue(Fault::ReadOnly)))
+            } else if count == 0 {
                 button
                     .opacity(0.5)
                     .cursor(gpui::CursorStyle::Arrow)
@@ -115,7 +120,13 @@ impl Workspace {
         let token = self.git.cancel.clone();
         let ready = !draft.message.query.trim().is_empty() && self.preedit.is_empty();
         let confirming = draft.confirming;
-        let title = if confirming {
+        let remote = self.git.remote();
+        let title = if confirming && remote {
+            self.t(
+                "确认提交到对方电脑",
+                "Confirm commit on the remote computer",
+            )
+        } else if confirming {
             self.t("确认本地提交", "Confirm local commit")
         } else {
             self.t("仅提交已暂存内容", "Commit staged changes only")
@@ -135,7 +146,7 @@ impl Workspace {
                         text(
                             format!(
                                 "{} · {}",
-                                self.project().map(|i| i.name.as_str()).unwrap_or_default(),
+                                self.work_scope_name().unwrap_or_default(),
                                 draft.plan.branch
                             ),
                             13.,
@@ -188,10 +199,17 @@ impl Workspace {
             )
             .child(
                 text(
-                    self.t(
-                        "仅写入本地分支；不推送、不签名、不运行 Git 钩子。",
-                        "Local branch only. No push, signing or Git hooks.",
-                    ),
+                    if remote {
+                        self.t(
+                            "仅写入对方电脑上的当前分支；不推送、不签名、不运行 Git 钩子。",
+                            "Current branch on the remote computer only. No push, signing or Git hooks.",
+                        )
+                    } else {
+                        self.t(
+                            "仅写入本地分支；不推送、不签名、不运行 Git 钩子。",
+                            "Local branch only. No push, signing or Git hooks.",
+                        )
+                    },
                     12.,
                     p.sub,
                 )
@@ -217,7 +235,11 @@ impl Workspace {
         }
         if self.git.updating {
             return panel.child(text(
-                self.t("正在本地提交…", "Committing locally…"),
+                if remote {
+                    self.t("正在提交…", "Committing…")
+                } else {
+                    self.t("正在本地提交…", "Committing locally…")
+                },
                 13.,
                 p.blue,
             ));
@@ -283,10 +305,7 @@ impl Workspace {
         let (Some((id, root)), Some(draft)) = (self.git.owner.clone(), &self.git.commit) else {
             return;
         };
-        if !draft.confirming
-            || self.project_id() != Some(id)
-            || self.project_dir() != Some(root.as_path())
-        {
+        if !draft.confirming || !self.in_work_scope(id, &root) {
             return;
         }
         let plan = draft.plan.clone();
@@ -300,10 +319,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (root, token, outcome) = task.await;
             let _ = this.update(cx, |ui, cx| {
-                if !Arc::ptr_eq(&ui.git.cancel, &token)
-                    || ui.project_id() != Some(id)
-                    || ui.project_dir() != Some(root.as_path())
-                {
+                if !Arc::ptr_eq(&ui.git.cancel, &token) || !ui.in_work_scope(id, &root) {
                     return;
                 }
                 ui.git.updating = false;
@@ -317,7 +333,11 @@ impl Workspace {
                         ui.show(
                             format!(
                                 "{} · {}",
-                                ui.t("已在本地提交", "Committed locally"),
+                                if ui.git.remote() {
+                                    ui.t("已在对方电脑上提交", "Committed on the remote computer")
+                                } else {
+                                    ui.t("已在本地提交", "Committed locally")
+                                },
                                 &hash[..8]
                             ),
                             cx,

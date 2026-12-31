@@ -1,3 +1,4 @@
+mod branch;
 mod changes;
 mod commit;
 mod history;
@@ -22,6 +23,10 @@ use gpui::{
 
 use crate::{
     files::DiffGroup,
+    remote::{
+        RemoteHost, RemoteHostState,
+        place::{Place, is_remote},
+    },
     style::{BACK, CODE, REFRESH, Theme, col, row, text},
     workspace::Workspace,
 };
@@ -45,6 +50,9 @@ pub(crate) struct GitPanel {
     changes: changes::ChangeList,
     edit: Option<reader::IndexEdit>,
     commit: Option<commit::Draft>,
+    branch: Option<branch::Draft>,
+    // 远程项目此刻不能读取的原因；变化时才重新读取，避免失败后反复重试。
+    gate: Option<Fault>,
     updating: bool,
     history: Option<history::Log>,
     diff_scroll: UniformListScrollHandle,
@@ -91,8 +99,32 @@ impl Drop for GitPanel {
     }
 }
 
+/// 不必发起调用就知道远程项目读不了的原因。
+fn remote_gate(host: Option<&RemoteHost>, shared: bool) -> Option<Fault> {
+    match host {
+        Some(host) if host.state == RemoteHostState::Online => {
+            if !host.supports("git.v1") {
+                Some(Fault::Unsupported)
+            } else {
+                (!shared).then_some(Fault::Unshared)
+            }
+        }
+        _ => Some(Fault::Offline),
+    }
+}
+
 impl GitPanel {
+    fn remote(&self) -> bool {
+        self.owner.as_ref().is_some_and(|(_, root)| is_remote(root))
+    }
+    pub(crate) fn scanning(&self) -> bool {
+        self.scan.is_some()
+    }
+    /// 供本机文件树使用，远程项目的状态不能标到本机文件上。
     fn file_change(&self, path: &Path) -> Option<&Change> {
+        if self.remote() {
+            return None;
+        }
         // The file tree reflects the working file when it also has staged changes.
         self.status()?
             .items
@@ -107,9 +139,13 @@ impl GitPanel {
         self.file_change(path).is_some()
     }
     pub(crate) fn reviewing(&self) -> bool {
-        self.commit.is_some() || (self.edit.is_some() && !self.updating)
+        self.commit.is_some() || ((self.edit.is_some() || self.branch.is_some()) && !self.updating)
     }
+    /// 供本机文件树使用。
     pub(crate) fn mark(&self, relative: &Path) -> Option<&'static str> {
+        if self.remote() {
+            return None;
+        }
         self.status()?
             .marks
             .get(relative)
@@ -203,12 +239,37 @@ impl Workspace {
 
     /// Keep the current panel while refreshing its backing status. Coalesce bursts
     /// to one trailing read, without cancelling an existing user interaction.
-    /// Local status keeps loading behind a remote tab; `git_panel` decides what to show.
+    /// 本机文件变化后调用。面板对着远程项目时与它无关，不去打扰对方。
+    pub(crate) fn refresh_local_git(&mut self, cx: &mut Context<Self>) {
+        if self.git_place().is_none() {
+            self.refresh_file_git(cx);
+        }
+    }
+
+    /// 只有选中 Git 面板时才读远程项目；其他时候状态供本机文件树使用。
+    fn git_place(&self) -> Option<Place> {
+        (self.prefs.panel == Some(crate::model::Panel::Git))
+            .then(|| self.remote_scope())
+            .flatten()
+    }
+
+    fn git_scope(&self) -> Option<(u64, PathBuf)> {
+        match self.git_place() {
+            Some(place) => Some((0, place.path())),
+            None => Some((self.project_id()?, self.project_dir()?.to_owned())),
+        }
+    }
+
     pub(crate) fn refresh_file_git(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(project) = self.project() else {
+        let Some((owner, root)) = self.git_scope() else {
+            if self.git.owner.is_some() {
+                self.git = GitPanel::default();
+                cx.notify();
+            }
             return true;
         };
-        if project.ssh.is_some() {
+        let remote = is_remote(&root);
+        if !remote && self.project().is_some_and(|project| project.ssh.is_some()) {
             if self.git.owner.is_some() || self.git.snapshot.is_none() {
                 self.git = GitPanel::default();
                 self.git.snapshot = Some(Err(Fault::InvalidPath));
@@ -216,7 +277,6 @@ impl Workspace {
             }
             return true;
         }
-        let (owner, root) = (project.id, project.path.clone());
         if self
             .git
             .owner
@@ -232,6 +292,21 @@ impl Workspace {
         if self.git.updating {
             return false;
         }
+        self.git.gate = self.git_gate();
+        if let Some(fault) = self.git.gate {
+            if let Some(scan) = self.git.scan.take() {
+                scan.store(true, Ordering::Relaxed);
+            }
+            self.git.rescan = false;
+            if self.git.accept_status(Err(fault), HashMap::new()) {
+                cx.notify();
+            }
+            return true;
+        }
+        // 远程状态只给 Git 面板用，面板没打开时不去打扰对方。
+        if remote && !self.git_panel_open() {
+            return true;
+        }
         let Some(cancel) = self.git.start_scan() else {
             return true;
         };
@@ -246,21 +321,19 @@ impl Workspace {
                 let Some(again) = ui.git.finish_scan(&cancel) else {
                     return;
                 };
-                if ui.project_id() != Some(owner)
-                    || ui.project_dir() != Some(root.as_path())
+                if ui
+                    .git_scope()
+                    .is_none_or(|(id, path)| id != owner || path != root)
                     || ui.git.updating
                 {
                     return;
                 }
                 let branch = match &result {
-                    Ok(status) => status.branch_label(),
-                    Err(Fault::NoRepository) => None,
-                    Err(_) => ui.branch.as_deref(),
+                    Ok(status) => Some(status.branch_label()),
+                    Err(Fault::NoRepository) => Some(None),
+                    Err(_) => None,
                 };
-                let renamed = ui.branch.as_deref() != branch;
-                if renamed {
-                    ui.branch = branch.map(str::to_owned);
-                }
+                let renamed = branch.is_some_and(|name| ui.set_scope_branch(&root, name));
                 if ui.git.accept_status(result, folders) || renamed {
                     cx.notify();
                 }
@@ -273,24 +346,101 @@ impl Workspace {
         true
     }
 
+    /// 分支名记到所属项目上：远程的记在它的标签里，不能写进本机项目的分支。
+    fn set_scope_branch(&mut self, root: &Path, name: Option<&str>) -> bool {
+        if !is_remote(root) {
+            let renamed = self.branch.as_deref() != name;
+            if renamed {
+                self.branch = name.map(str::to_owned);
+            }
+            return renamed;
+        }
+        let mut renamed = false;
+        for meta in self.tabs.iter_mut().filter_map(|tab| tab.remote.as_mut()) {
+            if meta.git_branch.as_deref() != name && meta.place().path() == root {
+                meta.git_branch = name.map(str::to_owned);
+                renamed = true;
+            }
+        }
+        renamed
+    }
+
+    fn git_panel_open(&self) -> bool {
+        self.page == crate::workspace::Page::Desk
+            && self.prefs.panel == Some(crate::model::Panel::Git)
+            && !self.prefs.workspace_layout.panel_hidden
+    }
+
+    fn git_gate(&self) -> Option<Fault> {
+        let place = self.git_place()?;
+        remote_gate(
+            self.remote.find_host(&place.plugin_id, &place.host_id),
+            self.remote
+                .find_project(&place.plugin_id, &place.host_id, &place.project_id)
+                .is_some(),
+        )
+    }
+
+    /// 对方只允许观看时不提供任何改动入口。
+    fn git_writable(&self) -> bool {
+        self.remote_scope().is_none_or(|place| {
+            self.remote
+                .find_host(&place.plugin_id, &place.host_id)
+                .is_some_and(|host| !host.read_only)
+        })
+    }
+
+    /// 标签、固定的远程项目或主机状态变化后让面板跟上。本机项目之间的切换由 `reload_panel` 负责。
+    pub(crate) fn sync_git_scope(&mut self, cx: &mut Context<Self>) {
+        let scope = self.git_scope();
+        let remote = scope.as_ref().is_some_and(|(_, root)| is_remote(root));
+        if (remote || self.git.remote())
+            && (scope != self.git.owner || self.git_gate() != self.git.gate)
+        {
+            self.refresh_file_git(cx);
+        }
+    }
+
+    /// 需要定时读取的远程项目：没有文件监听，只在能读且面板打开时轮询。
+    pub(crate) fn polled_git_root(&self) -> Option<PathBuf> {
+        if !self.git_panel_open() || self.git_gate().is_some() {
+            return None;
+        }
+        Some(self.remote_scope()?.path())
+    }
+
+    /// 打开工作区文件。远程项目不能落到本机的同名文件。
+    fn open_working_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.remote_scope().is_some() {
+            self.show(
+                self.t(
+                    "暂不支持打开远程文件，请先暂存再查看差异",
+                    "Remote files cannot be opened yet. Stage the file to view its diff.",
+                ),
+                cx,
+            );
+            return;
+        }
+        self.open_document(path, cx);
+    }
+
     fn view_change(&mut self, change: Change, cx: &mut Context<Self>) {
         if change.group == Group::Untracked {
-            self.open_document(change.path, cx);
+            self.open_working_file(change.path, cx);
             return;
         }
         self.open_change_tab(change, cx);
     }
 
     fn open_change_tab(&mut self, change: Change, cx: &mut Context<Self>) {
-        let (Some(owner), Some(root)) = (self.project_id(), self.project_dir().map(Path::to_owned))
-        else {
+        let Some((owner, root)) = self.work_scope() else {
             return;
         };
         let group = match change.group {
             Group::Staged => DiffGroup::Staged,
             Group::Working => DiffGroup::Working,
             Group::Untracked => {
-                self.open_document(change.path, cx);
+                self.open_working_file(change.path, cx);
                 return;
             }
         };
@@ -336,8 +486,7 @@ impl Workspace {
         mark: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if Some(key.project) != self.project_id() || Some(key.root.as_path()) != self.project_dir()
-        {
+        if !self.in_work_scope(key.project, &key.root) {
             return;
         }
         self.open_change_tab(
@@ -363,7 +512,20 @@ impl Workspace {
     }
 
     fn git_issue(&self, fault: Fault) -> &'static str {
+        let remote = self.remote_scope().is_some();
         match fault {
+            Fault::MissingGit if remote => self.t(
+                "对方电脑上找不到 Git，请在那台电脑安装 Git 并加入 PATH",
+                "Git was not found on the remote computer. Install it there and add it to PATH.",
+            ),
+            Fault::NoRepository if remote => self.t(
+                "对方的这个项目不在 Git 仓库中",
+                "This remote project is not in a Git repository",
+            ),
+            Fault::Identity if remote => self.t(
+                "请先在对方电脑的这个仓库里配置 Git user.name 和 user.email。",
+                "Set Git user.name and user.email locally in this repository on the remote computer first.",
+            ),
             Fault::MissingGit => self.t("找不到 Git，请检查 PATH", "Git not found on PATH"),
             Fault::NoRepository => {
                 self.t("项目不在可用的 Git 仓库中", "No accessible Git repository")
@@ -402,6 +564,39 @@ impl Workspace {
                 "无法读取 Git 数据，请刷新",
                 "Cannot read Git data. Refresh to retry.",
             ),
+            Fault::Offline => self.t(
+                "远程主机未连接，连上后会自动重新读取",
+                "The remote computer is not connected. Changes reload once it is back.",
+            ),
+            Fault::ReadOnly => self.t(
+                "对方只允许这台电脑观看。要修改，请在对方的「局域网远程」里改为可控制。",
+                "This computer is view-only. Allow control in LAN Remote on the remote computer to make changes.",
+            ),
+            Fault::Unsupported => self.t(
+                "对方的「局域网远程」插件版本较旧，不支持 Git，请先在对方电脑上更新",
+                "Update the LAN Remote plugin on the remote computer to use Git",
+            ),
+            Fault::Unshared => self.t(
+                "对方已不再共享这个项目，或已取消这台电脑的授权",
+                "The remote computer no longer shares this project with this computer",
+            ),
+            Fault::BranchScope => self.t(
+                "共享的项目不是仓库根目录，切换分支会改动项目以外的文件，请在对方电脑上操作",
+                "The shared project is not the repository root. Change branches on the remote computer.",
+            ),
+            Fault::BranchName => self.t("分支名无效", "Invalid branch name"),
+            Fault::BranchExists => self.t(
+                "已有同名分支（不区分大小写）",
+                "A branch with this name already exists (case-insensitive)",
+            ),
+            Fault::SwitchFailed => self.t(
+                "没有切换：会覆盖未提交或未跟踪的文件，或当前提交不属于任何分支。请先提交或移走这些文件。",
+                "Not switched: files would be overwritten, or the current commit belongs to no branch. Commit or move them first.",
+            ),
+            Fault::Discard => self.t(
+                "没能恢复文件，请检查对方电脑上的文件权限和占用",
+                "Could not restore the file. Check its permissions and locks on the remote computer.",
+            ),
         }
     }
 
@@ -436,7 +631,7 @@ impl Workspace {
                                 if Arc::ptr_eq(&ui.git.cancel, &request)
                                     && let Some(detail) = &ui.git.detail
                                 {
-                                    ui.open_document(detail.change.path.clone(), cx);
+                                    ui.open_working_file(detail.change.path.clone(), cx);
                                 }
                             })),
                     )
@@ -566,6 +761,55 @@ mod tests {
         assert_eq!(folders[Path::new("app/src")], "M");
         assert_eq!(folders.len(), 7);
         assert_eq!(data.marks[Path::new("src/main.rs")], "A");
+    }
+
+    #[test]
+    fn remote_status_never_marks_local_files() {
+        let mut data = Snapshot::default();
+        data.marks.insert("src/a.rs".into(), "M");
+        data.items.push(reader::Item::File(Change {
+            path: "src/a.rs".into(),
+            group: Group::Working,
+            mark: "M",
+            stats: reader::LineStats::Unavailable,
+        }));
+        let folders = folder_marks(&data);
+        let mut panel = GitPanel::default();
+        panel.accept_status(Ok(data), folders);
+        panel.owner = Some((1, "local".into()));
+        assert!(panel.can_diff(Path::new("src/a.rs")));
+        assert_eq!(panel.mark(Path::new("src")), Some("M"));
+        let place = crate::remote::place::Place {
+            plugin_id: "p".into(),
+            host_id: "h".into(),
+            project_id: "x".into(),
+            rel: String::new(),
+        };
+        panel.owner = Some((0, place.path()));
+        assert!(!panel.can_diff(Path::new("src/a.rs")));
+        assert_eq!(panel.mark(Path::new("src/a.rs")), None);
+        assert_eq!(panel.mark(Path::new("src")), None);
+        assert!(panel.status().is_some());
+    }
+
+    #[test]
+    fn unavailable_remote_projects_are_explained_without_a_call() {
+        let host = |state: &str, features: &[&str]| -> RemoteHost {
+            serde_json::from_value(serde_json::json!({
+                "hostId": "h", "label": "B", "endpointHint": "", "state": state,
+                "os": "windows", "arch": "x64", "fingerprintShort": "",
+                "features": features,
+            }))
+            .unwrap()
+        };
+        let online = host("online", &["git.v1"]);
+        assert_eq!(remote_gate(Some(&online), true), None);
+        assert_eq!(remote_gate(Some(&online), false), Some(Fault::Unshared));
+        let old = host("online", &[]);
+        assert_eq!(remote_gate(Some(&old), true), Some(Fault::Unsupported));
+        let offline = host("offline", &["git.v1"]);
+        assert_eq!(remote_gate(Some(&offline), true), Some(Fault::Offline));
+        assert_eq!(remote_gate(None, false), Some(Fault::Offline));
     }
 
     #[test]

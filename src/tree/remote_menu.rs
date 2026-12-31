@@ -1,12 +1,13 @@
 //! 远程主机、目录和项目的右键菜单，以及菜单和行内按钮共用的动作。
-//! 只放远端协议真正支持的操作：远程项目不落盘，也没有文件和 Git 接口。
+//! 只放远端协议真正支持的操作：远程项目不落盘，也还没有文件接口。
 use super::{
     remote::{default_tool_id, matches_remote_tab, state_color, state_label},
     *,
 };
 use crate::{
+    model::Panel,
     plugins::remote_terminal::TerminalOpenMode,
-    remote::{RemoteHost, RemoteHostState, RemoteProject, parse_remote_tool},
+    remote::{RemoteHost, RemoteHostState, RemoteProject, parse_remote_tool, place::Place},
     workspace::Confirm,
 };
 use gpui::{ElementId, Pixels, Point, Stateful, anchored, deferred};
@@ -631,6 +632,23 @@ impl Workspace {
                 p,
                 cx,
                 move |ui, cx| ui.spawn_remote_default(&pid, &hid, &rpid, split, cx),
+            ));
+        }
+        if host.supports("git.v1") {
+            let place = Place {
+                plugin_id: plugin_id.to_owned(),
+                host_id: host_id.to_owned(),
+                project_id: remote_project_id.to_owned(),
+                rel: String::new(),
+            };
+            list = list.child(self.remote_item(
+                "remote-menu-git",
+                BRANCH,
+                None,
+                self.t("Git 变更", "Git changes").to_owned(),
+                p,
+                cx,
+                move |ui, cx| ui.open_remote_panel(place.clone(), Panel::Git, cx),
             ));
         }
         if !proj.display_path.is_empty() {

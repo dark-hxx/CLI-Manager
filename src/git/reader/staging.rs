@@ -1,13 +1,22 @@
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::git) enum Action {
+    Stage,
+    Unstage,
+    /// 用暂存区的内容恢复文件，只对远程项目提供。
+    Discard,
+}
+
 #[derive(Clone, Debug)]
 pub(in crate::git) struct IndexEdit {
+    pub action: Action,
     pub change: Change,
     pub partial: bool,
-    head: String,
-    branch: String,
-    record: String,
-    checked_at: SystemTime,
+    pub(super) head: String,
+    pub(super) branch: String,
+    pub(super) record: String,
+    pub(super) checked_at: Checked,
 }
 
 impl IndexEdit {
@@ -47,19 +56,37 @@ impl IndexEdit {
             }
         }
         Ok(Self {
+            action: if change.group == Group::Staged {
+                Action::Unstage
+            } else {
+                Action::Stage
+            },
             change: change.clone(),
             partial,
             head: snapshot.head.clone(),
             branch: snapshot.branch.clone(),
             record: record.clone(),
-            checked_at: snapshot.checked_at.ok_or(Fault::Changed)?,
+            checked_at: snapshot.checked_at.clone().ok_or(Fault::Changed)?,
         })
     }
 
+    /// 未跟踪的文件没有别的副本，不能放弃。
+    pub(in crate::git) fn discard(snapshot: &Snapshot, change: &Change) -> Result<Self> {
+        if change.group != Group::Working || !matches!(change.mark, "M" | "D") {
+            return Err(Fault::InvalidPath);
+        }
+        let mut edit = Self::prepare(snapshot, change)?;
+        edit.action = Action::Discard;
+        Ok(edit)
+    }
+
     fn check_file(&self, dir: &Path) -> Result<()> {
+        let Checked::Local(checked_at) = self.checked_at else {
+            return Err(Fault::InvalidPath);
+        };
         if let Some(place) = wsl::place(dir) {
             return match wsl::modified(&place, &self.change.path)? {
-                Some(time) if time > self.checked_at => Err(Fault::Changed),
+                Some(time) if time > checked_at => Err(Fault::Changed),
                 None if self.change.mark != "D" || self.partial => Err(Fault::Changed),
                 _ => Ok(()),
             };
@@ -75,7 +102,7 @@ impl IndexEdit {
                     if !meta.is_file() {
                         return Err(Fault::InvalidPath);
                     }
-                    if meta.modified().map_err(|_| Fault::Changed)? > self.checked_at {
+                    if meta.modified().map_err(|_| Fault::Changed)? > checked_at {
                         return Err(Fault::Changed);
                     }
                     exists = true;
@@ -93,6 +120,12 @@ impl IndexEdit {
     }
 
     pub(in crate::git) fn apply(&self, dir: &Path, stop: &AtomicBool) -> Result<()> {
+        if let Some(place) = Place::parse(dir) {
+            return remote::edit(&place, self, stop);
+        }
+        if self.action == Action::Discard {
+            return Err(Fault::InvalidPath);
+        }
         self.check_file(dir)?;
         let path = &self.change.path;
         let current = scan_path(dir, path, stop)?;

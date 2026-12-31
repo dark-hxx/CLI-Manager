@@ -340,7 +340,7 @@ impl Workspace {
             self.defer_file_refresh();
             return None;
         }
-        self.refresh_file_git(cx);
+        self.refresh_local_git(cx);
         if !changes.full && changes.paths.is_empty() {
             return None;
         }

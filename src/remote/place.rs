@@ -8,6 +8,7 @@ use crate::plugins::remote_bridge::{ErrorCode, RpcError};
 use serde_json::{Value, json};
 use std::{
     path::{Component, Path, PathBuf},
+    sync::atomic::AtomicBool,
     time::Duration,
 };
 
@@ -106,9 +107,21 @@ impl Place {
     pub(crate) fn call(
         &self,
         method: &str,
+        params: Value,
+        body: &[u8],
+        timeout: Duration,
+    ) -> Result<Reply, RpcError> {
+        self.call_until(method, params, body, timeout, &AtomicBool::new(false))
+    }
+
+    /// 同 [`Self::call`]，`stop` 置位后尽快返回 `Cancelled`。
+    pub(crate) fn call_until(
+        &self,
+        method: &str,
         mut params: Value,
         body: &[u8],
         timeout: Duration,
+        stop: &AtomicBool,
     ) -> Result<Reply, RpcError> {
         if params.is_null() {
             params = json!({});
@@ -117,7 +130,7 @@ impl Place {
         if params.get("path").is_none() {
             params["path"] = json!(self.rel);
         }
-        self.link()?.call(method, params, body, timeout)
+        self.link()?.call_until(method, params, body, timeout, stop)
     }
 }
 

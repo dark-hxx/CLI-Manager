@@ -59,6 +59,20 @@ impl Workspace {
         Some(format!("{} ({})", project.name, host.label))
     }
 
+    /// 界面上显示的目录。虚拟路径只供内部分流，不能给用户看。
+    pub(crate) fn work_scope_path(&self) -> String {
+        let Some(place) = self.remote_scope() else {
+            return self
+                .project_dir()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+        };
+        self.remote
+            .find_project(&place.plugin_id, &place.host_id, &place.project_id)
+            .map(|project| project.display_path.clone())
+            .unwrap_or_default()
+    }
+
     /// 打开侧边面板并对准一个远程项目：优先切到它已打开的标签，没有标签时不为此启动终端。
     pub(crate) fn open_remote_panel(&mut self, place: Place, panel: Panel, cx: &mut Context<Self>) {
         let place = place.root();

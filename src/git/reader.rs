@@ -1,11 +1,14 @@
 //! Git reads and guarded local changes. Paths are project-relative.
 
 mod commit;
+mod remote;
 mod staging;
 mod wsl;
 pub(super) use commit::CommitPlan;
-pub(super) use staging::IndexEdit;
+pub(super) use remote::{BranchEdit, Target};
+pub(super) use staging::{Action, IndexEdit};
 
+use crate::remote::place::{Place, is_remote};
 use std::{
     collections::HashMap,
     env, fs,
@@ -37,6 +40,16 @@ pub(super) enum Fault {
     CommitFailed,
     Timeout,
     Failed,
+    // 以下只出现在远程项目上。
+    Offline,
+    ReadOnly,
+    Unsupported,
+    Unshared,
+    BranchScope,
+    BranchName,
+    BranchExists,
+    SwitchFailed,
+    Discard,
 }
 
 type Result<T> = std::result::Result<T, Fault>;
@@ -70,6 +83,14 @@ pub(super) enum Item {
     File(Change),
 }
 
+/// When a snapshot was taken. A file written later no longer matches it.
+#[derive(Clone, Debug)]
+enum Checked {
+    Local(SystemTime),
+    // 对方的时钟，只原样带回：本机的时间精度可能更低。
+    Remote(String),
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Snapshot {
     pub branch: String,
@@ -78,7 +99,7 @@ pub(super) struct Snapshot {
     pub marks: HashMap<PathBuf, &'static str>,
     pub clipped: bool,
     head: String,
-    checked_at: Option<SystemTime>,
+    checked_at: Option<Checked>,
     records: HashMap<PathBuf, String>,
     subproject: bool,
 }
@@ -136,6 +157,9 @@ pub(super) struct Patch {
 }
 
 fn git(dir: &Path) -> Result<Command> {
+    if is_remote(dir) {
+        return Err(Fault::InvalidPath);
+    }
     let place = wsl::place(dir);
     let (mut cmd, null) = if let Some(place) = &place {
         (wsl::git(place)?, "/dev/null")
@@ -228,6 +252,9 @@ fn run(command: &mut Command, stop: &AtomicBool) -> Result<Output> {
 }
 
 fn check_repo(dir: &Path, stop: &AtomicBool) -> Result<String> {
+    if is_remote(dir) {
+        return Err(Fault::InvalidPath);
+    }
     let inside = wsl::place(dir).is_some();
     if !dir.is_absolute() || !inside && !dir.is_dir() {
         return Err(Fault::InvalidPath);
@@ -286,6 +313,9 @@ fn fields(out: &Output, separator: u8) -> Result<impl Iterator<Item = &[u8]>> {
 }
 
 pub(super) fn history(dir: &Path, branch: Option<&str>, stop: &AtomicBool) -> Result<History> {
+    if let Some(place) = Place::parse(dir) {
+        return remote::history(&place, branch, stop);
+    }
     check_repo(dir, stop)?;
     let refs = run(
         git(dir)?.args([
@@ -298,58 +328,13 @@ pub(super) fn history(dir: &Path, branch: Option<&str>, stop: &AtomicBool) -> Re
         ]),
         stop,
     )?;
-    let mut data = History {
-        clipped: refs.clipped,
-        ..Default::default()
-    };
-    // A comma or parenthesis is valid in a ref name. Use NUL fields and object IDs rather
-    // than splitting the human-readable %D decoration; annotated tags need the peeled ID.
-    let mut labels: HashMap<&str, Vec<String>> = HashMap::new();
-    for record in fields(&refs, b'\n')? {
-        let Ok(record) = std::str::from_utf8(record) else {
-            data.clipped = true;
-            continue;
-        };
-        if data.branches.len() == FILE_LIMIT {
-            data.clipped = true;
-            break;
-        }
-        let mut parts = record.trim_end_matches('\r').splitn(3, '\0');
-        let (Some(oid), Some(peeled), Some(name)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return Err(Fault::Failed);
-        };
-        let oid = if peeled.is_empty() { oid } else { peeled };
-        let short = ["refs/heads/", "refs/remotes/", "refs/tags/"]
-            .into_iter()
-            .find_map(|prefix| name.strip_prefix(prefix))
-            .ok_or(Fault::Failed)?;
-        if !valid_hash(oid) || short.is_empty() {
-            return Err(Fault::Failed);
-        }
-        labels.entry(oid).or_default().push(short.to_owned());
-        data.branches.push(name.to_owned());
-    }
-    // A selection must still match an enumerated ref, never a free-form revision expression.
-    if branch.is_some_and(|selected| !data.branches.iter().any(|name| name == selected)) {
-        return Err(Fault::InvalidPath);
-    }
+    let mut data = History::default();
+    let labels = parse_refs(&refs, branch, &mut data)?;
     let trees = run(
         git(dir)?.args(["worktree", "list", "--porcelain", "-z"]),
         stop,
     )?;
-    data.clipped |= trees.clipped;
-    for field in fields(&trees, 0)? {
-        let Some(path) = field.strip_prefix(b"worktree ") else {
-            continue;
-        };
-        if data.worktrees.len() == FILE_LIMIT {
-            data.clipped = true;
-            break;
-        }
-        data.worktrees
-            .push(String::from_utf8_lossy(path).into_owned());
-    }
+    parse_worktrees(&trees, &mut data)?;
 
     // Resolve annotated tags as commits and pin this query to a single revision. An unborn
     // branch has a symbolic HEAD but no corresponding object; it is an empty log, not a fault.
@@ -401,8 +386,75 @@ pub(super) fn history(dir: &Path, branch: Option<&str>, stop: &AtomicBool) -> Re
         ]),
         stop,
     )?;
+    parse_log(&log, labels, &mut data)?;
+    Ok(data)
+}
+
+/// Returns the names pointing at each commit, for [`parse_log`].
+fn parse_refs<'a>(
+    refs: &'a Output,
+    branch: Option<&str>,
+    data: &mut History,
+) -> Result<HashMap<&'a str, Vec<String>>> {
+    data.clipped |= refs.clipped;
+    // A comma or parenthesis is valid in a ref name. Use NUL fields and object IDs rather
+    // than splitting the human-readable %D decoration; annotated tags need the peeled ID.
+    let mut labels: HashMap<&str, Vec<String>> = HashMap::new();
+    for record in fields(refs, b'\n')? {
+        let Ok(record) = std::str::from_utf8(record) else {
+            data.clipped = true;
+            continue;
+        };
+        if data.branches.len() == FILE_LIMIT {
+            data.clipped = true;
+            break;
+        }
+        let mut parts = record.trim_end_matches('\r').splitn(3, '\0');
+        let (Some(oid), Some(peeled), Some(name)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(Fault::Failed);
+        };
+        let oid = if peeled.is_empty() { oid } else { peeled };
+        let short = ["refs/heads/", "refs/remotes/", "refs/tags/"]
+            .into_iter()
+            .find_map(|prefix| name.strip_prefix(prefix))
+            .ok_or(Fault::Failed)?;
+        if !valid_hash(oid) || short.is_empty() {
+            return Err(Fault::Failed);
+        }
+        labels.entry(oid).or_default().push(short.to_owned());
+        data.branches.push(name.to_owned());
+    }
+    // A selection must still match an enumerated ref, never a free-form revision expression.
+    if branch.is_some_and(|selected| !data.branches.iter().any(|name| name == selected)) {
+        return Err(Fault::InvalidPath);
+    }
+    Ok(labels)
+}
+
+fn parse_worktrees(trees: &Output, data: &mut History) -> Result<()> {
+    data.clipped |= trees.clipped;
+    for field in fields(trees, 0)? {
+        let Some(path) = field.strip_prefix(b"worktree ") else {
+            continue;
+        };
+        if data.worktrees.len() == FILE_LIMIT {
+            data.clipped = true;
+            break;
+        }
+        data.worktrees
+            .push(String::from_utf8_lossy(path).into_owned());
+    }
+    Ok(())
+}
+
+fn parse_log(
+    log: &Output,
+    mut labels: HashMap<&str, Vec<String>>,
+    data: &mut History,
+) -> Result<()> {
     data.clipped |= log.clipped;
-    let mut tokens = fields(&log, 0)?;
+    let mut tokens = fields(log, 0)?;
     while let Some(hash) = tokens.next() {
         if data.commits.len() == COMMIT_LIMIT {
             data.clipped = true;
@@ -443,12 +495,15 @@ pub(super) fn history(dir: &Path, branch: Option<&str>, stop: &AtomicBool) -> Re
             date: display(date),
         });
     }
-    Ok(data)
+    Ok(())
 }
 
 pub(super) fn commit_files(dir: &Path, hash: &str, stop: &AtomicBool) -> Result<CommitFiles> {
     if !valid_hash(hash) {
         return Err(Fault::InvalidPath);
+    }
+    if let Some(place) = Place::parse(dir) {
+        return remote::commit_files(&place, hash, stop);
     }
     check_repo(dir, stop)?;
     // --relative is for presentation; the separate literal pathspec actually limits the query.
@@ -554,6 +609,9 @@ fn parse_commit_files(status: &Output, counts: &Output) -> Result<CommitFiles> {
 }
 
 pub(super) fn scan(dir: &Path, stop: &AtomicBool) -> Result<Snapshot> {
+    if let Some(place) = Place::parse(dir) {
+        return remote::scan(&place, stop);
+    }
     scan_path(dir, Path::new("."), stop)
 }
 
@@ -586,7 +644,7 @@ fn scan_path(dir: &Path, path: &Path, stop: &AtomicBool) -> Result<Snapshot> {
     let staged = run_numstat(dir, path, true, stop);
     let working = run_numstat(dir, path, false, stop);
     apply_numstat(&mut snapshot, &staged, &working);
-    snapshot.checked_at = Some(checked_at);
+    snapshot.checked_at = Some(Checked::Local(checked_at));
     Ok(snapshot)
 }
 
@@ -797,6 +855,9 @@ fn parse_status(mut out: Output, prefix: &str) -> Result<Snapshot> {
 pub(super) fn diff(dir: &Path, item: &Change, stop: &AtomicBool) -> Result<Patch> {
     if !valid_path(&item.path) || item.group == Group::Untracked {
         return Err(Fault::InvalidPath);
+    }
+    if let Some(place) = Place::parse(dir) {
+        return remote::diff(&place, item, stop);
     }
     check_repo(dir, stop)?;
     if let Some(place) = wsl::place(dir) {

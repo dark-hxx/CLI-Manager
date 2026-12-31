@@ -1,36 +1,54 @@
-use super::reader::{Change, Group, IndexEdit};
+use super::reader::{Action, Change, Group, IndexEdit};
 use crate::{
-    style::{ADD, BRANCH, FILE, MINUS, Theme, col, icon, row, text},
+    style::{ADD, BACK, BRANCH, FILE, MINUS, Theme, col, icon, row, text},
     workspace::Workspace,
 };
 use gpui::{AppContext, Context, Div, FontWeight, Stateful, prelude::*, px, rgb};
 use std::sync::Arc;
 
 impl Workspace {
-    fn index_label(&self, group: Group) -> &'static str {
-        if group == Group::Staged {
-            self.t("取消暂存", "Unstage")
-        } else {
-            self.t("暂存文件", "Stage file")
+    fn index_label(&self, action: Action) -> &'static str {
+        match action {
+            Action::Unstage => self.t("取消暂存", "Unstage"),
+            Action::Stage => self.t("暂存文件", "Stage file"),
+            Action::Discard => self.t("放弃改动", "Discard changes"),
         }
+    }
+
+    /// 一行文件右侧的操作。只有远程项目提供放弃改动，仅观看时都不显示。
+    pub(super) fn index_actions(&self, item: &Change) -> Vec<Action> {
+        if !matches!(item.mark, "?" | "M" | "A" | "D") || !self.git_writable() {
+            return Vec::new();
+        }
+        let mut actions = Vec::with_capacity(2);
+        if self.git.remote() && item.group == Group::Working && matches!(item.mark, "M" | "D") {
+            actions.push(Action::Discard);
+        }
+        actions.push(if item.group == Group::Staged {
+            Action::Unstage
+        } else {
+            Action::Stage
+        });
+        actions
     }
 
     pub(super) fn index_button(
         &self,
         item: &Change,
+        action: Action,
         p: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let change = item.clone();
         let token = self.git.cancel.clone();
-        let glyph = if item.group == Group::Staged {
-            MINUS
-        } else {
-            ADD
+        let glyph = match action {
+            Action::Unstage => MINUS,
+            Action::Stage => ADD,
+            Action::Discard => BACK,
         };
-        let hint = format!("{} · {}", self.index_label(item.group), item.path.display());
+        let hint = format!("{} · {}", self.index_label(action), item.path.display());
         p.icon_button(
-            format!("index:{:?}:{}", item.group, item.path.display()),
+            format!("index:{action:?}:{:?}:{}", item.group, item.path.display()),
             glyph,
         )
         .size(px(23.))
@@ -43,7 +61,12 @@ impl Workspace {
             let Some(status) = ui.git.status() else {
                 return;
             };
-            match IndexEdit::prepare(status, &change) {
+            let edit = if action == Action::Discard {
+                IndexEdit::discard(status, &change)
+            } else {
+                IndexEdit::prepare(status, &change)
+            };
+            match edit {
                 Ok(edit) => {
                     ui.reset_input();
                     ui.git.next_request();
@@ -56,13 +79,16 @@ impl Workspace {
     }
 
     pub(super) fn index_review(&self, edit: &IndexEdit, p: Theme, cx: &Context<Self>) -> Div {
-        let label = self.index_label(edit.change.group);
+        let label = self.index_label(edit.action);
         let token = self.git.cancel.clone();
-        let root = self
-            .project_dir()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default();
-        let prompt = if edit.partial {
+        let root = self.work_scope_path();
+        let discard = edit.action == Action::Discard;
+        let prompt = if discard {
+            self.t(
+                "用暂存区里的内容覆盖对方电脑上的这个文件。未暂存的改动会丢失，无法恢复。",
+                "Overwrites this file on the remote computer with its staged version. Unstaged changes are lost and cannot be recovered.",
+            )
+        } else if edit.partial {
             self.t(
                 "此文件同时有已暂存和未暂存内容。操作将替换整个文件的暂存版本，可能丢失单独暂存的内容。工作区文件不变。",
                 "This file has both staged and unstaged changes. Replacing the entire index entry may lose staged-only content. The working file stays unchanged.",
@@ -96,15 +122,9 @@ impl Workspace {
                         .p(px(11.))
                         .flex_none()
                         .child(
-                            text(
-                                self.project()
-                                    .map(|project| project.name.as_str())
-                                    .unwrap_or_default(),
-                                13.,
-                                p.text,
-                            )
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate(),
+                            text(self.work_scope_name().unwrap_or_default(), 13., p.text)
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate(),
                         )
                         .child(
                             text(&root, 12., p.muted)
@@ -128,12 +148,26 @@ impl Workspace {
                         ),
                 )
                 .child(
-                    text(prompt, 13., if edit.partial { p.accent } else { p.sub })
-                        .line_height(px(19.)),
+                    text(
+                        prompt,
+                        13.,
+                        if discard {
+                            p.red
+                        } else if edit.partial {
+                            p.accent
+                        } else {
+                            p.sub
+                        },
+                    )
+                    .line_height(px(19.)),
                 )
                 .when(self.git.updating, |d| {
                     d.child(text(
-                        self.t("正在更新暂存区…", "Updating index…"),
+                        if discard {
+                            self.t("正在放弃改动…", "Discarding changes…")
+                        } else {
+                            self.t("正在更新暂存区…", "Updating index…")
+                        },
                         13.,
                         p.blue,
                     ))
@@ -175,15 +209,12 @@ impl Workspace {
         else {
             return;
         };
-        if self.git.updating
-            || self.project_id() != Some(owner)
-            || self.project_dir() != Some(root.as_path())
-        {
+        if self.git.updating || !self.in_work_scope(owner, &root) {
             return;
         }
         self.git.updating = true;
         let token = self.git.next_request();
-        let staged = edit.change.group != Group::Staged;
+        let action = edit.action;
         let task = cx.background_spawn(async move {
             let outcome = edit.apply(&root, &token);
             (root, token, outcome)
@@ -191,19 +222,19 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (root, token, outcome) = task.await;
             let _ = this.update(cx, |ui, cx| {
-                if !Arc::ptr_eq(&ui.git.cancel, &token)
-                    || ui.project_id() != Some(owner)
-                    || ui.project_dir() != Some(root.as_path())
-                {
+                if !Arc::ptr_eq(&ui.git.cancel, &token) || !ui.in_work_scope(owner, &root) {
                     return;
                 }
                 let message = match outcome {
-                    Ok(()) if staged => ui.t("已暂存文件", "File staged"),
-                    Ok(()) => ui.t(
-                        "已取消暂存，工作区文件不变",
-                        "Unstaged. Working file unchanged.",
-                    ),
                     Err(fault) => ui.git_issue(fault),
+                    Ok(()) => match action {
+                        Action::Stage => ui.t("已暂存文件", "File staged"),
+                        Action::Unstage => ui.t(
+                            "已取消暂存，工作区文件不变",
+                            "Unstaged. Working file unchanged.",
+                        ),
+                        Action::Discard => ui.t("已放弃改动", "Changes discarded"),
+                    },
                 };
                 let list = std::mem::take(&mut ui.git.changes);
                 ui.load_git(cx);

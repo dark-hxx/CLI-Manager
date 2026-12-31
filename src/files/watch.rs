@@ -17,6 +17,8 @@ const FALLBACK: Duration = Duration::from_secs(15);
 pub(super) struct Monitor {
     active: bool,
     subscription: Option<Subscription>,
+    // 远程项目没有文件监听，Git 面板打开时定时读取。
+    remote_git: Option<(PathBuf, Task<()>)>,
 }
 
 struct Subscription {
@@ -148,7 +150,36 @@ impl Workspace {
         (self.in_files() || git || self.has_file_tabs()).then_some((p.id, p.path.as_path()))
     }
 
+    fn poll_remote_git(&mut self, cx: &mut Context<Self>) {
+        self.sync_git_scope(cx);
+        let root = self.polled_git_root().filter(|_| self.files.monitor.active);
+        if self.files.monitor.remote_git.as_ref().map(|(at, _)| at) == root.as_ref() {
+            return;
+        }
+        self.files.monitor.remote_git = root.map(|root| {
+            // 补上窗口在后台时错过的变化。
+            if !self.git.scanning() {
+                self.refresh_file_git(cx);
+            }
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(FALLBACK).await;
+                    if this
+                        .update(cx, |ui, cx| {
+                            ui.refresh_file_git(cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            (root, task)
+        });
+    }
+
     fn update_subscription(&mut self, cx: &mut Context<Self>) {
+        self.poll_remote_git(cx);
         let Some((project, path)) = self.watching_project() else {
             self.files.monitor.subscription = None;
             return;
@@ -260,7 +291,7 @@ impl Workspace {
             self.defer_file_refresh();
         } else {
             self.load_files(cx);
-            self.refresh_file_git(cx);
+            self.refresh_local_git(cx);
         }
     }
 }

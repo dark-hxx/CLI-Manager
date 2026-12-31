@@ -540,7 +540,13 @@ impl Workspace {
     }
 
     fn dock_content(&self, panel: Panel, width: f32, p: Theme, cx: &Context<Self>) -> Div {
-        let body = if self.project_id().is_none() && matches!(panel, Panel::Files | Panel::Git) {
+        let empty = self.project_id().is_none()
+            && match panel {
+                Panel::Files => true,
+                Panel::Git => self.remote_scope().is_none(),
+                _ => false,
+            };
+        let body = if empty {
             col()
                 .flex_1()
                 .justify_center()

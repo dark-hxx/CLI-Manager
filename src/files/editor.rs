@@ -189,7 +189,7 @@ impl Workspace {
                         d.buffer.original = saved;
                         document.stamp = Some(stamp);
                         if ui.text_file_key(&key.path).as_ref() == Some(&key) {
-                            ui.refresh_file_git(cx);
+                            ui.refresh_local_git(cx);
                         }
                         if visible {
                             ui.show(ui.t("文件已保存", "File saved"), cx);

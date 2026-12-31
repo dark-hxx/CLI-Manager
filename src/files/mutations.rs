@@ -170,7 +170,7 @@ impl Workspace {
             return;
         }
         if let Some(listing) = listing {
-            self.refresh_file_git(cx);
+            self.refresh_local_git(cx);
             if let Ok(listing) = listing {
                 self.files.tree = listing.entries;
                 self.files.marked.clear();
@@ -202,7 +202,7 @@ impl Workspace {
                 .iter()
                 .any(|(_, issue)| *issue == Issue::ReplaceFailed)
         {
-            self.refresh_file_git(cx);
+            self.refresh_local_git(cx);
             self.load_files(cx);
         }
         if !done.is_empty() || !skipped.is_empty() || !failed.is_empty() {
