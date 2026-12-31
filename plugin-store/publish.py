@@ -59,6 +59,7 @@ def compare(old, new):
 
 
 def publish(directory, sha, tag, serial, bootstrap, public, *, repository):
+    check_repository(SOURCE_REPOSITORY)
     check_repository(repository)
     # Inputs include neither user-selected URL nor paths from unverified archives.
     raw = (directory / "index.json").read_bytes()

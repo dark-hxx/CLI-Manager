@@ -8,7 +8,7 @@
 
 2026-12-27 已将签名快照 [plugins-52073293048-1](https://github.com/dark-hxx/CLI-Manager-plugins/releases/tag/plugins-52073293048-1) 与 [v2 索引](https://github.com/dark-hxx/CLI-Manager-plugins/releases/tag/plugin-store-v2) 原样迁入独立仓库。后续正式发布指定 `repository="dark-hxx/CLI-Manager-plugins"`、`bootstrap=False`，以目标仓库最新已验签序号为准，不从 1 重新编号。
 
-- 本机发布须显式指定 `publish.publish(directory, sha, tag, serial, bootstrap, public, repository="owner/name")`，只接受规范的 GitHub 仓库全名，不自动回退到源码仓库。切换到 `dark-hxx/CLI-Manager-plugins` 前，先验证下述迁移条件。发布器检查源码仓库的分支最新提交；不同仓库发布时还要检查目标仓库全名，并将新标签指向该仓库默认分支的当前提交，在发布说明中记录源码仓库和审核提交。
+- 本机发布须在启动 Python 前设置环境变量 `PLUGIN_SOURCE_REPOSITORY=源码所有者/仓库名`，并显式指定 `publish.publish(directory, sha, tag, serial, bootstrap, public, repository="owner/name")`，只接受规范的 GitHub 仓库全名，不自动回退到源码仓库。切换到 `dark-hxx/CLI-Manager-plugins` 前，先验证下述迁移条件。发布器检查源码仓库的分支最新提交；不同仓库发布时还要检查目标仓库全名，并将新标签指向该仓库默认分支的当前提交，在发布说明中记录源码仓库和审核提交。
 - 迁移现有市场不是 bootstrap。先确认目标有初始提交且不存在冲突标签。核验原 `plugin-store-v2/index.json` 的签名、序号和撤销记录；按条目核验每个包的签名、大小和 SHA-256，以相同标签及文件名原样复制对应的快照。逐项下载比对后，最后创建目标的 `plugin-store-v2`，附上原始索引字节并回读核验。所有 Release 设为预发布且不占 Latest。不要改旧仓库、降低序号、重新签名或迁移签名私钥。待新源完整验证后再切换客户端默认源。
 - 已迁移到 v2 的新仓库使用 `bootstrap=False` 继续发布。缺少旧索引时停止，不通过空目录或 bootstrap 绕过防降级检查。
 
