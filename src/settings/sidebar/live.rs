@@ -564,11 +564,16 @@ impl Workspace {
             )),
             Some(_) => None,
         };
+        // 远程项目读不到的原因直接写出来，只放悬停提示里看不到。
+        let remote = note.clone();
         let tip = note.or_else(|| tip.map(Into::into));
         body.child(
             grid.id("today-project")
                 .when_some(tip, |el, tip| el.tooltip(p.tip(tip))),
         )
+        .when_some(remote, |el, why| {
+            el.child(text(why, 11., p.muted).w_full().whitespace_normal())
+        })
     }
 
     fn tokens_card(&self, body: Div, p: Theme) -> Div {

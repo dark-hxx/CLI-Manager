@@ -158,6 +158,25 @@ async fn client_engine_pairs_lists_projects_and_runs_shell_rpc() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn pairing_gives_up_before_the_host_calls_the_plugin_unresponsive() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = ClientEngine::load(dir.path())?;
+    // 系统会接受连接，但没有人应答握手；另一个是保留的不可达地址。
+    let silent = std::net::TcpListener::bind("127.0.0.1:0")?;
+    for addr in [silent.local_addr()?.to_string(), "192.0.2.1:7420".into()] {
+        let start = std::time::Instant::now();
+        assert!(
+            engine
+                .connect_by_addr(&addr, Some("12345678"), false)
+                .is_err()
+        );
+        assert!(start.elapsed() < Duration::from_millis(4800), "{addr}");
+    }
+    assert!(engine.saved_hosts().is_empty());
+    Ok(())
+}
+
 #[tokio::test]
 async fn connect_by_addr_normalizes_pairs_with_password_and_honors_read_only() -> Result<()> {
     assert_eq!(

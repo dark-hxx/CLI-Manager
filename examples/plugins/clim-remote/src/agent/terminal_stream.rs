@@ -49,11 +49,7 @@ pub(super) async fn handle(
     };
     wire::write_wire_json(&mut stream, &open_resp).await?;
 
-    if !grant.replay.is_empty() {
-        let mut frame = Vec::with_capacity(9 + grant.replay.len());
-        frame.push(b'O');
-        frame.extend_from_slice(&grant.head_seq.to_be_bytes());
-        frame.extend_from_slice(&grant.replay);
+    for frame in wire::output_frames(grant.head_seq, &grant.replay) {
         wire::write_wire_frame(&mut stream, &frame).await?;
     }
 
@@ -62,17 +58,39 @@ pub(super) async fn handle(
     proc_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     proc_tick.tick().await;
     let mut input = wire::FrameReader::default();
+    let mut probe: Option<tokio::task::JoinHandle<()>> = None;
+    // 合并输出时多取出来的那个事件，下一轮先处理。
+    let mut held = None;
     let probe_cli = matches!(sess.tool.as_str(), "claude" | "codex" | "agy");
     loop {
         tokio::select! {
             _ = proc_tick.tick(), if probe_cli => {
-                let s = sess.clone();
-                let _ = tokio::task::spawn_blocking(move || s.refresh_process_state()).await;
+                // 扫描全部进程要几十毫秒，不能在这里等，否则输入输出会定时停顿。结果走事件通道。
+                if probe.as_ref().is_none_or(|task| task.is_finished()) {
+                    let s = sess.clone();
+                    probe = Some(tokio::task::spawn_blocking(move || {
+                        s.refresh_process_state();
+                    }));
+                }
             }
-            ev = grant.rx.recv() => {
+            ev = next_event(&mut held, &mut grant.rx) => {
                 let Some(ev) = ev else { break };
                 let payload = match ev {
-                    pty::PtyEvent::Output { seq, bytes } => {
+                    pty::PtyEvent::Output { mut seq, mut bytes } => {
+                        // 已经排队的连续输出合成一帧，减少发送和重绘次数；不为凑满而等待。
+                        while bytes.len() < wire::OUTPUT_CHUNK {
+                            match grant.rx.try_recv() {
+                                Ok(pty::PtyEvent::Output { seq: next, bytes: more }) => {
+                                    seq = next;
+                                    bytes.extend_from_slice(&more);
+                                }
+                                Ok(other) => {
+                                    held = Some(other);
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
                         let mut p = Vec::with_capacity(9 + bytes.len());
                         p.push(b'O');
                         p.extend_from_slice(&seq.to_be_bytes());
@@ -136,6 +154,17 @@ pub(super) async fn handle(
     }
     sess.detach(cid);
     Ok(())
+}
+
+/// 放在 `select!` 里可以随时取消：取出事件后没有等待点，不会丢事件。
+async fn next_event(
+    held: &mut Option<pty::PtyEvent>,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<pty::PtyEvent>,
+) -> Option<pty::PtyEvent> {
+    match held.take() {
+        Some(event) => Some(event),
+        None => rx.recv().await,
+    }
 }
 
 fn open(

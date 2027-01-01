@@ -152,12 +152,28 @@ pub async fn write_wire_frame<W: AsyncWrite + Unpin>(
             "wire frame exceeds 1 MiB limit",
         ));
     }
-    let len = (payload.len() as u32).to_be_bytes();
-    writer.write_all(&len).await?;
-    if !payload.is_empty() {
-        writer.write_all(payload).await?;
-    }
+    // 长度与内容一次写出：分开写会各成一个小包，按键回显这类短帧要多等一个来回。
+    let mut frame = Vec::with_capacity(4 + payload.len());
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(payload);
+    writer.write_all(&frame).await?;
     writer.flush().await
+}
+
+/// 终端输出帧的内容上限。必须小于宿主的流量窗口，超过窗口的帧永远等不到足够的额度。
+pub const OUTPUT_CHUNK: usize = 32 * 1024;
+
+/// 把一段终端输出拆成若干 `O` 帧。`end_seq` 是整段末尾的序号，每帧带自己末尾的序号，宿主按它确认。
+pub fn output_frames(end_seq: u64, bytes: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    let mut seq = end_seq.saturating_sub(bytes.len() as u64);
+    bytes.chunks(OUTPUT_CHUNK).map(move |chunk| {
+        seq += chunk.len() as u64;
+        let mut frame = Vec::with_capacity(9 + chunk.len());
+        frame.push(b'O');
+        frame.extend_from_slice(&seq.to_be_bytes());
+        frame.extend_from_slice(chunk);
+        frame
+    })
 }
 
 pub async fn read_wire_frame<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Vec<u8>> {
@@ -436,6 +452,22 @@ mod tests {
             let mut cur = Cursor::new(bad_len);
             assert!(read_wire_frame(&mut cur).await.is_err());
         });
+    }
+
+    #[test]
+    fn long_output_is_split_with_matching_sequence_numbers() {
+        let bytes: Vec<u8> = (0..OUTPUT_CHUNK * 2 + 5).map(|i| (i % 251) as u8).collect();
+        let mut seq = 100;
+        let mut joined = Vec::new();
+        for frame in output_frames(100 + bytes.len() as u64, &bytes) {
+            assert_eq!(frame[0], b'O');
+            assert!(frame.len() <= 9 + OUTPUT_CHUNK);
+            seq += (frame.len() - 9) as u64;
+            assert_eq!(u64::from_be_bytes(frame[1..9].try_into().unwrap()), seq);
+            joined.extend_from_slice(&frame[9..]);
+        }
+        assert!(joined == bytes);
+        assert_eq!(output_frames(7, b"").count(), 0);
     }
 
     #[test]

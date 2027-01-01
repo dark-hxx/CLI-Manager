@@ -331,6 +331,8 @@ async fn handle_connection(
     tcp: TcpStream,
     peer_ip: IpAddr,
 ) -> Result<()> {
+    // 终端输出多是小包，攒包发送会让对方明显卡顿。
+    tcp.set_nodelay(true)?;
     let tls = acceptor.accept(tcp).await?;
     let (ekm, peer_pk) = {
         let (_, conn) = tls.get_ref();

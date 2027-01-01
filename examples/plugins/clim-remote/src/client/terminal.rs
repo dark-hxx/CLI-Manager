@@ -235,7 +235,7 @@ async fn proxy_terminal_loop(
                     if payload.first() == Some(&b'X') {
                         exited = true;
                     }
-                    if sender.send_data(bridge_stream_id, payload, 0).is_err() {
+                    if forward(&sender, bridge_stream_id, payload).is_err() {
                         user_closed = true;
                         break;
                     }
@@ -268,6 +268,20 @@ async fn proxy_terminal_loop(
         .terminals
         .remove(&bridge_stream_id);
     let _ = sender.close_stream(bridge_stream_id, None);
+}
+
+/// 旧版被控端接回会话时把全部历史放进一帧，超过宿主窗口就永远发不出去，在这里拆开。
+fn forward(sender: &BridgeSender, stream_id: u32, payload: Vec<u8>) -> std::io::Result<()> {
+    if payload.len() > 9 + wire::OUTPUT_CHUNK
+        && payload[0] == b'O'
+        && let Some(seq) = payload[1..].first_chunk::<8>()
+    {
+        for frame in wire::output_frames(u64::from_be_bytes(*seq), &payload[9..]) {
+            sender.send_data(stream_id, frame, 0)?;
+        }
+        return Ok(());
+    }
+    sender.send_data(stream_id, payload, 0)
 }
 
 /// 被控端拒绝打开时回 `{"error": …}`；旧版本直接断开，读到的是连接错误。

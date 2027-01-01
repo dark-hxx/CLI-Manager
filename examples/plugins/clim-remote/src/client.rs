@@ -40,6 +40,10 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
+// 面板操作同步等待配对结果，宿主最短只等 5 秒，超时就会判定整个插件无响应。
+const DIAL_TIMEOUT: Duration = Duration::from_secs(3);
+const PAIR_TIMEOUT: Duration = Duration::from_secs(4);
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedHost {
@@ -485,11 +489,17 @@ impl ClientEngine {
             .unwrap_or_else(|e| e.into_inner())
             .identity
             .clone();
-        let mut saved = self.rt.block_on(async move {
+        let pairing = async move {
             let (cfg, observed) = tls::build_client_config(&identity, None, expected_fp)?;
-            let tcp = TcpStream::connect(&addr)
+            let tcp = tokio::time::timeout(DIAL_TIMEOUT, TcpStream::connect(&addr))
                 .await
+                .with_context(|| {
+                    format!(
+                        "{addr} 没有响应，请确认对方在线、已开启局域网远程，且防火墙放行该端口 / No response; check that the host is online, sharing is on and the port is allowed"
+                    )
+                })?
                 .with_context(|| format!("failed to connect to {addr}"))?;
+            tcp.set_nodelay(true)?;
             let tls = TlsConnector::from(cfg)
                 .connect(tls::server_name(), tcp)
                 .await
@@ -541,6 +551,11 @@ impl ClientEngine {
                 os: RemoteOs::Other,
                 distro: None,
             })
+        };
+        let mut saved = self.rt.block_on(async move {
+            tokio::time::timeout(PAIR_TIMEOUT, pairing).await.context(
+                "端口已连通，但对方没有完成配对 / Port reachable, but the host did not finish pairing",
+            )?
         })?;
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -905,6 +920,8 @@ async fn connect_once(
     let tcp = TcpStream::connect(&saved.addr)
         .await
         .map_err(|e| (None, e.to_string()))?;
+    // 按键和回显都是小包，攒包发送会让终端明显卡顿。
+    tcp.set_nodelay(true).map_err(|e| (None, e.to_string()))?;
     let tls = TlsConnector::from(cfg)
         .connect(tls::server_name(), tcp)
         .await

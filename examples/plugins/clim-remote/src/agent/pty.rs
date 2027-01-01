@@ -231,6 +231,12 @@ impl PtySession {
         }))
     }
 
+    /// 直接写入回放缓冲，不经过真实程序。
+    #[cfg(test)]
+    pub fn fill_replay(&self, bytes: &[u8]) {
+        self.state.lock().unwrap().ring.push(bytes);
+    }
+
     pub fn is_exited(&self) -> bool {
         self.done.load(Ordering::Acquire)
     }

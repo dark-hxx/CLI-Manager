@@ -390,6 +390,53 @@ async fn terminal_input_keeps_flowing_past_the_initial_window() -> Result<()> {
 }
 
 #[tokio::test]
+async fn reattaching_replays_more_than_the_flow_window() -> Result<()> {
+    with_host(|t| {
+        let mut req = TerminalOpenReq {
+            host_id: t.host_id.clone(),
+            remote_project_id: t.project_id.clone(),
+            mode: TerminalOpenMode::Spawn {
+                tool: if cfg!(windows) { "cmd" } else { "sh" }.into(),
+                resume_native_id: None,
+            },
+            cols: 80,
+            rows: 24,
+            read_only: false,
+        };
+        let (_, reply) = t
+            .host
+            .open("terminal.open", serde_json::to_value(&req).unwrap());
+        let session = reply["result"]["sessionId"].as_str().unwrap().to_owned();
+        let filler: Vec<u8> = (0..TERM_WINDOW + 50_000).map(|i| (i % 251) as u8).collect();
+        let sess = t.agent.ptys.lock().unwrap().get(&session).unwrap();
+        sess.fill_replay(&filler);
+        req.mode = TerminalOpenMode::Attach {
+            session_id: session.clone(),
+            last_acked_seq: 0,
+        };
+        let (id, reply) = t
+            .host
+            .open("terminal.open", serde_json::to_value(&req).unwrap());
+        assert_eq!(reply["result"]["truncated"], false, "{reply}");
+        let mut output = Vec::new();
+        while !output.ends_with(&filler) {
+            let frame = t.host.recv(id);
+            assert_eq!(frame.kind, FrameKind::Data);
+            let size = frame.payload.len() as u32;
+            t.host
+                .send(id, FrameKind::Window, 0, size.to_be_bytes().to_vec());
+            if frame.payload[0] == b'O' {
+                output.extend_from_slice(&frame.payload[9..]);
+                let seq = u64::from_be_bytes(frame.payload[1..9].try_into().unwrap());
+                assert_eq!(seq, output.len() as u64);
+            }
+        }
+        t.agent.ptys.lock().unwrap().kill(&session);
+    })
+    .await
+}
+
+#[tokio::test]
 async fn host_can_refresh_shared_projects_over_the_bridge() -> Result<()> {
     with_host(|t| {
         // 没有接上被控端时说明不支持。
