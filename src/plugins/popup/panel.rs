@@ -229,6 +229,13 @@ impl Workspace {
                             return;
                         };
                         scope.prepare_picker(&hints.bound_projects);
+                        scope.collapsed_folders = self
+                            .prefs
+                            .folders
+                            .iter()
+                            .filter(|f| f.collapsed)
+                            .map(|f| f.id)
+                            .collect();
                     }
                     Some(scope)
                 }
@@ -530,4 +537,77 @@ fn menu_trigger_preserves_confirmations_across_dropdown_switches_and_dismissal()
     p.toggle_more(2);
     p.toggle_more(2);
     assert_eq!(p.rows.len(), 4);
+}
+
+#[test]
+fn leaving_a_form_field_submits_its_draft_and_then_runs_what_was_clicked() {
+    let item = demo_item();
+    let make = |addr: &str, devices: [&str; 2]| {
+        let rows: Vec<_> = devices
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                serde_json::json!({"label":name,"value":"","action":null,"copy":false,
+                    "inline":[format!("drop.{i}"), format!("name.{i}")],"status":"online"})
+            })
+            .collect();
+        let spec = serde_json::from_value(serde_json::json!({
+            "title":"Demo","body":"",
+            "actions":[{"id":"connect","label":"Connect"},
+              {"id":"drop.0","label":"Drop"},{"id":"drop.1","label":"Drop"}],
+            "live":{"controls":[
+                {"id":"addr","type":"input","label":"Host","placeholder":"","value":addr},
+                {"id":"password","type":"input","label":"Password","placeholder":"","masked":true},
+                {"id":"name.0","type":"input","label":"Name","placeholder":"","value":"x"},
+                {"id":"name.1","type":"input","label":"Name","placeholder":"","value":"x"}
+              ],
+              "dashboard":{"sections":[
+                {"side":"left","title":"Remote","items":["addr","password","connect"]},
+                {"side":"right","title":"Devices",
+                 "items":["drop.0","drop.1","name.0","name.1"],
+                 "details":{"rows":rows,"menu":[],"primary":null,"project":false}}
+              ]}
+            }
+        }))
+        .unwrap();
+        Popup::panel(&item, Some(9), spec, "Close").unwrap()
+    };
+    let at = |p: &Popup, id: &str| p.rows.iter().position(|r| r.item() == Some(id)).unwrap();
+    let edit = |p: &mut Popup, id: &str, text: &str| {
+        let mut line = crate::find::Line::default();
+        line.insert(text, 1024);
+        p.live.editor = Some((at(p, id), line));
+    };
+    let mut p = make("", ["a", "b"]);
+    let (addr, password, connect) = (at(&p, "addr"), at(&p, "password"), at(&p, "connect"));
+    edit(&mut p, "addr", " host:1 ");
+    let draft = Some(("addr".to_owned(), "host:1".to_owned()));
+    assert_eq!(p.unsent_draft(connect), draft);
+    assert_eq!(p.unsent_draft(password), draft);
+    assert_eq!(p.unsent_draft(addr), None);
+    assert_eq!(p.unsent_draft(p.rows.len() - 1), None);
+    // 改名提交后立即生效，点别处不能顺带改掉。
+    edit(&mut p, "name.0", "other");
+    assert_eq!(p.unsent_draft(connect), None);
+
+    // 答复回来后接着执行，正在填写的下一项也保留。
+    edit(&mut p, "password", "half");
+    p.live.next = Some(connect);
+    let mut fresh = make("host:1", ["a", "b"]);
+    fresh.resume_refresh(p);
+    assert_eq!(fresh.live.next, Some(connect));
+    let (index, line) = fresh.live.editor.as_ref().unwrap();
+    assert_eq!((*index, line.query.as_str()), (password, "half"));
+    edit(&mut fresh, "addr", "host:1");
+    assert_eq!(fresh.unsent_draft(connect), None);
+
+    // 刷新后同一序号换成了别的设备，不能执行。
+    for (devices, runs) in [(["a", "b"], true), (["b", "a"], false)] {
+        let mut old = make("", ["a", "b"]);
+        let drop = at(&old, "drop.0");
+        old.live.next = Some(drop);
+        let mut fresh = make("", devices);
+        fresh.resume_refresh(old);
+        assert_eq!(fresh.live.next, runs.then_some(drop));
+    }
 }

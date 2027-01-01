@@ -14,7 +14,9 @@ pub(crate) mod extra;
 mod integration;
 mod stream;
 mod tools;
-pub(crate) use cache::{LinkedSample, agent_sample, linked_extra_sample, linked_sample};
+pub(crate) use cache::{
+    LinkedSample, agent_sample, linked_extra_sample, linked_remote_sample, linked_sample,
+};
 
 const MAX_MODELS: usize = 512;
 const MAX_COUNT: u64 = 1_000_000_000_000;

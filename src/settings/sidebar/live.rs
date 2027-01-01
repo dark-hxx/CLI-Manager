@@ -49,16 +49,25 @@ impl Workspace {
         };
         let project = self.prefs.project(tab.project);
         let session = tab.session();
-        let path = session
-            .map(|session| &session.cwd)
-            .or_else(|| project.map(|project| &project.path))
-            .map(|path| path.display().to_string())
-            .filter(|path| !path.is_empty())
-            .unwrap_or_else(|| "—".into());
-        let native = self.agents.live_source(tab.id);
-        let identity = native.map(|s| s.parent.clone());
+        let remote = tab.remote.as_ref();
+        let project_label = if let Some(meta) = remote {
+            format!("{} · {}", meta.host_label, meta.project_name)
+        } else {
+            project.map_or("—", |p| &p.name).into()
+        };
+        let path = if let Some(meta) = remote {
+            meta.display_path.clone()
+        } else {
+            session
+                .map(|session| &session.cwd)
+                .or_else(|| project.map(|project| &project.path))
+                .map(|path| path.display().to_string())
+                .filter(|path| !path.is_empty())
+                .unwrap_or_else(|| "—".into())
+        };
+        let identity = self.agents.live_parent(tab.id);
         let duration = session
-            .filter(|s| native.is_some() && !s.done())
+            .filter(|s| identity.is_some() && !s.done())
             .map_or_else(
                 || "—".into(),
                 |s| {
@@ -70,6 +79,14 @@ impl Workspace {
                     }
                 },
             );
+        let branch = if let Some(meta) = remote {
+            meta.git_branch.clone().unwrap_or_else(|| "—".into())
+        } else {
+            self.info_value(5)
+        };
+        let remote_conn = remote.and_then(|_| session.and_then(|s| s.remote_conn_state()));
+        let remote_role = remote.and_then(|_| session.and_then(|s| s.remote_role()));
+        let tab_id = tab.id;
         let counts = self.linked_report().map_or([0; 3], |r| r.activity);
         let total = counts.iter().sum::<u64>();
         let first = counts.iter().position(|n| *n > 0);
@@ -94,12 +111,67 @@ impl Workspace {
         } else {
             path.clone()
         };
+        let conn_row = remote_conn.map(|conn| {
+            let (label_txt, color) = match conn {
+                crate::plugins::remote_terminal::RemoteConnState::Connected => {
+                    (self.t("已连接", "Connected"), theme.green)
+                }
+                crate::plugins::remote_terminal::RemoteConnState::Reconnecting => {
+                    (self.t("重连中…", "Reconnecting…"), yellow(theme))
+                }
+                crate::plugins::remote_terminal::RemoteConnState::Disconnected => {
+                    (self.t("已断开", "Disconnected"), theme.red)
+                }
+            };
+            let role_txt = match remote_role {
+                Some(crate::plugins::remote_terminal::RemoteControlRole::Writer) => {
+                    self.t("可写入", "Writer")
+                }
+                Some(crate::plugins::remote_terminal::RemoteControlRole::Reader) => {
+                    self.t("只读", "Reader")
+                }
+                None => "—",
+            };
+            let mut r = row().gap(px(6.)).h(px(22.)).items_center().child(
+                pair(
+                    self.t("远端状态", "Remote"),
+                    format!("{label_txt} · {role_txt}"),
+                    color,
+                    theme,
+                )
+                .flex_1(),
+            );
+            if remote_role == Some(crate::plugins::remote_terminal::RemoteControlRole::Reader) {
+                r = r.child(
+                    gpui::div()
+                        .id("metric-take-control")
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(rgb(theme.raised))
+                        .text_size(gpui::rems(10. / 16.))
+                        .text_color(rgb(theme.accent))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(theme.hover)))
+                        .child(self.t("接管控制权", "Take Control"))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            if let Some(tab) = ui.tab(tab_id)
+                                && let Some(sess) = tab.session()
+                            {
+                                sess.take_remote_control();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            r
+        });
         body.child(
             col()
                 .child(field(
                     "StatProject",
                     self.t("项目", "Project"),
-                    project.map_or("—", |p| &p.name).into(),
+                    project_label,
                     theme.text,
                 ))
                 .child(
@@ -136,9 +208,10 @@ impl Workspace {
                 .child(field(
                     "GitBranch",
                     self.t("分支", "Branch"),
-                    self.info_value(5),
+                    branch,
                     magenta(theme),
-                )),
+                ))
+                .when_some(conn_row, |el, r| el.child(r)),
         )
         .child(
             row()
@@ -181,7 +254,8 @@ impl Workspace {
                 })),
         )
         .when(
-            self.agents.linked_source(tab.id).is_some() && native.is_none(),
+            self.agents.linked_source(tab.id).is_some()
+                && self.agents.live_source(tab.id).is_none(),
             |el| {
                 el.child(text(
                     self.t(
@@ -197,7 +271,13 @@ impl Workspace {
 
     pub(super) fn live_card(&self, id: usize, p: Theme, cx: &Context<Self>) -> Div {
         let report = self.linked_report();
-        let today = (id == 2).then(|| self.project_usage()).flatten();
+        // 前台是远程标签时只用对方的统计，不能拿本机项目的数字顶替。
+        let (today, note) = match id {
+            2 => self
+                .remote_project_usage()
+                .unwrap_or_else(|| (self.project_usage(), None)),
+            _ => (None, None),
+        };
         let tokens = || report.map_or([0; 4], DailyReport::totals);
         let context = report
             .and_then(|r| r.context)
@@ -330,7 +410,7 @@ impl Workspace {
         match id {
             0 => self.session_metrics(body, p, cx),
             1 => self.tokens_card(body, p),
-            2 => self.project_card(body, today, p),
+            2 => self.project_card(body, today, note, p),
             3 => {
                 let trend = report.map_or(&[][..], |r| r.trend.as_slice());
                 let peak = trend.iter().copied().max().unwrap_or(0);
@@ -438,7 +518,14 @@ impl Workspace {
         ]
     }
 
-    fn project_card(&self, body: Div, usage: Option<ProjectUsage>, p: Theme) -> Div {
+    /// `note` 是远程项目的说明，优先于本机的提示。
+    fn project_card(
+        &self,
+        body: Div,
+        usage: Option<ProjectUsage>,
+        note: Option<String>,
+        p: Theme,
+    ) -> Div {
         let colors = [p.green, yellow(p), p.blue, magenta(p)];
         let labels = self.token_labels();
         let amount = |index: Option<usize>| {
@@ -477,10 +564,16 @@ impl Workspace {
             )),
             Some(_) => None,
         };
+        // 远程项目读不到的原因直接写出来，只放悬停提示里看不到。
+        let remote = note.clone();
+        let tip = note.or_else(|| tip.map(Into::into));
         body.child(
             grid.id("today-project")
                 .when_some(tip, |el, tip| el.tooltip(p.tip(tip))),
         )
+        .when_some(remote, |el, why| {
+            el.child(text(why, 11., p.muted).w_full().whitespace_normal())
+        })
     }
 
     fn tokens_card(&self, body: Div, p: Theme) -> Div {

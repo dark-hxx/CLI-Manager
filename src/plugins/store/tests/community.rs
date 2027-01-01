@@ -346,6 +346,168 @@ fn the_bundled_themes_move_to_the_signed_release() -> Result<()> {
     Ok(())
 }
 
+/// The smallest header this system's loader check accepts, followed by `tail`.
+fn stub_program(tail: &str) -> Vec<u8> {
+    let mut program = vec![0u8; 128];
+    if cfg!(windows) {
+        program[..2].copy_from_slice(b"MZ");
+        program[60] = 64;
+        program[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+        program[86] = 2;
+        program[88..90].copy_from_slice(&[0x0b, 0x02]);
+    } else {
+        let cpu = if cfg!(target_arch = "aarch64") {
+            0x0c
+        } else {
+            0x07
+        };
+        program[..8].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe, cpu, 0, 0, 1]);
+        program[12] = 2;
+    }
+    program.extend(tail.as_bytes());
+    program
+}
+
+/// A native package. The program is a stub, so starting it always fails.
+fn native_of(key: Option<&SigningKey>, id: &str, version: &str) -> Result<(Value, Vec<u8>)> {
+    let target = crate::plugins::package::target();
+    let entry = if cfg!(windows) {
+        "bin/plugin.exe"
+    } else {
+        "bin/plugin"
+    };
+    let program = stub_program(version);
+    let m = json!({
+        "id":id, "name":"demo", "version":version, "type":"native", "apiVersion":1,
+        "target":target, "entry":entry,
+        "files":{entry:format!("{:x}",Sha256::digest(&program))},
+        "requires":["host.context.v1","host.services.v1","remote.bridge.v1","remote.workspace.v1"]
+    });
+    let raw = serde_json::to_vec(&m)?;
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("manifest.json", SimpleFileOptions::default())?;
+    zip.write_all(&raw)?;
+    if let Some(key) = key {
+        zip.start_file("signature.json", SimpleFileOptions::default())?;
+        zip.write_all(&serde_json::to_vec(
+            &json!({"signature":STANDARD.encode(key.sign(&raw).to_bytes())}),
+        )?)?;
+    }
+    zip.start_file(entry, SimpleFileOptions::default())?;
+    zip.write_all(&program)?;
+    Ok((m, zip.finish()?.into_inner()))
+}
+
+fn manifest_bytes(package: &[u8]) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    let mut zip = zip::ZipArchive::new(Cursor::new(package))?;
+    std::io::Read::read_to_end(&mut zip.by_name("manifest.json")?, &mut raw)?;
+    Ok(raw)
+}
+
+#[test]
+fn a_formerly_bundled_native_plugin_keeps_working_and_moves_to_the_signed_release() -> Result<()> {
+    use crate::plugins::trust::Change;
+    let market = Market::new(74)?;
+    let mut h = market.open()?;
+    let (known, unknown) = ("demo.remote", "demo.other");
+    let (m, signed_package) = native_of(Some(&market.official), known, "2.0.0")?;
+    let (other, other_package) = native_of(Some(&market.official), unknown, "2.0.0")?;
+    let mut entries = vec![
+        official_entry(&m, &signed_package),
+        official_entry(&other, &other_package),
+    ];
+    for (entry, id) in entries.iter_mut().zip([known, unknown]) {
+        let target = crate::plugins::package::target();
+        entry["asset"] = json!(format!("{id}-2.0.0-{target}.fdplug"));
+    }
+    let get = market.directories(
+        directory("official", 1, entries),
+        directory("community", 1, vec![]),
+    );
+
+    // Both are unsigned; only one is a package the app used to carry.
+    let (_, old) = native_of(None, known, "1.0.0")?;
+    let (_, stranger) = native_of(None, unknown, "1.0.0")?;
+    bundled::remember_past(&manifest_bytes(&old)?)?;
+    let file = market.data.path().join("local.fdplug");
+    fs::write(&file, &stranger)?;
+    assert!(h.inspect(&file).is_err());
+    h.apply(Action::Trust(Change::Developer(true)), None, true)?;
+    for package in [&old, &stranger] {
+        fs::write(&file, package)?;
+        let preview = h.inspect(&file)?;
+        h.apply(Action::Install, Some(preview), true)?;
+    }
+    // Enabling the known one starts it at once. Here that fails, and it stays enabled.
+    assert!(h.apply(Action::Enable(known.into()), None, true).is_err());
+    h.apply(Action::Enable(unknown.into()), None, true)?;
+    let find = |h: &Host, id: &str| h.items().into_iter().find(|it| it.manifest.id == id);
+    assert!(find(&h, known).is_some_and(|it| it.enabled && it.status != Status::Ready));
+    assert!(find(&h, unknown).is_some_and(|it| it.status == Status::Ready));
+
+    // Without developer mode only the known one survives, including after a restart.
+    h.apply(Action::Trust(Change::Developer(false)), None, true)?;
+    let mut h = market.open()?;
+    assert!(find(&h, known).is_some_and(|it| it.status == Status::Ready));
+    assert!(find(&h, unknown).is_some_and(|it| matches!(it.status, Status::Blocked(_))));
+    h.start_enabled();
+    assert!(find(&h, known).is_some_and(|it| it.status != Status::Ready));
+    let saved = h.store.storage(known)?.join("devices.json");
+    fs::write(&saved, "{}")?;
+
+    let catalog = h.sync_market(&get, &|| true)?;
+    assert!(
+        catalog
+            .update_for(&find(&h, unknown).context("missing")?)
+            .is_none()
+    );
+    let item = find(&h, known).context("missing")?;
+    let update = catalog.update_for(&item).context("no update")?;
+    let preview = h.download(update, &|_, _, _| Ok(signed_package.clone()), &|| true)?;
+    h.apply(Action::Install, Some(preview), true)?;
+    let item = find(&h, known).context("missing")?;
+    assert_eq!(item.origin, Origin::Official);
+    assert!(item.enabled && item.previous.is_none() && saved.exists());
+    assert_eq!(item.manifest.version, "2.0.0");
+    // The signed release resumes with the app just the same.
+    let mut h = market.open()?;
+    assert!(find(&h, known).is_some_and(|it| it.status == Status::Ready));
+    h.start_enabled();
+    assert!(find(&h, known).is_some_and(|it| it.enabled && it.status != Status::Ready));
+    Ok(())
+}
+
+#[test]
+fn an_edited_copy_of_a_formerly_bundled_plugin_is_not_trusted() -> Result<()> {
+    let market = Market::new(76)?;
+    let mut h = market.open()?;
+    let id = "demo.remote";
+    let (_, old) = native_of(None, id, "1.0.0")?;
+    bundled::remember_past(&manifest_bytes(&old)?)?;
+    let file = market.data.path().join("local.fdplug");
+    fs::write(&file, &old)?;
+    let preview = h.inspect(&file)?;
+    h.apply(Action::Install, Some(preview), true)?;
+
+    // Same program and version, but the manifest asks for something else.
+    let root = h.store.root.clone();
+    let edit = |path: &std::path::Path, at: &str| -> Result<()> {
+        let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
+        *value.pointer_mut(at).context("path")? = json!("changed");
+        Ok(fs::write(path, serde_json::to_vec(&value)?)?)
+    };
+    edit(
+        &root.join("installed").join(id).join("1.0.0/manifest.json"),
+        "/name",
+    )?;
+    edit(&root.join("registry.json"), "/records/0/manifest/name")?;
+    let mut h = market.open()?;
+    assert!(h.apply(Action::Enable(id.into()), None, true).is_err());
+    assert!(h.items().iter().all(|it| !it.enabled));
+    Ok(())
+}
+
 #[test]
 fn a_plugin_signed_with_the_former_key_says_so_and_uninstalls_cleanly() -> Result<()> {
     let market = Market::new(70)?;

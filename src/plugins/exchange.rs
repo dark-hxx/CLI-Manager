@@ -110,6 +110,109 @@ impl ComponentProgress {
 pub(super) struct SyncScope {
     pub rows: std::sync::Arc<[Value]>,
     pub choices: Option<Vec<ProjectChoice>>,
+    pub collapsed_folders: std::collections::HashSet<u64>,
+}
+
+/// 项目在对端显示所需的信息，不含目录。
+fn listing(prefs: &Settings, p: &crate::model::Project) -> serde_json::Map<String, Value> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), json!(p.id));
+    obj.insert("name".into(), json!(p.name));
+    let mut group = Vec::new();
+    let mut cur = p.parent;
+    for _ in 0..8 {
+        let Some(folder) = cur.and_then(|id| prefs.folder(id)) else {
+            break;
+        };
+        group.push(folder.name.clone());
+        cur = folder.parent;
+    }
+    group.reverse();
+    if !group.is_empty() {
+        obj.insert("group".into(), json!(group));
+    }
+    if let Some(tool) = p.default_app().and_then(crate::remote::remote_tool_key) {
+        obj.insert("tool".into(), json!(tool));
+    }
+    if let Some(ref ic) = p.icon {
+        obj.insert("icon".into(), json!(ic));
+    }
+    if let Some(color) = p.color {
+        obj.insert("color".into(), json!(color));
+    }
+    obj
+}
+
+/// 已共享项目的最新显示信息，按项目树的顺序。`shared` 以外的项目不会出现。
+pub(super) fn shared_listing(prefs: &Settings, shared: &[u64]) -> Vec<Value> {
+    crate::tree::picker::ordered(prefs, None, true)
+        .into_iter()
+        .filter_map(|item| match item.node {
+            crate::tree::picker::Node::Project(p) if p.ssh.is_none() && shared.contains(&p.id) => {
+                Some(Value::Object(listing(prefs, p)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 从顶层开始的各级目录名称，空为顶层。
+pub(crate) fn folder_path(prefs: &Settings, folder: Option<u64>) -> Vec<String> {
+    let mut path = Vec::new();
+    let mut cur = folder;
+    for _ in 0..prefs.folders.len() {
+        let Some(folder) = cur.and_then(|id| prefs.folder(id)) else {
+            break;
+        };
+        path.push(folder.name.clone());
+        cur = folder.parent;
+    }
+    path.reverse();
+    path
+}
+
+/// 已共享的项目，加上它们所在的目录和单独共享的目录，父目录在前。
+pub(crate) fn shared_tree(prefs: &Settings, projects: &[u64], folders: &[u64]) -> Value {
+    let mut rows = shared_listing(prefs, projects);
+    let mut wanted = std::collections::HashSet::new();
+    let mut pinned = Vec::new();
+    let parents: Vec<_> = projects
+        .iter()
+        .filter_map(|id| prefs.project(*id)?.parent)
+        .collect();
+    for id in folders.iter().chain(&parents) {
+        let mut cur = Some(*id);
+        while let Some(folder) = cur.and_then(|id| prefs.folder(id)) {
+            if !wanted.insert(folder.id) {
+                break;
+            }
+            cur = folder.parent;
+        }
+    }
+    for row in &mut rows {
+        let Some(p) = row["id"].as_u64().and_then(|id| prefs.project(id)) else {
+            continue;
+        };
+        if p.parent.is_some() {
+            row["group"] = json!(folder_path(prefs, p.parent));
+        }
+        if p.pinned {
+            pinned.push(p.id);
+        }
+    }
+    let folders: Vec<_> = crate::tree::picker::ordered(prefs, None, false)
+        .into_iter()
+        .filter_map(|item| match item.node {
+            crate::tree::picker::Node::Folder(f) if wanted.contains(&f.id) => Some(json!({
+                "id": f.id,
+                "path": folder_path(prefs, Some(f.id)),
+                "icon": f.icon,
+                "color": f.color,
+            })),
+            _ => None,
+        })
+        .collect();
+    json!({ "projects": rows, "pinned": pinned, "folders": folders })
 }
 
 pub(super) struct ProjectChoice {
@@ -145,6 +248,7 @@ impl SyncScope {
         Ok(Self {
             rows: rows.into(),
             choices: None,
+            collapsed_folders: std::collections::HashSet::new(),
         })
     }
 
@@ -208,11 +312,11 @@ impl SyncScope {
         if self.choices.is_some() {
             return if lang == Language::Chinese {
                 format!(
-                    "仅向 {plugin} 分享勾选项目的编号、名称和目录，并在本机 Core 登记和绑定。已授权设备可访问这些目录和历史；跳过已有冲突。"
+                    "仅向 {plugin} 分享勾选项目的编号、名称、目录、所属文件夹、默认工具、图标和颜色，之后这些信息有变化会自动同步。已授权设备可访问这些目录和历史；可随时在面板中调整。"
                 )
             } else {
                 format!(
-                    "Share only selected IDs, names and paths with {plugin} and bind them on this Core. Authorized devices can access these folders and history. Conflicts are skipped."
+                    "Share only selected projects with {plugin}: ID, name, path, folder names, default tool, icon and color. Later changes to these details sync automatically. Authorized devices can access these folders and history; you can adjust this anytime."
                 )
             };
         }
@@ -225,11 +329,11 @@ impl SyncScope {
         let count = rows.len();
         if lang == Language::Chinese {
             format!(
-                "向 {plugin} 分享以下 {count} 个项目的编号、名称和目录，并在本机 Core 登记和绑定。\n已授权设备可访问这些目录及历史；不会覆盖冲突绑定。\n\n{paths}"
+                "向 {plugin} 分享以下 {count} 个项目的编号、名称、目录、所属文件夹、默认工具、图标和颜色，并在本机 Core 登记和绑定；之后这些信息有变化会自动同步。\n已授权设备可访问这些目录及历史；不会覆盖冲突绑定。\n\n{paths}"
             )
         } else {
             format!(
-                "Share {count} project IDs, names and paths with {plugin} and bind them on this local Core.\nAuthorized devices can access these folders and their history. Conflicting bindings will be skipped.\n\n{paths}"
+                "Share {count} projects (ID, name, path, folder names, default tool, icon and color) with {plugin} and bind them on this local Core. Later changes to these details sync automatically.\nAuthorized devices can access these folders and their history. Conflicting bindings will be skipped.\n\n{paths}"
             )
         }
     }
@@ -247,12 +351,12 @@ impl SyncScope {
 pub(super) fn notice(id: &str, lang: Language) -> Option<&'static str> {
     Some(match id {
         "workspace.all" => lang.t(
-            "分享所有本地项目的编号、名称和目录？不含文件内容。",
-            "Share all local project IDs, names and paths? No file contents.",
+            "分享所有本地项目的编号、名称、目录、所属文件夹、默认工具、图标和颜色？之后有变化会自动同步，不含文件内容。",
+            "Share the ID, name, path, folder names, default tool, icon and color of all local projects? Later changes sync automatically. No file contents.",
         ),
         "workspace.sync" => lang.t(
-            "分享当前项目的编号、名称和目录？不含文件内容。",
-            "Share this project ID, name and path? No file contents.",
+            "分享当前项目的编号、名称、目录、所属文件夹、默认工具、图标和颜色？之后有变化会自动同步，不含文件内容。",
+            "Share this project's ID, name, path, folder names, default tool, icon and color? Later changes sync automatically. No file contents.",
         ),
         "workspace.resume" => lang.t(
             "分享当前项目编号并续聊？未运行的会话将启动 CLI。",
@@ -326,18 +430,31 @@ impl Exchange {
             ..Default::default()
         };
         let mut rows = vec![];
-        for p in prefs
-            .projects
-            .iter()
-            .filter(|p| p.ssh.is_none() && (Some(p.id) == project || action == "workspace.all"))
-        {
+        let mut seen = std::collections::HashSet::new();
+        let mut push_project = |p: &crate::model::Project| {
+            if p.ssh.is_some() || !(Some(p.id) == project || action == "workspace.all") {
+                return;
+            }
+            if !seen.insert(p.id) {
+                return;
+            }
             if action == "workspace.resume" {
                 rows.push(json!({"id":p.id}));
             } else if matches!(action, "workspace.sync" | "workspace.all")
                 && let Some(path) = p.path.to_str()
             {
-                rows.push(json!({"id":p.id,"path":path,"name":p.name}));
+                let mut obj = listing(prefs, p);
+                obj.insert("path".into(), json!(path));
+                rows.push(Value::Object(obj));
             }
+        };
+        for item in crate::tree::picker::ordered(prefs, None, true) {
+            if let crate::tree::picker::Node::Project(p) = item.node {
+                push_project(p);
+            }
+        }
+        for p in &prefs.projects {
+            push_project(p);
         }
         if !rows.is_empty() {
             result.projects = Some(Value::Array(rows))
@@ -676,6 +793,12 @@ fn project_exchange_never_serializes_launch_secrets() {
             .projects
             .is_none()
     );
+    // 自动同步只带已共享的项目，且不带目录。
+    prefs.order = vec![12, 13, 14];
+    let listed = shared_listing(&prefs, &[13, 14, 999]);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], 13);
+    assert!(listed[0].get("path").is_none());
     let scope = SyncScope::capture(&prefs, Some(13), "workspace.all").unwrap();
     let warning = scope.describe("demo", Language::Chinese);
     assert!(

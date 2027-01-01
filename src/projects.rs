@@ -16,8 +16,11 @@ pub struct Menu {
     pub(crate) tab: Option<crate::terminal_tabs::TabMenu>,
     pub(crate) files: Option<crate::files::FileMenu>,
     pub(crate) documents: Option<crate::files::DocumentMenu>,
+    pub(crate) remote: Option<crate::tree::RemoteMenu>,
     pub(crate) position: Point<Pixels>,
     colors: bool,
+    /// 远程菜单里展开的选项。
+    pub(crate) remote_open: Option<crate::tree::remote_edit::MenuOpen>,
     launch: Option<launch::Launcher>,
 }
 
@@ -31,8 +34,10 @@ impl Menu {
             tab: None,
             files: None,
             documents: None,
+            remote: None,
             position: Point::default(),
             colors: false,
+            remote_open: None,
             launch: None,
         }
     }
@@ -329,15 +334,21 @@ impl Workspace {
             tab: None,
             files: None,
             documents: None,
+            remote: None,
             position,
             colors: false,
+            remote_open: None,
             launch: None,
         });
         cx.notify();
     }
 
     pub fn menu_key(&mut self, key: &str, window: &gpui::Window, cx: &mut Context<Self>) {
-        if self.menu.as_ref().is_some_and(|m| m.tasks) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.tasks || m.remote.is_some())
+        {
             if key == "escape" {
                 self.menu = None;
                 cx.notify();

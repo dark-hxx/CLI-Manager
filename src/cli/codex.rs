@@ -367,6 +367,18 @@ fn catalog(home: &Path) -> Vec<Model> {
         .collect()
 }
 
+/// Parse a raw Codex `models_cache.json` payload without reading local disk.
+pub(crate) fn parse_models_json(raw: &str) -> Vec<Model> {
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    listed(&value)
+        .into_iter()
+        .filter(|model| seen.insert(model.id.clone()))
+        .collect()
+}
+
 /// 只列 CLI 自己会放进选择菜单的，按它的优先顺序。
 fn listed(value: &Value) -> Vec<Model> {
     let word = |value: &Value| {

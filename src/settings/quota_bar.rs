@@ -133,6 +133,10 @@ impl Workspace {
         }
         let tab = self.tab(self.current()?.focus?)?;
         let tool = tab.tool;
+        // 远程标签用的是对方电脑上的账号，不能拿本机额度顶替。
+        if tab.remote.is_some() {
+            return None;
+        }
         if !Target::supported(tool) {
             return None;
         }

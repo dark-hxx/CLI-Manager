@@ -134,12 +134,7 @@ impl Workspace {
     pub(crate) fn bar_height(&self) -> f32 {
         if self.page == Page::Desk
             && self.prefs.appearance.info_enabled
-            && (self.prefs.appearance.info_items().next().is_some()
-                || self
-                    .plugins
-                    .items
-                    .iter()
-                    .any(|item| item.has_shortcuts("statusBar")))
+            && self.prefs.appearance.info_items().next().is_some()
         {
             HEIGHT
         } else {
@@ -147,7 +142,7 @@ impl Workspace {
         }
     }
 
-    fn wants_daily(&self) -> bool {
+    pub(super) fn wants_daily(&self) -> bool {
         (self.page == Page::Desk
             && self.is_stats_open()
             && self.preferences.side_view == super::SideView::Stats
@@ -171,6 +166,8 @@ impl Workspace {
             let _ = sender.try_send(());
         }
         self.preferences.daily_wanted = wanted;
+        self.wake_remote_usage();
+        self.wake_remote_stats();
         self.wake_quota();
     }
 
@@ -261,6 +258,16 @@ impl Workspace {
                 }
             }
         }
+        self.usage_totals(sessions, &rows, report.partial)
+    }
+
+    /// 合计各模型并按本机价格表估算费用；没有记录时返回 `None`。
+    pub(super) fn usage_totals(
+        &self,
+        sessions: usize,
+        rows: &std::collections::BTreeMap<String, [u64; 4]>,
+        partial: bool,
+    ) -> Option<ProjectUsage> {
         if rows.is_empty() {
             return None;
         }
@@ -270,12 +277,12 @@ impl Workspace {
                 *slot = slot.saturating_add(*n);
             }
         }
-        let (cost, missing) = self.prefs.pricing.usage_cost(&rows);
+        let (cost, missing) = self.prefs.pricing.usage_cost(rows);
         Some(ProjectUsage {
             sessions,
             tokens,
             cost: cost.map_or_else(|| "—".into(), Pricing::format_usd_e14),
-            partial: report.partial || missing > 0,
+            partial: partial || missing > 0,
         })
     }
     fn daily_metric(&self, id: usize) -> (String, String) {
@@ -366,7 +373,23 @@ impl Workspace {
             return self.app_memory_item(colors, cx);
         }
         let stats = self.preferences.stats;
+        // 远程标签显示对方电脑的数字，读不到时留空，不用本机的顶替。
+        let remote = self.remote_metric(id);
         let (path, value, percent) = match id {
+            _ if let Some(metric) = &remote => {
+                let path = match id {
+                    6 => CPU,
+                    7 => RAM,
+                    11..=14 => RATES[id - 11],
+                    _ => self.info_meta(id).0,
+                };
+                let percent = metric.value.filter(|_| matches!(id, 6 | 7));
+                let value = match percent {
+                    Some(n) => Some(format!("{n}%")),
+                    None => metric.value.map(rate),
+                };
+                (path, value, percent)
+            }
             6 => (CPU, stats.cpu.map(|n| format!("{n}%")), stats.cpu),
             7 => (
                 RAM,
@@ -398,9 +421,24 @@ impl Workspace {
             _ => self.t("系统使用率", "System usage"),
         };
         let display = value.as_deref().unwrap_or("—");
-        let mut title = format!("{label} · {display}\n{hint}");
+        let mut title = match &remote {
+            Some(metric) => {
+                let host = self
+                    .remote_tab_host()
+                    .map_or("", |host| host.label.as_str());
+                let from = self.t("对方电脑", "Remote computer");
+                let mut title = format!("{label} · {display}\n{from}: {host}");
+                if let Some(note) = &metric.note {
+                    title.push('\n');
+                    title.push_str(note);
+                }
+                title
+            }
+            None => format!("{label} · {display}\n{hint}"),
+        };
         let mut pressure = percent.unwrap_or_default();
         if id == 7
+            && remote.is_none()
             && let Some((used, limit)) = stats.committed
         {
             let name = self.t("系统提交", "Committed");
@@ -446,7 +484,9 @@ impl Workspace {
             return self.quota_item(colors, p, cx);
         }
         let (value, tip) = match id {
-            15..=18 => self.daily_metric(id),
+            15..=18 => self
+                .remote_daily_metric(id)
+                .unwrap_or_else(|| self.daily_metric(id)),
             19 | 20 => {
                 let (running, waiting) = self.task_summary();
                 let n = if id == 19 { running } else { waiting.len() };
@@ -546,126 +586,6 @@ impl Workspace {
         Some(entry)
     }
 
-    fn plugin_status_item(
-        &self,
-        shortcut: crate::plugins::Shortcut,
-        limit: f32,
-        colors: BarColors,
-        p: Theme,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let active_op = self.plugins.active_component_for(&shortcut.plugin);
-        let enabled =
-            self.workspace_writable() && !self.plugins.busy && self.plugins.preview.is_none();
-        let clickable = enabled || (self.workspace_writable() && active_op.is_some());
-        let owner = shortcut.plugin.clone();
-        let (label, label_color, tip, max_width) = if let Some(op) = active_op {
-            let stats = op.progress.stats();
-            let stage = op.progress.stage();
-            let cancelled = op.progress.is_cancelled();
-            let short = if cancelled {
-                format!("{} · {}", shortcut.title, self.t("取消中", "Cancelling"))
-            } else if stage == "download" {
-                if let Some(total) = stats.total.filter(|&t| t > 0) {
-                    let pct = (stats.downloaded.saturating_mul(100) / total).min(100);
-                    format!("{} · {pct}%", shortcut.title)
-                } else if stats.downloaded > 0 {
-                    format!(
-                        "{} · {:.1}M",
-                        shortcut.title,
-                        stats.downloaded as f64 / 1_048_576.
-                    )
-                } else {
-                    format!("{} · {}", shortcut.title, self.t("下载中", "Downloading"))
-                }
-            } else {
-                let stage_short = match stage {
-                    "check_update" => self.t("检查中", "Checking"),
-                    "install" => self.t("安装中", "Installing"),
-                    "update" => self.t("更新中", "Updating"),
-                    "uninstall" => self.t("卸载中", "Removing"),
-                    "start" => self.t("启动中", "Starting"),
-                    "stop" => self.t("停止中", "Stopping"),
-                    "restart" => self.t("重启中", "Restarting"),
-                    _ => self.t("处理中", "Working"),
-                };
-                format!("{} · {stage_short}", shortcut.title)
-            };
-            let stage_full = if cancelled {
-                self.t("正在取消下载…", "Cancelling download…")
-            } else {
-                match stage {
-                    "check_update" => self.t("检查组件版本", "Checking for updates"),
-                    "download" => self.t("下载组件", "Downloading component"),
-                    "install" => self.t("校验并安装组件", "Verifying and installing component"),
-                    "update" => self.t("校验并更新组件", "Verifying and updating component"),
-                    "uninstall" => self.t("卸载组件 · 保留数据", "Removing component · Keeping data"),
-                    "start" => self.t("启动并检查监听", "Starting and checking listener"),
-                    "stop" => self.t("停止服务", "Stopping service"),
-                    "restart" => self.t("重启服务并核对会话", "Restarting and checking sessions"),
-                    _ => self.t("核对配置与会话", "Checking settings and sessions"),
-                }
-            };
-            let elapsed = op.started.elapsed().as_secs();
-            let mut detail = format!("{} · {stage_full} ({elapsed} s)", shortcut.title);
-            if stage == "download" && !cancelled && (stats.downloaded > 0 || stats.total.is_some()) {
-                let dl_mb = stats.downloaded as f64 / 1_048_576.;
-                if let Some(total) = stats.total.filter(|&t| t > 0) {
-                    let tot_mb = total as f64 / 1_048_576.;
-                    let pct = (stats.downloaded.saturating_mul(100) / total).min(100);
-                    detail.push_str(&format!("\n{dl_mb:.1} / {tot_mb:.1} MiB ({pct}%)"));
-                } else {
-                    detail.push_str(&format!("\n{dl_mb:.1} MiB"));
-                }
-                if stats.speed_bps > 0 {
-                    detail.push_str(&format!(" · {}", rate(stats.speed_bps)));
-                }
-            }
-            detail.push('\n');
-            detail.push_str(self.t(
-                "点击查看进度或取消",
-                "Click to view progress or cancel",
-            ));
-            (short, colors.accent, detail, limit.min(184.))
-        } else {
-            (
-                shortcut.title.clone(),
-                colors.value,
-                shortcut.status_tooltip(self.lang(), enabled),
-                limit.min(154.),
-            )
-        };
-        let has_active_op = active_op.is_some();
-        row()
-            .id(format!("plugin-status-{}", shortcut.plugin))
-            .on_mouse_down(
-                gpui::MouseButton::Right,
-                cx.listener(move |ui, e: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    if !has_active_op {
-                        ui.open_plugin_menu(&owner, e.position, cx);
-                    }
-                }),
-            )
-            .flex_none()
-            .h(px(20.))
-            .max_w(px(max_width))
-            .px(px(4.))
-            .gap(px(5.))
-            .rounded(px(4.))
-            .when(self.plugins.popup.is_none(), |el| el.tooltip(p.tip(tip)))
-            .child(p.home(shortcut.glyph, 13., colors.accent))
-            .child(text(label, 11.5, label_color).min_w_0().truncate())
-            .when(!clickable, |e| e.opacity(0.55))
-            .when(clickable, |e| {
-                e.cursor_pointer()
-                    .hover(move |s| s.bg(rgba(colors.foreground << 8 | 0x14)))
-                    .on_click(cx.listener(move |ui, _, _, cx| {
-                        ui.invoke_plugin(shortcut.clone(), cx);
-                    }))
-            })
-    }
-
     pub(crate) fn info_bar(&self, width: f32, cx: &Context<Self>) -> Div {
         // 提示卡与条目同属工作台外框，颜色一致。
         let p = self.frame_theme();
@@ -673,41 +593,12 @@ impl Workspace {
         let colors = BarColors::new(background, foreground);
         let order = &self.prefs.appearance;
         let compact = width < 755.;
-        let shortcuts = self.plugins.commands_at("statusBar", self.lang());
-        let has_plugins = !shortcuts.is_empty();
         let mut left = row()
             .flex_1()
             .min_w_0()
             .h_full()
             .overflow_hidden()
             .gap(px(if compact { 8. } else { 18. }))
-            .when(has_plugins, |el| {
-                let limit = (width * 0.24).clamp(56., 300.);
-                el.child(
-                    row()
-                        .id("plugin-status-strip")
-                        .flex_none()
-                        .max_w(px(limit))
-                        .h_full()
-                        .gap(px(5.))
-                        .track_scroll(&self.plugins.status_scroll)
-                        .overflow_x_scroll()
-                        .on_scroll(cx.listener(|ui, e: &gpui::ScrollEvent, _, cx| {
-                            let delta = e.delta.pixel_delta(px(28.));
-                            if delta.y.abs() > delta.x.abs() {
-                                let scroll = &ui.plugins.status_scroll;
-                                scroll.set_offset(gpui::point(scroll.offset().x + delta.y, px(0.)));
-                                cx.stop_propagation();
-                                cx.notify();
-                            }
-                        }))
-                        .children(
-                            shortcuts.into_iter().map(|s| {
-                                self.plugin_status_item(s, limit, colors, p, cx)
-                            }),
-                        ),
-                )
-            })
             .children(
                 order
                     .info_items()
@@ -794,9 +685,7 @@ impl Workspace {
             );
         }
         // Keep the token count visible even at minimum width with a wide project tree.
-        let max_metrics = if has_plugins && width < 557. {
-            ((width - 178.).max(0.) / 76.).floor() as usize
-        } else if width < 485. {
+        let max_metrics = if width < 485. {
             5
         } else if width < 557. {
             6

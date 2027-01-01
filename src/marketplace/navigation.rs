@@ -362,18 +362,17 @@ impl Workspace {
                         .map(|(index, &(_, glyph, zh, en))| {
                             let current = !install && selected == index;
                             let color = if current { p.accent } else { p.text };
-                            p.button(("plugin-option", index), "")
-                                .h(px(31.))
-                                .rounded(px(6.))
-                                .justify_start()
-                                .bg(if self.market.highlight == index {
-                                    rgb(p.active)
-                                } else {
-                                    gpui::transparent_black().into()
-                                })
+                            let candidate = self.market.highlight == index;
+                            option_row(("plugin-option", index), candidate, p)
                                 .child(icon(glyph, 15., color))
                                 .child(text(self.t(zh, en), 12., color).flex_1())
                                 .when(current, |d| d.child(icon(CHECK, 14., p.accent)))
+                                .on_mouse_move(cx.listener(move |ui, _, _, cx| {
+                                    if ui.market.highlight != index {
+                                        ui.market.highlight = index;
+                                        cx.notify();
+                                    }
+                                }))
                                 .on_click(cx.listener(move |ui, _, _, cx| {
                                     ui.choose_market_option(menu, index, cx);
                                     cx.notify();

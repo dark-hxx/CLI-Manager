@@ -359,6 +359,40 @@ impl Workspace {
                     "This requests termination. To disconnect instead, cancel and close the tab.")),
                 self.t("请求终止","Request termination"),
             ),
+            Confirm::TerminateRemoteSession { label, .. } => (
+                self.t("结束远端会话？", "Terminate remote session?"),
+                format!(
+                    "{label} · {}",
+                    self.t(
+                        "将请求被控端终止该持久 PTY 进程。如只需断开保留会话，请取消并关闭标签。",
+                        "This terminates the persistent remote PTY process. To disconnect and keep it alive, cancel and close the tab."
+                    )
+                ),
+                self.t("结束远端会话", "Terminate session"),
+            ),
+            Confirm::RemoveRemoteProject { label, .. } => (
+                self.t("移除远程项目？", "Remove remote project?"),
+                format!(
+                    "{label} · {}",
+                    self.t(
+                        "会从对方电脑的项目列表移除，不会删除磁盘文件。",
+                        "Removes it from the project list on the remote computer. Files on disk are kept.",
+                    )
+                ),
+                self.t("移除项目", "Remove project"),
+            ),
+            Confirm::RemoveRemoteFolder { path, .. } => (
+                self.t("解散远程目录？", "Remove remote folder?"),
+                format!(
+                    "{} · {}",
+                    path.join(" / "),
+                    self.t(
+                        "里面的项目和子目录移到上一级，磁盘文件不变。",
+                        "Its projects and subfolders move up one level. Files on disk are kept.",
+                    )
+                ),
+                self.t("解散目录", "Remove folder"),
+            ),
             Confirm::Quit if self.files.has_unsaved(None) => (
                 self.t("仍有文件未保存","Unsaved files"),
                 self.t("退出会丢弃所有未保存的文件草稿，并关闭活动终端。","Quitting discards unsaved file edits and closes running terminals.").to_owned(),
@@ -426,7 +460,10 @@ impl Workspace {
         let glyph = match action {
             Confirm::Reopen => TERMINAL,
             Confirm::LegacyImport(_) | Confirm::LegacyImportChooseDirectory => FOLDER,
-            Confirm::Quit | Confirm::StopFolder(..) | Confirm::TerminatePlugin(_) => STOP,
+            Confirm::Quit
+            | Confirm::StopFolder(..)
+            | Confirm::TerminatePlugin(_)
+            | Confirm::TerminateRemoteSession { .. } => STOP,
             Confirm::ProviderDefault(..) | Confirm::AgentHooks(_) => GEAR,
             Confirm::NativeHooks(_) if updating_hooks => GEAR,
             _ => TRASH,
@@ -960,6 +997,14 @@ impl Render for Workspace {
                     el.child(self.document_menu(documents, menu.position, p, cx))
                 } else if let Some(files) = &menu.files {
                     el.child(self.file_menu(files, menu.position, p, window.viewport_size(), cx))
+                } else if let Some(remote) = &menu.remote {
+                    el.child(self.remote_menu(
+                        remote,
+                        menu.position,
+                        p,
+                        f32::from(window.viewport_size().height),
+                        cx,
+                    ))
                 } else {
                     el.child(self.context_menu(
                         menu,

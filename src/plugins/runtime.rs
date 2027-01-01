@@ -13,8 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod bridge;
 #[cfg(windows)]
 pub(super) mod component;
+pub(crate) mod remote_terminal;
 pub(crate) mod terminal;
 #[cfg(test)]
 mod tests;
@@ -63,6 +65,8 @@ pub(super) struct Process {
     event_cursor: u64,
     last_activity: Option<&'static str>,
     terminals: Vec<std::sync::Weak<terminal::Writer>>,
+    remote_terminals: Vec<std::sync::Weak<remote_terminal::RemoteWriter>>,
+    bridge: Option<bridge::Bridge>,
     panel: Option<PanelGrant>,
     dashboard: bool,
 }
@@ -146,23 +150,91 @@ impl Process {
         Ok(stream)
     }
 
+    pub(super) fn open_remote_terminal(
+        &mut self,
+        req: remote_terminal::TerminalOpenReq,
+    ) -> Result<(
+        remote_terminal::RemoteStream,
+        remote_terminal::TerminalOpenResp,
+    )> {
+        ensure!(!self.exited(), "插件已停止 / Plugin stopped");
+        self.remote_terminals
+            .retain(|lease| lease.strong_count() != 0);
+        ensure!(
+            self.remote_terminals.len() < remote_terminal::MAX_REMOTE_TERMINALS,
+            "每个插件最多 24 个远程终端 / Remote terminal limit reached"
+        );
+        let bridge = self
+            .bridge
+            .as_ref()
+            .context("插件未启用远程桥接通道 / Plugin bridge not available")?
+            .clone();
+        let (stream, lease, resp) = remote_terminal::RemoteStream::open(&bridge, req)?;
+        self.remote_terminals.push(lease);
+        ensure!(!self.exited(), "插件已停止 / Plugin stopped");
+        Ok((stream, resp))
+    }
+
+    pub(super) fn bridge(&self) -> Option<&bridge::Bridge> {
+        self.bridge.as_ref()
+    }
+
     fn detach_terminals(&mut self) {
         for lease in &self.terminals {
             if let Some(writer) = lease.upgrade() {
                 writer.close(false);
             }
         }
+        for lease in &self.remote_terminals {
+            if let Some(writer) = lease.upgrade() {
+                writer.close(false);
+            }
+        }
+        if let Some(bridge) = self.bridge.take() {
+            bridge.close();
+        }
     }
 
+    #[cfg(test)]
     pub(super) fn start(
         executable: &Path,
         storage: &Path,
         id: &str,
         version: &str,
     ) -> Result<Self> {
+        Self::start_with_bridge(executable, storage, id, version, false)
+    }
+
+    pub(super) fn start_with_bridge(
+        executable: &Path,
+        storage: &Path,
+        id: &str,
+        version: &str,
+        enable_bridge: bool,
+    ) -> Result<Self> {
         let mut command = Self::command(executable, storage)?;
+        let bridge_accept = if enable_bridge {
+            let listener = bridge::Bridge::prepare(storage)?;
+            command
+                .env(bridge::ENV_ENDPOINT, listener.endpoint())
+                .env(bridge::ENV_TOKEN, listener.token_hex());
+            Some(listener)
+        } else {
+            None
+        };
         let (child, group) =
             Group::spawn(&mut command).context("无法启动插件进程 / Plugin launch failed")?;
+        let accept_rx = if let Some(listener) = bridge_accept {
+            let (tx, rx) = sync_channel(1);
+            thread::Builder::new()
+                .name("plugin-bridge-init".into())
+                .spawn(move || {
+                    let _ = tx.send(listener.accept(START_TIMEOUT));
+                })?;
+            Some(rx)
+        } else {
+            None
+        };
         let (requests, outbound) = sync_channel::<Vec<u8>>(1);
         let (inbound, responses) = sync_channel(1);
         // Own the process before any fallible setup so every early return kills and reaps it.
@@ -176,6 +248,8 @@ impl Process {
             last_activity: None,
             event_cursor: 0,
             terminals: Vec::new(),
+            remote_terminals: Vec::new(),
+            bridge: None,
             panel: None,
             dashboard: false,
         };
@@ -217,6 +291,12 @@ impl Process {
             result == identity,
             "插件身份、版本或协议版本不匹配 / Plugin identity or API version mismatch"
         );
+        if let Some(rx) = accept_rx {
+            let bridge = rx
+                .recv_timeout(START_TIMEOUT)
+                .context("插件桥接通道握手超时 / Plugin bridge handshake timed out")??;
+            process.bridge = Some(bridge);
+        }
         ensure!(
             !process.exited(),
             "插件在初始化后断开 / Plugin disconnected during initialization"
@@ -470,6 +550,10 @@ impl Process {
 
     pub(super) fn has_terminals(&self) -> bool {
         self.terminals.iter().any(|lease| lease.strong_count() != 0)
+            || self
+                .remote_terminals
+                .iter()
+                .any(|lease| lease.strong_count() != 0)
     }
 
     pub(super) fn stop(&mut self) -> Result<()> {
@@ -487,7 +571,7 @@ impl Process {
         // Uninstall can immediately follow a successful stop. On Windows the
         // executable must no longer be held by any terminal child at that point.
         let until = deadline + STOP_TIMEOUT;
-        while self.terminals.iter().any(|lease| lease.strong_count() != 0) {
+        while self.has_terminals() {
             ensure!(
                 Instant::now() < until,
                 "插件终端仍在退出 / Terminal process is still exiting"

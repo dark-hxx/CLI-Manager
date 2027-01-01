@@ -17,6 +17,8 @@ const FALLBACK: Duration = Duration::from_secs(15);
 pub(super) struct Monitor {
     active: bool,
     subscription: Option<Subscription>,
+    // 远程项目没有文件监听，Git 面板打开时定时读取。
+    remote_git: Option<(PathBuf, Task<()>)>,
 }
 
 struct Subscription {
@@ -136,9 +138,13 @@ impl Workspace {
         self.files.monitor.active
     }
 
-    fn watching_project(&self) -> Option<(u64, &Path)> {
+    fn watching_project(&self) -> Option<(u64, PathBuf)> {
         if !self.files.monitor.active || self.page != Page::Desk {
             return None;
+        }
+        if let Some(place) = self.remote_scope() {
+            let used = self.in_files() || self.has_file_tabs();
+            return (used && self.files_gate().is_none()).then(|| (0, place.path()));
         }
         let p = self.project()?;
         if p.ssh.is_some() || !p.path.is_absolute() {
@@ -146,11 +152,41 @@ impl Workspace {
         }
         let git = self.prefs.panel == Some(Panel::Git) && !self.prefs.workspace_layout.panel_hidden;
         (self.in_files() || git || self.has_file_tabs() || self.chat_footer_needs_git())
-            .then_some((p.id, p.path.as_path()))
+            .then(|| (p.id, p.path.clone()))
+    }
+
+    fn poll_remote_git(&mut self, cx: &mut Context<Self>) {
+        self.sync_git_scope(cx);
+        let root = self.polled_git_root().filter(|_| self.files.monitor.active);
+        if self.files.monitor.remote_git.as_ref().map(|(at, _)| at) == root.as_ref() {
+            return;
+        }
+        self.files.monitor.remote_git = root.map(|root| {
+            // 补上窗口在后台时错过的变化。
+            if !self.git.scanning() {
+                self.refresh_file_git(cx);
+            }
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(FALLBACK).await;
+                    if this
+                        .update(cx, |ui, cx| {
+                            ui.refresh_file_git(cx);
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            (root, task)
+        });
     }
 
     fn update_subscription(&mut self, cx: &mut Context<Self>) {
-        let Some((project, path)) = self.watching_project() else {
+        self.sync_file_scope(cx);
+        self.poll_remote_git(cx);
+        let Some((project, root)) = self.watching_project() else {
             self.files.monitor.subscription = None;
             return;
         };
@@ -159,11 +195,11 @@ impl Workspace {
             .monitor
             .subscription
             .as_ref()
-            .is_some_and(|s| s.project == project && s.root == path)
+            .is_some_and(|s| s.project == project && s.root == root)
         {
             return;
         }
-        let root = path.to_owned();
+        let watched = root.clone();
         let (wake, rx) = async_channel::bounded(1);
         let queue = Queue {
             changes: Default::default(),
@@ -175,6 +211,10 @@ impl Workspace {
             let sender = worker.clone();
             let (watcher, outside) = cx
                 .background_spawn(async move {
+                    // 远程项目没有文件监听，改为定时读取。
+                    if is_remote(&folder) {
+                        return (None, true);
+                    }
                     let watcher = subscribe(&folder, sender);
                     // Worktrees and subdirectories may have their Git metadata
                     // outside the selected project. Never follow a gitdir pointer here.
@@ -202,7 +242,7 @@ impl Workspace {
                     poll = Some(Self::poll_files(worker.clone(), true, cx));
                 }
                 let next = this.update(cx, |ui, cx| {
-                    if ui.watching_project() != Some((project, root.as_path())) {
+                    if ui.watching_project() != Some((project, root.clone())) {
                         return None;
                     }
                     Some(ui.plan_refresh(changes, cx))
@@ -212,7 +252,7 @@ impl Workspace {
                 let result = cx.background_spawn(async move { plan.read() }).await;
                 if this
                     .update(cx, |ui, cx| {
-                        if ui.watching_project() == Some((project, root.as_path())) {
+                        if ui.watching_project() == Some((project, root.clone())) {
                             ui.apply_refresh(result, cx);
                         }
                     })
@@ -225,7 +265,7 @@ impl Workspace {
         });
         self.files.monitor.subscription = Some(Subscription {
             project,
-            root: path.to_owned(),
+            root: watched,
             queue,
             _task: task,
         });
@@ -261,7 +301,7 @@ impl Workspace {
             self.defer_file_refresh();
         } else {
             self.load_files(cx);
-            self.refresh_file_git(cx);
+            self.refresh_local_git(cx);
         }
     }
 }

@@ -64,6 +64,8 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
             label: "Paste".into(),
             confirm: true,
             paste: true,
+            icon: None,
+            danger: false,
         }],
     };
     hello.show_panel(Some(1), &spec);
@@ -213,5 +215,92 @@ fn real_sidecar_handshake_ping_shutdown_errors_timeout_and_tree_reaping() -> Res
         assert!(Instant::now() < until, "plugin helper survived drop");
         thread::sleep(Duration::from_millis(10));
     }
+    Ok(())
+}
+
+#[test]
+fn bridge_stress_keeps_main_rpc_ping_fast_and_tracks_v2_terminals() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let executable = root
+        .path()
+        .join(format!("bridge demo{}", std::env::consts::EXE_SUFFIX));
+    let mut build = Command::new("rustc");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        build.creation_flags(0x0800_0000);
+    }
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/plugins/runtime/fixture.rs");
+    let status = build
+        .arg("--edition=2024")
+        .arg(fixture)
+        .arg("-o")
+        .arg(&executable)
+        .status()?;
+    ensure!(status.success(), "fixture compile failed");
+
+    let storage = root.path().join("bridge-stress");
+    fs::create_dir_all(&storage)?;
+    fs::write(storage.join("mode"), "bridge-stress")?;
+    let mut proc =
+        Process::start_with_bridge(&executable, &storage, "example.bridge", "1.0.0", true)?;
+    let bridge = proc.bridge().context("bridge missing")?.clone();
+
+    // AC-03: stream 10 x 1 MiB frames concurrently while main JSON-RPC ping stays < 50 ms.
+    let (stream, _) = bridge.open_stream(
+        "stress.burst",
+        json!({}),
+        bridge::BULK_WINDOW,
+        Duration::from_secs(2),
+    )?;
+    let receiver = thread::spawn(move || -> usize {
+        let mut total = 0usize;
+        while let Ok(bridge::StreamItem::Data { flags, payload }) = stream.recv() {
+            total += payload.len();
+            if flags & bridge::FLAG_END_STREAM != 0 {
+                break;
+            }
+        }
+        total
+    });
+    for _ in 0..8 {
+        let t0 = Instant::now();
+        proc.ping()?;
+        assert!(
+            t0.elapsed() < Duration::from_millis(50),
+            "ping exceeded 50ms under bridge stress: {:?}",
+            t0.elapsed()
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(receiver.join().unwrap(), 10 * 1024 * 1024);
+
+    // AC-06: v2 terminal is accounted for in has_terminals() / probe_due() and released on stop().
+    let (rstream, resp) = proc.open_remote_terminal(remote_terminal::TerminalOpenReq {
+        host_id: "host-a".into(),
+        remote_project_id: "proj-1".into(),
+        mode: remote_terminal::TerminalOpenMode::Spawn {
+            tool: "bash".into(),
+            resume_native_id: None,
+        },
+        cols: 100,
+        rows: 32,
+        read_only: false,
+    })?;
+    assert_eq!(resp.session_id, "s-1");
+    assert!(proc.has_terminals());
+    proc.last_response = Instant::now() - Duration::from_secs(20);
+    assert!(proc.probe_due().is_none());
+
+    let (session, _) = crate::terminal::Session::attach_remote_plugin(rstream, 200)?;
+    assert!(session.is_plugin() && session.is_remote_plugin());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while session.remote_consumed_seq() < 2 {
+        assert!(Instant::now() < deadline, "remote terminal output timeout");
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(session);
+    proc.stop()?;
+    assert!(!proc.has_terminals());
     Ok(())
 }

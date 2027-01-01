@@ -6,6 +6,7 @@
 mod antigravity;
 mod claude;
 mod codex;
+pub(crate) use codex::parse_models_json;
 pub(crate) mod entry;
 pub(crate) mod log;
 pub(crate) mod models;

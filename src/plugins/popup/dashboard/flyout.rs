@@ -142,11 +142,7 @@ impl Workspace {
             .when(reveal == Some(i), |d| {
                 d.child(reveal_target(model.scroll.clone()))
             })
-            .child(text(
-                "•••",
-                11.,
-                if focused { p.accent } else { p.sub },
-            ))
+            .child(text("•••", 11., if focused { p.accent } else { p.sub }))
             .when(!open, |d| {
                 d.tooltip(p.tip(self.t("更多操作", "More actions")))
             })
@@ -195,9 +191,10 @@ impl Workspace {
                     .take_while(|(_, r)| matches!(r.pick, Pick::MenuItem(_) | Pick::Option { .. }))
                     .map(|(i, r)| {
                         let selected = model.keyboard_nav && model.cursor == i;
-                        let danger = matches!(&r.pick, Pick::MenuItem(a) if is_danger_drawer_action(&a.id));
-                        let separator = danger && i > anchor + 1 &&
-                            !matches!(&model.rows[i - 1].pick, Pick::MenuItem(a) if is_danger_drawer_action(&a.id));
+                        let is_danger = |r: &Row| matches!(&r.pick, Pick::MenuItem(a) if a.danger || is_danger_drawer_action(&a.id));
+                        let danger = is_danger(r);
+                        let separator =
+                            danger && i > anchor + 1 && !is_danger(&model.rows[i - 1]);
                         row()
                             .id(("panel-action", i))
                             .relative()
@@ -235,7 +232,7 @@ impl Workspace {
                             }))
                     }),
             );
-        let height = if choice {
+        let height = if choice && !align_left {
             40.
         } else if align_left {
             32.

@@ -19,7 +19,7 @@ fn terminal(cols: u16, text: &str) -> (Geometry, Term<VoidListener>) {
 }
 
 fn link_at(term: &Term<VoidListener>, geo: &Geometry, pos: Point<Pixels>) -> Option<Link> {
-    at(term, geo, pos, Path::new(""), None)
+    at(term, geo, pos, Some(Path::new("")), None)
 }
 
 impl Link {
@@ -43,7 +43,7 @@ fn markdown_url_tracks_scrollback_and_excludes_punctuation() {
     assert_eq!(link.web(), "https://example.org/a_(b)?x=1#here");
     assert_eq!(link_at(&term, &geo, geo.pos(0, 1)), Some(link));
     assert_eq!(
-        highlight(&term, &geo, start, Path::new(""), None)
+        highlight(&term, &geo, start, Some(Path::new("")), None)
             .lines
             .len(),
         3
@@ -221,7 +221,7 @@ fn wrapped_paths_and_file_uris_are_clickable() {
         );
     }
     assert_eq!(
-        highlight(&term, &geo, geo.pos(5, 1), Path::new(""), None)
+        highlight(&term, &geo, geo.pos(5, 1), Some(Path::new("")), None)
             .lines
             .len(),
         2
@@ -234,6 +234,26 @@ fn wrapped_paths_and_file_uris_are_clickable() {
             single: None,
         }
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn output_from_another_machine_only_links_to_the_web() {
+    let (geo, term) = terminal(
+        40,
+        "F:\\src\\a.rs https://example.org/a\r\n\x1b]8;;file:///F:/b.rs\x07open\x1b]8;;\x07",
+    );
+    let remote = |col, row| at(&term, &geo, geo.pos(col, row), None, None);
+    assert!(link_at(&term, &geo, geo.pos(3, 0)).is_some());
+    assert!(link_at(&term, &geo, geo.pos(1, 1)).is_some());
+    assert_eq!(remote(3, 0), None);
+    assert_eq!(remote(1, 1), None);
+    assert!(
+        highlight(&term, &geo, geo.pos(3, 0), None, None)
+            .lines
+            .is_empty()
+    );
+    assert_eq!(remote(16, 0).unwrap().web(), "https://example.org/a");
 }
 
 #[cfg(windows)]
@@ -306,7 +326,7 @@ fn urls_broken_by_the_cli_are_joined_from_either_row() {
     }
     // 下划线跳过第二行的缩进。
     assert_eq!(
-        highlight(&term, &geo, geo.pos(4, 1), Path::new(""), None).lines,
+        highlight(&term, &geo, geo.pos(4, 1), Some(Path::new("")), None).lines,
         [geo.cells(33, 0, 68), geo.cells(4, 1, 36)]
     );
 }
@@ -319,7 +339,8 @@ fn rows_of_one_osc8_link_are_highlighted_together() {
         20,
         &format!("见 {}\r\n  {}\r\n  {other}", row("first"), row("rest")),
     );
-    let lines = |col, row| highlight(&term, &geo, geo.pos(col, row), Path::new(""), None).lines;
+    let lines =
+        |col, row| highlight(&term, &geo, geo.pos(col, row), Some(Path::new("")), None).lines;
     let both = [geo.cells(3, 0, 5), geo.cells(2, 1, 4)];
     assert_eq!(lines(4, 0), both);
     assert_eq!(lines(3, 1), both);
@@ -364,7 +385,7 @@ fn paths_broken_by_the_cli_keep_a_single_row_fallback() {
     let cwd = Path::new(r"F:\p");
     let pick = |cols, text: &str, col, row| {
         let (geo, term) = terminal(cols, text);
-        at(&term, &geo, geo.pos(col, row), cwd, None).map(|link| link.target)
+        at(&term, &geo, geo.pos(col, row), Some(cwd), None).map(|link| link.target)
     };
     let file = |path: &str, line, single: Option<&str>| {
         Some(Target::File {

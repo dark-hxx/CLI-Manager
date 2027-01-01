@@ -2,11 +2,13 @@
 use super::timeline::{self, Round, Row};
 use crate::{
     cli::log::{Body, Item, Log, Progress, Speed, Task, Told, Usage},
+    model::Tool,
+    remote::{LogDelta, RemoteLogBuffer, RemoteLogCursor},
     subagents::Source,
 };
 use std::{
     io::{self, Read, Seek, SeekFrom},
-    sync::Arc,
+    sync::{Arc, RwLock},
     time::SystemTime,
 };
 
@@ -17,8 +19,16 @@ const CHUNK: u64 = 4 * 1024 * 1024;
 /// 带大图的一行可能超过一轮的量，这时一次多读一些；再长就跳过。
 const LINE: u64 = 32 * 1024 * 1024;
 
+pub(super) enum LogSource {
+    Local(Source),
+    Remote {
+        tool: Tool,
+        buffer: Arc<RwLock<RemoteLogBuffer>>,
+    },
+}
+
 pub(super) struct Feed {
-    source: Source,
+    source: LogSource,
     log: Log,
     offset: u64,
     /// 文件身份与上次读完时的大小、时间，用来识别改写与截断。
@@ -26,6 +36,8 @@ pub(super) struct Feed {
     stamp: Option<(u64, SystemTime)>,
     /// 从中间开始读，或刚跳过超长行：下一个换行之前的都不要。
     skipping: bool,
+    remote_cursor: RemoteLogCursor,
+    remote_parent: String,
 }
 
 /// 一次读取后的只读快照，条目与旧快照共享。
@@ -86,17 +98,39 @@ impl Snapshot {
 impl Feed {
     pub(super) fn new(source: Source) -> Self {
         Self {
-            source,
+            source: LogSource::Local(source),
             log: Log::default(),
             offset: 0,
             file: None,
             stamp: None,
             skipping: false,
+            remote_cursor: RemoteLogCursor::default(),
+            remote_parent: String::new(),
         }
     }
 
-    pub(super) fn source(&self) -> &Source {
-        &self.source
+    pub(super) fn new_remote(tool: Tool, buffer: Arc<RwLock<RemoteLogBuffer>>) -> Self {
+        Self {
+            source: LogSource::Remote { tool, buffer },
+            log: Log::default(),
+            offset: 0,
+            file: None,
+            stamp: None,
+            skipping: false,
+            remote_cursor: RemoteLogCursor::default(),
+            remote_parent: String::new(),
+        }
+    }
+
+    pub(super) fn source(&self) -> Option<&Source> {
+        match &self.source {
+            LogSource::Local(s) => Some(s),
+            LogSource::Remote { .. } => None,
+        }
+    }
+
+    pub(super) fn is_same_remote(&self, target: &Arc<RwLock<RemoteLogBuffer>>) -> bool {
+        matches!(&self.source, LogSource::Remote { buffer, .. } if Arc::ptr_eq(buffer, target))
     }
 
     fn restart(&mut self, identity: (u64, u64), size: u64) {
@@ -110,10 +144,49 @@ impl Feed {
 
     /// 没有变化时返回 None。会话身份每次都由来源重新核对，不能只信上次的路径。
     pub(super) fn poll(&mut self, current: impl Fn() -> bool) -> io::Result<Option<Snapshot>> {
-        let mut file = self.source.open_log()?;
+        let (tool, parent, mut file, wsl) = match &self.source {
+            LogSource::Remote { tool, buffer } => {
+                let (tool, buffer) = (*tool, buffer.clone());
+                let delta = buffer
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .read_since(&mut self.remote_cursor, CHUNK as usize);
+                let more = match delta {
+                    LogDelta::Unchanged => return Ok(None),
+                    LogDelta::Reset {
+                        native_parent,
+                        truncated,
+                        lines,
+                        more,
+                    } => {
+                        self.log = Log::default();
+                        self.log.limited = truncated;
+                        self.skipping = false;
+                        self.remote_parent = native_parent;
+                        let parent = self.remote_parent.clone();
+                        self.consume_for(tool, &parent, &lines, &current)?;
+                        more
+                    }
+                    LogDelta::Append { lines, more } => {
+                        let parent = self.remote_parent.clone();
+                        self.consume_for(tool, &parent, &lines, &current)?;
+                        more
+                    }
+                };
+                if self.log.conflicted() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                self.log.trim();
+                return Ok(Some(self.snapshot(more)));
+            }
+            LogSource::Local(s) => {
+                let wsl = crate::wsl::unc(&s.file).is_some();
+                (s.tool, s.parent.clone(), s.open_log()?, wsl)
+            }
+        };
         let meta = file.metadata()?;
         let stamp = (meta.len(), meta.modified()?);
-        let identity = if crate::wsl::unc(&self.source.file).is_some() {
+        let identity = if wsl {
             (0, 0)
         } else {
             crate::files::text_buffer::identity(&file)?.0
@@ -135,7 +208,7 @@ impl Feed {
             file.read_to_end(&mut bytes)?;
             end += more;
         }
-        let used = self.consume(&bytes, &current)?;
+        let used = self.consume_for(tool, &parent, &bytes, &current)?;
         self.offset += used as u64;
         // 单行长得离谱：跳过它，等下一个换行。
         if used == 0 && (bytes.len() as u64 == LINE || self.skipping && bytes.len() as u64 == CHUNK)
@@ -154,7 +227,13 @@ impl Feed {
     }
 
     /// 返回已处理的字节数；最后没写完的半行留给下次。
-    fn consume(&mut self, bytes: &[u8], current: &impl Fn() -> bool) -> io::Result<usize> {
+    fn consume_for(
+        &mut self,
+        tool: Tool,
+        parent: &str,
+        bytes: &[u8],
+        current: &impl Fn() -> bool,
+    ) -> io::Result<usize> {
         let mut start = 0;
         for (count, end) in memchr::memchr_iter(b'\n', bytes).enumerate() {
             if count % 64 == 0 && !current() {
@@ -166,7 +245,7 @@ impl Feed {
                 continue;
             }
             let line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
-            self.log.read(self.source.tool, &self.source.parent, line);
+            self.log.read(tool, parent, line);
         }
         Ok(start)
     }
@@ -306,6 +385,110 @@ mod tests {
         let texts = texts(&last);
         assert_eq!(texts.last().map(String::as_str), Some("最后"));
         assert!(texts.len() < 230 && texts[0].starts_with(char::is_numeric));
+        Ok(())
+    }
+
+    #[test]
+    fn remote_buffer_matches_local_file_across_chunks_and_reset() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let cases = [
+            (
+                Tool::Codex,
+                format!(
+                    "{}\n{}\n{}\n",
+                    header(root.path()),
+                    message("user", "你好"),
+                    message("assistant", "世界")
+                ),
+            ),
+            (
+                Tool::Claude,
+                format!(
+                    "{}\n{}\n",
+                    json!({
+                        "type": "user",
+                        "sessionId": ID,
+                        "cwd": root.path(),
+                        "timestamp": "2026-12-28T01:00:00Z",
+                        "message": {"role": "user", "content": "问题"}
+                    }),
+                    json!({
+                        "type": "assistant",
+                        "sessionId": ID,
+                        "timestamp": "2026-12-28T01:00:01Z",
+                        "message": {
+                            "role": "assistant",
+                            "model": "claude-sonnet-4-5",
+                            "content": [{"type": "text", "text": "回答"}],
+                            "usage": {"input_tokens": 10, "output_tokens": 5}
+                        }
+                    })
+                ),
+            ),
+            (
+                Tool::Agy,
+                format!(
+                    "{}\n{}\n",
+                    json!({
+                        "type": "USER_INPUT",
+                        "status": "DONE",
+                        "step_index": 1,
+                        "text": "提问"
+                    }),
+                    json!({
+                        "type": "PLANNER_RESPONSE",
+                        "source": "MODEL",
+                        "status": "DONE",
+                        "step_index": 2,
+                        "model": "gemini-2.5-pro",
+                        "response": "回复",
+                        "usage": {"input_tokens": 8, "output_tokens": 4}
+                    })
+                ),
+            ),
+        ];
+
+        for (tool, content) in cases {
+            let file_path = match tool {
+                Tool::Codex => root.path().join(format!("rollout-{ID}.jsonl")),
+                Tool::Claude => root.path().join(format!("{ID}.jsonl")),
+                _ => root.path().join("transcript_full.jsonl"),
+            };
+            fs::write(&file_path, &content)?;
+            let src = Source {
+                tool,
+                root: root.path().to_owned(),
+                cwd: root.path().to_owned(),
+                parent: ID.into(),
+                file: file_path,
+            };
+            let mut local_feed = Feed::new(src);
+            let local_snap = local_feed.poll(|| true)?.unwrap();
+
+            let buf = Arc::new(RwLock::new(RemoteLogBuffer::new(tool)));
+            let mut remote_feed = Feed::new_remote(tool, buf.clone());
+            let mut parts = content.split_inclusive('\n');
+            let first_line = parts.next().unwrap().as_bytes();
+            buf.write()
+                .unwrap()
+                .push_reset(1, 0, ID.into(), false, first_line);
+            let _ = remote_feed.poll(|| true)?;
+            for line in parts {
+                buf.write().unwrap().push_append(1, false, line.as_bytes());
+                let _ = remote_feed.poll(|| true)?;
+            }
+            // Re-send as a RESET and confirm full parity again.
+            buf.write()
+                .unwrap()
+                .push_reset(2, 0, ID.into(), false, content.as_bytes());
+            let remote_snap = remote_feed.poll(|| true)?.unwrap();
+
+            assert_eq!(texts(&local_snap), texts(&remote_snap), "tool={tool:?}");
+            assert_eq!(local_snap.rounds.len(), remote_snap.rounds.len());
+            assert_eq!(local_snap.progress, remote_snap.progress);
+            assert_eq!(local_snap.usage, remote_snap.usage);
+            assert_eq!(local_snap.sent, remote_snap.sent);
+        }
         Ok(())
     }
 }

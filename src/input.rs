@@ -125,8 +125,8 @@ impl Workspace {
             return true;
         }
         let Some((path, folder)) = self
-            .project_id()
-            .and_then(|id| self.files.shortcut_target(id))
+            .work_scope()
+            .and_then(|(id, _)| self.files.shortcut_target(id))
         else {
             return false;
         };

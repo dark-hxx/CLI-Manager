@@ -37,6 +37,10 @@ pub(super) struct PanelAction {
     pub confirm: bool,
     #[serde(default)]
     pub paste: bool,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub danger: bool,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +61,8 @@ pub(super) struct Live {
 #[serde(deny_unknown_fields)]
 pub(super) struct Dashboard {
     pub sections: Vec<Section>,
+    #[serde(default)]
+    pub aligned: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +102,41 @@ pub(super) struct InfoRow {
     pub value: String,
     pub action: Option<String>,
     pub copy: bool,
+    #[serde(default)]
+    pub copy_value: Option<String>,
+    #[serde(default)]
+    pub inline: Vec<String>,
+    #[serde(default)]
+    pub status: Option<RowStatus>,
+}
+
+/// 带状态的行按“记录”排版：圆点加名称一行，说明另起一行。
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum RowStatus {
+    Online,
+    Busy,
+    Error,
+    Offline,
+}
+
+pub(super) fn valid_panel_icon(name: &str) -> bool {
+    matches!(
+        name,
+        "eye" | "eye-off" | "refresh" | "edit" | "folder" | "copy"
+    )
+}
+
+pub(super) fn panel_icon_asset(name: &str) -> Option<&'static str> {
+    match name {
+        "eye" => Some("Eye"),
+        "eye-off" => Some("EyeOff"),
+        "refresh" => Some("RefreshCw"),
+        "edit" => Some("Pencil"),
+        "folder" => Some("FolderPlus"),
+        "copy" => Some("Copy"),
+        _ => None,
+    }
 }
 
 impl Live {
@@ -106,26 +147,73 @@ impl Live {
 }
 
 impl Section {
-    fn valid_details(&self, actions: &[PanelAction]) -> bool {
-        let Some(details) = &self.details else {
-            return true;
-        };
+    fn valid_details(&self, actions: &[PanelAction], controls: &[Control]) -> bool {
         let mut used = std::collections::HashSet::new();
-        let mut action = |id: &String| {
-            self.items.contains(id)
-                && actions.iter().any(|a| a.id == *id)
-                && used.insert(id.clone())
-        };
-        details.menu.len() <= 10
-            && details.rows.len() <= 12
-            && details.menu.iter().all(&mut action)
-            && details.primary.as_ref().is_none_or(&mut action)
-            && details.rows.iter().all(|r| {
-                label(&r.label, 120)
-                    && label(&r.value, 256)
-                    && (!r.copy || r.action.is_none())
-                    && r.action.as_ref().is_none_or(&mut action)
-            })
+        if let Some(details) = &self.details {
+            let mut action = |id: &String| {
+                self.items.contains(id)
+                    && actions.iter().any(|a| a.id == *id)
+                    && used.insert(id.clone())
+            };
+            if !(details.menu.len() <= 10
+                && details.rows.len() <= 32
+                && details.menu.iter().all(&mut action)
+                && details.primary.as_ref().is_none_or(&mut action)
+                && details.rows.iter().all(|r| {
+                    let label_ok =
+                        label(&r.label, 120) || (r.label.is_empty() && !r.inline.is_empty());
+                    let copy_val_ok = r
+                        .copy_value
+                        .as_ref()
+                        .is_none_or(|v| r.copy && label(v, 256));
+                    label_ok
+                        && label(&r.value, 256)
+                        && (!r.copy || (r.action.is_none() && r.status.is_none()))
+                        && copy_val_ok
+                        && r.action.as_ref().is_none_or(&mut action)
+                }))
+            {
+                return false;
+            }
+            drop(action);
+            let mut inline_item = |id: &String| {
+                self.items.contains(id)
+                    && (actions.iter().any(|a| a.id == *id)
+                        || controls.iter().any(|c| match c {
+                            Control::Choice { id: cid, .. }
+                            | Control::Input { id: cid, .. }
+                            | Control::Toggle { id: cid, .. } => cid == id,
+                            _ => false,
+                        }))
+                    && used.insert(id.clone())
+            };
+            if !details
+                .rows
+                .iter()
+                .all(|r| r.inline.len() <= 4 && r.inline.iter().all(&mut inline_item))
+            {
+                return false;
+            }
+        }
+        // Validate Control::Input.beside references a unique Control::Toggle in the same section.
+        for id in &self.items {
+            if let Some(Control::Input {
+                beside: Some(tid), ..
+            }) = controls.iter().find(|c| match c {
+                Control::Input { id: cid, .. } => cid == id,
+                _ => false,
+            }) {
+                let ok = self.items.contains(tid)
+                    && controls
+                        .iter()
+                        .any(|c| matches!(c, Control::Toggle { id: cid, .. } if cid == tid))
+                    && used.insert(tid.clone());
+                if !ok {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -137,6 +225,7 @@ impl Dashboard {
         mut ids: std::collections::HashSet<String>,
         qr: bool,
         actions: &[PanelAction],
+        controls: &[Control],
     ) -> bool {
         (1..=12).contains(&self.sections.len())
             && self.sections.iter().filter(|s| s.qr).count() == usize::from(qr)
@@ -147,7 +236,7 @@ impl Dashboard {
                         || !s.body.is_empty()
                         || s.qr
                         || s.details.as_ref().is_some_and(|d| !d.rows.is_empty()))
-                    && s.valid_details(actions)
+                    && s.valid_details(actions, controls)
                     && s.items.iter().all(|id| ids.remove(id))
             })
             && ids.is_empty()
@@ -181,6 +270,16 @@ pub(super) enum Control {
         id: String,
         label: String,
         placeholder: String,
+        #[serde(default)]
+        value: String,
+        #[serde(default)]
+        note: String,
+        #[serde(default)]
+        icon: Option<String>,
+        #[serde(default)]
+        beside: Option<String>,
+        #[serde(default)]
+        masked: bool,
     },
 }
 
@@ -203,7 +302,7 @@ impl PanelSpec {
     fn valid(&self) -> bool {
         let layout = self.live.as_ref().and_then(|live| live.dashboard.as_ref());
         let (max_items, max_label) = if layout.is_some() {
-            (56, 180)
+            (200, 180)
         } else {
             (16, 120)
         };
@@ -213,10 +312,11 @@ impl PanelSpec {
             || !(self.body.is_empty() || label(&self.body.replace('\n', " "), 600))
             || self.qr.as_ref().is_some_and(|qr| !label(qr, 512))
             || self.actions.len() > max_items
-            || !self
-                .actions
-                .iter()
-                .all(|a| allow(&a.id) && label(&a.label, max_label))
+            || !self.actions.iter().all(|a| {
+                allow(&a.id)
+                    && label(&a.label, max_label)
+                    && a.icon.as_deref().is_none_or(valid_panel_icon)
+            })
         {
             return false;
         }
@@ -246,10 +346,19 @@ impl PanelSpec {
                     id,
                     label: s,
                     placeholder,
+                    value,
+                    note,
+                    icon,
+                    beside,
+                    ..
                 } => {
                     allow(id)
                         && label(s, 120)
                         && (placeholder.is_empty() || label(placeholder, 120))
+                        && (value.is_empty() || label(value, 256))
+                        && (note.is_empty() || label(note, 160))
+                        && icon.as_deref().is_none_or(valid_panel_icon)
+                        && beside.as_deref().is_none_or(|b| layout.is_some() && key(b))
                 }
                 Control::Choice {
                     id,
@@ -259,7 +368,7 @@ impl PanelSpec {
                 } => {
                     let mut values = std::collections::HashSet::new();
                     allow(id)
-                        && label(s, 120)
+                        && (label(s, 120) || (layout.is_some() && s.is_empty()))
                         && (1..=24).contains(&options.len())
                         && options.iter().all(|o| {
                             key(&o.value)
@@ -276,7 +385,7 @@ impl PanelSpec {
                 if let Some(poll) = &live.poll {
                     ids.remove(poll);
                 }
-                layout.valid(ids, self.qr.is_some(), &self.actions)
+                layout.valid(ids, self.qr.is_some(), &self.actions, &live.controls)
             })
     }
 }
@@ -495,4 +604,109 @@ fn live_controls_share_the_action_namespace_and_bound_the_choices() {
         *bad.pointer_mut(path).unwrap() = value;
         assert!(parse(bad).is_err(), "{path}");
     }
+}
+
+#[test]
+fn inline_and_beside_fields_validate_allowlists_and_uniqueness() {
+    use serde_json::json;
+    let parse = |p| decode(p, true, || unreachable!());
+    let valid = json!({
+        "service": "panel",
+        "title": "Dual",
+        "body": "",
+        "actions": [
+            {"id": "toggle_pw", "label": "Hide", "icon": "eye-off"},
+            {"id": "go", "label": "Connect"}
+        ],
+        "live": {
+            "controls": [
+                {"type": "choice", "id": "mode", "label": "", "selected": "a", "options": [{"value": "a", "label": "Temp"}]},
+                {"type": "input", "id": "edit_pw", "label": "Edit", "placeholder": "4-64", "icon": "edit", "value": "123456"},
+                {"type": "input", "id": "addr", "label": "Addr", "placeholder": "1.2.3.4:7420", "note": "default 7420", "beside": "ro", "masked": true},
+                {"type": "toggle", "id": "ro", "label": "View only", "on": false}
+            ],
+            "dashboard": {
+                "sections": [
+                    {
+                        "side": "left",
+                        "title": "Local",
+                        "items": ["mode", "toggle_pw", "edit_pw"],
+                        "details": {
+                            "rows": [{"label": "", "value": "••••••", "copy": true, "copy_value": "123456", "inline": ["mode", "toggle_pw", "edit_pw"]}],
+                            "menu": [], "primary": null, "project": false
+                        }
+                    },
+                    {
+                        "side": "right",
+                        "title": "Remote",
+                        "items": ["addr", "ro", "go"],
+                        "details": {"rows": [], "menu": [], "primary": "go", "project": false}
+                    }
+                ]
+            }
+        }
+    });
+    assert!(parse(valid.clone()).is_ok());
+    // Reject unknown icon name
+    let mut bad_icon = valid.clone();
+    bad_icon["actions"][0]["icon"] = json!("javascript");
+    assert!(parse(bad_icon).is_err());
+    // Reject copy_value when copy=false
+    let mut bad_copy = valid.clone();
+    bad_copy["live"]["dashboard"]["sections"][0]["details"]["rows"][0]["copy"] = json!(false);
+    assert!(parse(bad_copy).is_err());
+    // Reject duplicate inline reference
+    let mut bad_dup = valid.clone();
+    bad_dup["live"]["dashboard"]["sections"][0]["details"]["rows"][0]["inline"] =
+        json!(["mode", "mode"]);
+    assert!(parse(bad_dup).is_err());
+    // Reject beside pointing to non-toggle
+    let mut bad_beside = valid.clone();
+    bad_beside["live"]["controls"][2]["beside"] = json!("go");
+    assert!(parse(bad_beside).is_err());
+    // A record row takes a known status and never doubles as a copy box
+    let mut record = valid.clone();
+    record["live"]["dashboard"]["aligned"] = json!(true);
+    record["live"]["dashboard"]["sections"][1]["details"]["rows"] =
+        json!([{"label": "Laptop", "value": "Offline", "copy": false, "status": "offline"}]);
+    let Ok(Effect::Panel(spec)) = parse(record.clone()) else {
+        panic!("record row should be accepted");
+    };
+    let board = spec.live.unwrap().dashboard.unwrap();
+    assert!(board.aligned);
+    let row = &board.sections[1].details.as_ref().unwrap().rows[0];
+    assert_eq!(row.status, Some(RowStatus::Offline));
+    let row = "/live/dashboard/sections/1/details/rows/0";
+    for (field, value) in [("status", json!("away")), ("copy", json!(true))] {
+        let mut bad = record.clone();
+        bad.pointer_mut(row).unwrap()[field] = value;
+        assert!(parse(bad).is_err(), "{field}");
+    }
+    // A long record list stays within the limits; one more row does not
+    let records = |n: usize| {
+        let ids: Vec<_> = (0..n).map(|i| format!("name.{i}")).collect();
+        let mut panel = record.clone();
+        let live = &mut panel["live"];
+        live["controls"].as_array_mut().unwrap().extend(ids.iter().map(|id| {
+            json!({"type": "input", "id": id, "label": "Rename", "placeholder": "", "icon": "edit"})
+        }));
+        let section = &mut live["dashboard"]["sections"][1];
+        section["items"]
+            .as_array_mut()
+            .unwrap()
+            .extend(ids.iter().map(|id| json!(id)));
+        section["details"]["rows"] = ids
+            .iter()
+            .map(|id| {
+                json!({"label": "PC", "value": "Offline", "copy": false, "status": "offline", "inline": [id]})
+            })
+            .collect();
+        panel
+    };
+    assert!(parse(records(32)).is_ok());
+    assert!(parse(records(33)).is_err());
+    // Reject empty label when row has no inline controls
+    let mut bad_label = valid;
+    bad_label["live"]["dashboard"]["sections"][0]["details"]["rows"][0]["inline"] = json!([]);
+    assert!(parse(bad_label).is_err());
 }

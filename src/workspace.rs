@@ -47,6 +47,23 @@ pub enum Confirm {
     LegacyImportChooseDirectory,
     DiscardTask(u64),
     TerminatePlugin(u64),
+    TerminateRemoteSession {
+        plugin_id: String,
+        host_id: String,
+        session_id: String,
+        label: String,
+    },
+    RemoveRemoteProject {
+        plugin_id: String,
+        host_id: String,
+        project_id: String,
+        label: String,
+    },
+    RemoveRemoteFolder {
+        plugin_id: String,
+        host_id: String,
+        path: Vec<String>,
+    },
     Remove(u64),
     RemoveProvider(u64),
     RemoveFolder(u64),
@@ -82,10 +99,15 @@ pub struct Tab {
     pub(crate) paste: crate::input::PendingPaste,
     pub(crate) preview: crate::terminal_view::Preview,
     pub(crate) chat: crate::conversation::Chat,
+    pub(crate) remote: Option<crate::remote::RemoteTabMeta>,
 }
 impl Tab {
     pub(crate) fn is_plugin(&self) -> bool {
-        self.session().is_some_and(Session::is_plugin)
+        self.session().is_some_and(Session::is_plugin) || self.remote.is_some()
+    }
+
+    pub(crate) fn is_remote(&self) -> bool {
+        self.remote.is_some()
     }
 
     pub(crate) fn source(&self) -> Option<&crate::subagents::Source> {
@@ -258,6 +280,7 @@ pub struct Workspace {
     pub(crate) immersive: bool,
     pub(crate) tab_hover: crate::terminal_tabs::Hover,
     pub project_scroll: ScrollHandle,
+    pub(crate) remote_scroll: ScrollHandle,
     pub branch: Option<String>,
     pub picking: bool,
     writer: Option<Writer>,
@@ -268,6 +291,7 @@ pub struct Workspace {
     pub templates: crate::templates::Templates,
     pub sessions: crate::session_history::Sessions,
     pub(crate) agents: crate::subagents::Agents,
+    pub(crate) remote: crate::remote::RemoteRegistry,
     pub prices: crate::pricing::PriceEditor,
     pub backups: crate::backup::Backups,
     pub proxy_panel: Box<crate::connections::ProxyPanel>,
@@ -373,6 +397,7 @@ impl Workspace {
             templates: Default::default(),
             sessions: Default::default(),
             agents: Default::default(),
+            remote: Default::default(),
             prices: Default::default(),
             backups: Default::default(),
             proxy_panel: Default::default(),
@@ -407,6 +432,7 @@ impl Workspace {
             immersive: false,
             tab_hover: Default::default(),
             project_scroll: ScrollHandle::new(),
+            remote_scroll: ScrollHandle::new(),
             branch: None,
             picking: false,
         };
@@ -436,12 +462,14 @@ impl Workspace {
         ui.observe_project_files(window, cx);
         ui.start_stats(window, cx);
         ui.start_daily_usage(window, cx);
+        ui.start_remote_usage(window, cx);
+        ui.start_remote_stats(window, cx);
         ui.start_quota(window, cx);
         // 旧的对话模式插件随后就会移除，先存下从它带过来的设置。
         if adopted {
             ui.save();
         }
-        // Restore only declared actions, never start an executable on launch.
+        // Restore declared actions. Only enabled native plugins bundled with the app start on launch.
         ui.plugin_action(crate::plugins::Action::Refresh, cx);
         ui.start_linked_estimates(window, cx);
         ui
@@ -536,7 +564,7 @@ impl Workspace {
             .unwrap_or_else(|| self.project_shell())
     }
 
-    fn reload_project(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_project(&mut self, cx: &mut Context<Self>) {
         self.branch = None;
         if let Some(path) = self.project_dir().map(Path::to_owned) {
             self.read_branch(path, cx);
@@ -571,7 +599,8 @@ impl Workspace {
     }
     pub(crate) fn current(&self) -> Option<&crate::layout::Workspan> {
         let group = self.desktop.current()?;
-        (Some(self.tab(group.focus?)?.project) == self.project_id()).then_some(group)
+        let tab = self.tab(group.focus?)?;
+        shows_tab(tab.is_remote(), tab.project, self.project_id()).then_some(group)
     }
     pub fn tab(&self, id: u64) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.id == id)
@@ -771,6 +800,7 @@ impl Workspace {
         let Some(item) = self.prefs.project(project) else {
             return;
         };
+        self.remote.pinned = None;
         if !item.pinned {
             self.prefs.expand_ancestors(item.parent);
         }
@@ -779,7 +809,13 @@ impl Workspace {
             self.files.leave_pane();
         }
         self.prefs.last = Some(project);
-        if self.current().is_none() {
+        // 不能用 current() 判断：远程标签选中时它总有值，点本机项目就切不回来。
+        if self
+            .desktop
+            .focus()
+            .and_then(|id| self.tab(id))
+            .is_none_or(|t| t.project != project)
+        {
             let target = self
                 .desktop
                 .groups
@@ -828,6 +864,7 @@ impl Workspace {
         let Some(owner) = self.tab(id).map(|t| t.project) else {
             return;
         };
+        self.remote.pinned = None;
         let changed = self.desktop.focus() != Some(id);
         if changed {
             self.reset_input();
@@ -1012,8 +1049,151 @@ impl Workspace {
             paste: Default::default(),
             preview: Default::default(),
             chat: Default::default(),
+            remote: None,
         });
         id
+    }
+
+    pub(crate) fn open_remote_terminal(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        remote_project_id: String,
+        mode: crate::plugins::remote_terminal::TerminalOpenMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_remote_terminal_at(plugin_id, host_id, remote_project_id, mode, None, cx);
+    }
+
+    /// `split` 是并排的目标标签和是否向下分屏；目标已关闭时照常作为普通标签打开。
+    pub(crate) fn open_remote_terminal_at(
+        &mut self,
+        plugin_id: String,
+        host_id: String,
+        remote_project_id: String,
+        mode: crate::plugins::remote_terminal::TerminalOpenMode,
+        split: Option<(u64, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.len() >= 32 || self.restoring {
+            self.show(
+                self.t("终端标签已达上限 (32)", "Terminal tab limit reached (32)"),
+                cx,
+            );
+            return;
+        }
+        let Some(host) = self.remote.find_host(&plugin_id, &host_id).cloned() else {
+            return;
+        };
+        let Some(proj) = self
+            .remote
+            .find_project(&plugin_id, &host_id, &remote_project_id)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(host_arc) = self.plugins.shared_host() else {
+            self.show(self.t("远程插件未运行", "Remote plugin is not running"), cx);
+            return;
+        };
+        if self.page == Page::Settings {
+            self.leave_settings_for(None, cx);
+            if self.page != Page::Desk {
+                return;
+            }
+        }
+        let size = crate::terminal::Size::INITIAL;
+        let req = crate::plugins::remote_terminal::TerminalOpenReq {
+            host_id: host_id.clone(),
+            remote_project_id: remote_project_id.clone(),
+            mode,
+            cols: size.cols,
+            rows: size.rows,
+            read_only: false,
+        };
+        let plugin_c = plugin_id.clone();
+        let open = cx.background_spawn(async move {
+            let mut guard = host_arc
+                .lock()
+                .map_err(|_| anyhow::anyhow!("plugin host lock poisoned"))?;
+            guard.open_remote_terminal(&plugin_c, req)
+        });
+        cx.spawn(async move |view, cx| {
+            let result = open.await;
+            let _ = view.update(cx, |ui, cx| match result {
+                Ok((stream, resp)) => {
+                    let Ok((session, rx)) =
+                        Session::attach_remote_plugin(stream, ui.prefs.appearance.scrollback())
+                    else {
+                        ui.show(
+                            ui.t("无法连接远程终端", "Could not connect remote terminal"),
+                            cx,
+                        );
+                        return;
+                    };
+                    let tool = crate::remote::parse_remote_tool(&resp.tool);
+                    // Sentinel project id `0` guarantees no collision with local projects.
+                    let id = ui.insert_tab(0, tool, None, false, false);
+                    let tab = ui.tabs.last_mut().expect("inserted remote tab");
+                    tab.shell_label = format!("{} · {}", host.label, resp.tool);
+                    tab.title = Some(format!("{} ({})", proj.name, host.label));
+                    let log_buffer = std::sync::Arc::new(std::sync::RwLock::new(
+                        crate::remote::RemoteLogBuffer::new(tool),
+                    ));
+                    let session_id = resp.session_id.clone();
+                    let tool_name = resp.tool.clone();
+                    tab.remote = Some(crate::remote::RemoteTabMeta {
+                        plugin_id: plugin_id.clone(),
+                        host_id: host_id.clone(),
+                        host_label: host.label.clone(),
+                        remote_project_id: remote_project_id.clone(),
+                        project_name: proj.name.clone(),
+                        display_path: proj.display_path.clone(),
+                        os: host.os,
+                        session_id: resp.session_id,
+                        tool_name: resp.tool,
+                        git_branch: None,
+                        process_state: Default::default(),
+                        log_buffer: log_buffer.clone(),
+                        image_cache: std::sync::Arc::default(),
+                    });
+                    tab.process = Process::Open(Box::new(session));
+                    ui.reset_input();
+                    ui.desktop.add(id, ui.prefs.appearance.splits.workspans);
+                    ui.focus_tab(id, cx);
+                    if let Some((anchor, vertical)) = split {
+                        ui.pair_tabs(anchor, id, vertical, cx);
+                    }
+                    ui.follow_session(id, rx, cx);
+                    ui.fetch_remote_git_branch(
+                        id,
+                        plugin_id.clone(),
+                        host_id.clone(),
+                        remote_project_id.clone(),
+                        cx,
+                    );
+                    if matches!(
+                        tool,
+                        crate::model::Tool::Claude
+                            | crate::model::Tool::Codex
+                            | crate::model::Tool::Agy
+                    ) {
+                        ui.start_remote_log_stream(
+                            id,
+                            plugin_id.clone(),
+                            host_id.clone(),
+                            session_id,
+                            tool_name,
+                            log_buffer.clone(),
+                            cx,
+                        );
+                        ui.watch_remote_agents(id, tool, log_buffer);
+                    }
+                }
+                Err(err) => ui.show(format!("{err:#}"), cx),
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn open_plugin_terminal(
@@ -1269,8 +1449,10 @@ impl Workspace {
                                     && ui.editor.is_none()
                                 {
                                     ui.select_tab(next, cx);
-                                } else {
-                                    ui.prefs.last = ui.tab(next).map(|t| t.project);
+                                } else if let Some(proj) =
+                                    ui.tab(next).filter(|t| !t.is_remote()).map(|t| t.project)
+                                {
+                                    ui.prefs.last = Some(proj);
                                 }
                             }
                             ui.show(message, cx);
@@ -1445,6 +1627,37 @@ impl Workspace {
                     session.terminate_plugin();
                 }
             }
+            Some(Confirm::TerminateRemoteSession {
+                plugin_id,
+                host_id,
+                session_id,
+                ..
+            }) => {
+                self.remote_terminate_session(plugin_id, host_id, session_id, cx);
+            }
+            Some(Confirm::RemoveRemoteProject {
+                plugin_id,
+                host_id,
+                project_id,
+                ..
+            }) => self.remote_edit_call(
+                &plugin_id,
+                &host_id,
+                "project.remove",
+                serde_json::json!({ "remoteProjectId": project_id }),
+                cx,
+            ),
+            Some(Confirm::RemoveRemoteFolder {
+                plugin_id,
+                host_id,
+                path,
+            }) => self.remote_edit_call(
+                &plugin_id,
+                &host_id,
+                "project.folder.remove",
+                serde_json::json!({ "path": path }),
+                cx,
+            ),
             Some(Confirm::Quit) => {
                 self.quit_with_snapshot(window, false, cx);
             }
@@ -1454,25 +1667,7 @@ impl Workspace {
                 }
             }
             Some(Confirm::Reopen) => unreachable!(),
-            Some(Confirm::Remove(id)) => {
-                let current = self.project_id() == Some(id);
-                for tab in self.tabs.iter().filter(|t| t.project == id) {
-                    self.desktop.remove(tab.id);
-                    self.agents.close(tab.id);
-                }
-                self.tabs.retain(|tab| tab.project != id);
-                self.templates.drop_project(id);
-                self.selected.remove(&id);
-                self.catalog.clear_target();
-                self.files.discard_project(id);
-                self.prefs.remove(id);
-                if current && let Some(next) = self.desktop.focus() {
-                    self.select_tab(next, cx);
-                } else if current {
-                    self.reload_project(cx);
-                }
-                self.save();
-            }
+            Some(Confirm::Remove(id)) => self.remove_project(id, cx),
             Some(Confirm::RemoveFolder(id)) => {
                 self.prefs.remove_folder(id);
                 self.save();
@@ -1501,6 +1696,27 @@ impl Workspace {
             Some(Confirm::AgentHooks(plan)) => self.apply_agent_hooks(*plan, cx),
             _ => {}
         }
+    }
+
+    /// 移除项目记录并关闭它的标签，不动磁盘文件。
+    pub(crate) fn remove_project(&mut self, id: u64, cx: &mut Context<Self>) {
+        let current = self.project_id() == Some(id);
+        for tab in self.tabs.iter().filter(|t| t.project == id) {
+            self.desktop.remove(tab.id);
+            self.agents.close(tab.id);
+        }
+        self.tabs.retain(|tab| tab.project != id);
+        self.templates.drop_project(id);
+        self.selected.remove(&id);
+        self.catalog.clear_target();
+        self.files.discard_project(id);
+        self.prefs.remove(id);
+        if current && let Some(next) = self.desktop.focus() {
+            self.select_tab(next, cx);
+        } else if current {
+            self.reload_project(cx);
+        }
+        self.save();
     }
 
     pub fn zoom(&mut self, delta: i8, cx: &mut Context<Self>) {
@@ -1645,9 +1861,24 @@ fn git_head(dir: &Path) -> Option<String> {
     }
 }
 
+/// 远程标签不属于任何本机项目，选中后直接显示；本机标签须与侧栏所选项目一致。
+fn shows_tab(remote: bool, owner: u64, project: Option<u64>) -> bool {
+    remote || Some(owner) == project
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_tab_shows_without_a_matching_local_project() {
+        // 远程标签的项目号固定为 0，侧栏此时仍停在某个本机项目上，或一个项目都没有。
+        assert!(shows_tab(true, 0, Some(42)));
+        assert!(shows_tab(true, 0, None));
+        assert!(shows_tab(false, 42, Some(42)));
+        assert!(!shows_tab(false, 42, Some(7)));
+        assert!(!shows_tab(false, 42, None));
+    }
 
     #[test]
     fn reads_normal_and_linked_worktree_heads() -> anyhow::Result<()> {

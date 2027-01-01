@@ -3,7 +3,7 @@
 mod flyout;
 use super::{Control, Pick, Popup, Row, Workspace, panel::qr_view};
 use crate::{
-    plugins::services::{Dashboard, Section, Side},
+    plugins::services::{Dashboard, RowStatus, Section, Side},
     style::*,
 };
 use gpui::{
@@ -14,12 +14,13 @@ use std::cell::Cell;
 
 pub(super) struct Board {
     sections: Vec<Section>,
+    aligned: bool,
     reveal: Cell<Option<usize>>,
     menu_scroll: ScrollHandle,
 }
 
 impl Row {
-    fn item(&self) -> Option<&str> {
+    pub(super) fn item(&self) -> Option<&str> {
         match &self.pick {
             Pick::Panel(a) => Some(&a.id),
             Pick::More(actions) => actions.first().map(|a| a.id.as_str()),
@@ -36,6 +37,21 @@ impl Row {
 }
 
 impl Board {
+    /// 控件所在记录行的名称和内容。行内编号只是序号，刷新后可能换成另一条记录。
+    pub(super) fn record(&self, id: &str) -> Option<(&str, &str)> {
+        self.sections
+            .iter()
+            .filter_map(|s| s.details.as_ref())
+            .flat_map(|d| &d.rows)
+            .find(|row| row.action.as_deref() == Some(id) || row.inline.iter().any(|i| i == id))
+            .map(|row| (row.label.as_str(), row.value.as_str()))
+    }
+
+    /// 常驻表单里的字段。信息行和记录行里的输入框提交后立即生效，不算在内。
+    pub(super) fn is_form(&self, id: &str) -> bool {
+        self.record(id).is_none()
+    }
+
     pub(super) fn reveal(&self, i: usize) {
         self.reveal.set(Some(i))
     }
@@ -101,6 +117,7 @@ impl Popup {
             .unwrap_or(0);
         self.dashboard = Some(Board {
             sections: layout.sections,
+            aligned: layout.aligned,
             reveal: Default::default(),
             menu_scroll: Default::default(),
         });
@@ -237,7 +254,10 @@ impl Workspace {
                 "download" => self.t("正在下载组件", "Downloading component"),
                 "install" => self.t("正在校验并安装组件", "Verifying and installing component"),
                 "update" => self.t("正在校验并更新组件", "Verifying and updating component"),
-                "uninstall" => self.t("正在卸载组件 · 保留数据", "Removing component · Keeping data"),
+                "uninstall" => self.t(
+                    "正在卸载组件 · 保留数据",
+                    "Removing component · Keeping data",
+                ),
                 "start" => self.t("正在启动并检查监听", "Starting and checking listener"),
                 "stop" => self.t("正在停止服务", "Stopping service"),
                 "restart" => self.t("正在重启服务并核对会话", "Restarting and checking sessions"),
@@ -255,7 +275,13 @@ impl Workspace {
                 .rounded_full()
                 .overflow_hidden()
                 .bg(rgb(crate::settings::mix(p.panel, p.text, 12)))
-                .child(div().h_full().rounded_full().bg(rgb(p.accent)).w(relative(ratio)))
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(p.accent))
+                        .w(relative(ratio)),
+                )
         } else {
             let phase = (op.started.elapsed().as_millis() % 1600) as f32 / 1600.;
             let offset = if phase < 0.5 {
@@ -380,7 +406,7 @@ impl Workspace {
         size: Size<Pixels>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let width = (size.width - px(30.)).max(px(120.)).min(px(978.));
+        let width = (size.width - px(30.)).max(px(120.)).min(px(860.));
         let dual = width >= px(760.)
             && [Side::Left, Side::Right]
                 .iter()
@@ -471,7 +497,12 @@ impl Workspace {
                     .border_color(rgb(crate::settings::mix(p.panel, p.accent, 26)))
                     .bg(rgb(crate::settings::mix(p.panel, p.accent, 8)))
                     .child(icon("Info", 15., p.accent))
-                    .child(text(msg, 12.5, p.text).flex_1().min_w_0().whitespace_normal()),
+                    .child(
+                        text(msg, 12.5, p.text)
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal(),
+                    ),
             )
         } else if let Some(notice_text) = notice {
             let error = is_error_notice(&notice_text);
@@ -489,10 +520,7 @@ impl Workspace {
                     .border_1()
                     .border_color(rgb(crate::settings::mix(p.panel, tone, 28)))
                     .bg(rgb(crate::settings::mix(p.panel, tone, 8)))
-                    .child(
-                        icon(if error { "CircleAlert" } else { "Info" }, 15., tone)
-                            .mt(px(2.)),
-                    )
+                    .child(icon(if error { "CircleAlert" } else { "Info" }, 15., tone).mt(px(2.)))
                     .child(
                         div()
                             .id("dashboard-notice-body")
@@ -514,7 +542,7 @@ impl Workspace {
         let cards = |side: Side| {
             col()
                 .min_w_0()
-                .gap(px(10.))
+                .gap(px(12.))
                 .when_else(dual, |c| c.flex_1(), |c| c.w_full().flex_none())
                 .children(
                     board
@@ -525,7 +553,32 @@ impl Workspace {
                         .map(|(index, s)| self.dashboard_section(model, s, index, p, reveal, cx)),
                 )
         };
-        let content = if dual { row().items_start() } else { col() };
+        let content = if dual && board.aligned {
+            // 同序的左右两张卡片放进同一行，高的一张决定行高，下面的卡片也随之对齐。
+            let on = |side| board.sections.iter().filter(move |s| s.side == side);
+            let rows = on(Side::Left).count().max(on(Side::Right).count());
+            col().children((0..rows).map(|index| {
+                row().flex_none().items_stretch().gap(px(14.)).children(
+                    [Side::Left, Side::Right].map(|side| {
+                        on(side)
+                            .nth(index)
+                            .map_or_else(div, |s| {
+                                self.dashboard_section(model, s, index, p, reveal, cx)
+                            })
+                            .flex_1()
+                            .min_w_0()
+                    }),
+                )
+            }))
+        } else {
+            let content = if dual { row().items_start() } else { col() };
+            content.children(
+                [Side::Left, Side::Right]
+                    .into_iter()
+                    .filter(|side| board.sections.iter().any(|s| s.side == *side))
+                    .map(cards),
+            )
+        };
         let body_busy = model.live.busy || active_op.is_some() || model.progress.is_some();
         let scroll = col()
             .id("plugin-dashboard-body")
@@ -538,16 +591,10 @@ impl Workspace {
                 content
                     .w_full()
                     .flex_none()
-                    .px(px(14.))
-                    .pb(px(14.))
+                    .px(px(18.))
+                    .pb(px(18.))
                     .pt(px(4.))
-                    .gap(px(10.))
-                    .children(
-                        [Side::Left, Side::Right]
-                            .into_iter()
-                            .filter(|side| board.sections.iter().any(|s| s.side == *side))
-                            .map(cards),
-                    ),
+                    .gap(px(14.)),
             );
         let floating_open = model.menu_items().is_some();
         let dialog = p
@@ -734,6 +781,173 @@ impl Workspace {
             .child(modal)
     }
 
+    fn inline_trigger(
+        &self,
+        model: &Popup,
+        target_id: &str,
+        p: Theme,
+        reveal: Option<usize>,
+        cx: &Context<Self>,
+    ) -> Option<(bool, AnyElement)> {
+        let index = model
+            .rows
+            .iter()
+            .position(|r| r.item() == Some(target_id))?;
+        let row_item = &model.rows[index];
+        let is_open_choice = matches!(row_item.pick, Pick::Field(Control::Choice { .. }))
+            && model
+                .rows
+                .get(index + 1)
+                .is_some_and(|r| matches!(r.pick, Pick::Option { .. }));
+        match &row_item.pick {
+            Pick::Panel(action) => {
+                let icon_asset = action
+                    .icon
+                    .as_deref()
+                    .and_then(crate::plugins::services::panel_icon_asset);
+                let el = if let Some(asset) = icon_asset {
+                    row()
+                        .id(("inline-icon", index))
+                        .flex_none()
+                        .size(px(26.))
+                        .justify_center()
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)))
+                        .tooltip(p.tip(action.label.clone()))
+                        .child(icon(asset, 14.5, p.sub))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            cx.stop_propagation();
+                            ui.click_plugin_row(index, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    let fg = if action.danger { p.red } else { p.blue };
+                    row()
+                        .id(("inline-link", index))
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(6.))
+                        .items_center()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)))
+                        .child(text(&action.label, 12.5, fg))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            cx.stop_propagation();
+                            ui.click_plugin_row(index, cx);
+                        }))
+                        .into_any_element()
+                };
+                Some((icon_asset.is_none(), el))
+            }
+            Pick::Field(Control::Choice {
+                label,
+                selected,
+                options,
+                ..
+            }) => {
+                let display = if label.is_empty() {
+                    options
+                        .iter()
+                        .find(|o| o.value == *selected)
+                        .map(|o| o.label.clone())
+                        .unwrap_or_default()
+                } else {
+                    label.clone()
+                };
+                let fg = if label.is_empty() { p.text } else { p.blue };
+                let el = row()
+                    .id(("inline-choice", index))
+                    .relative()
+                    .flex_none()
+                    .h(px(24.))
+                    .px(px(if label.is_empty() { 4. } else { 6. }))
+                    .gap(px(3.))
+                    .items_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(is_open_choice, |d| d.bg(rgb(p.hover)))
+                    .hover(move |d| d.bg(rgb(p.hover)))
+                    .child(text(display, 12.5, fg).font_weight(if label.is_empty() {
+                        gpui::FontWeight::MEDIUM
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    }))
+                    .when(label.is_empty(), |d| d.child(icon(DOWN, 13., p.sub)))
+                    .when(is_open_choice, |d| {
+                        d.child(self.menu_actions(model, index, true, p, reveal, cx))
+                    })
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        cx.stop_propagation();
+                        ui.click_plugin_row(index, cx);
+                    }))
+                    .into_any_element();
+                Some((true, el))
+            }
+            Pick::Field(Control::Input {
+                label, icon: ico, ..
+            }) => {
+                let icon_asset = ico
+                    .as_deref()
+                    .and_then(crate::plugins::services::panel_icon_asset);
+                let el = if let Some(asset) = icon_asset {
+                    row()
+                        .id(("inline-input-icon", index))
+                        .flex_none()
+                        .size(px(26.))
+                        .justify_center()
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)))
+                        .tooltip(p.tip(label.clone()))
+                        .child(icon(asset, 14.5, p.sub))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            cx.stop_propagation();
+                            ui.click_plugin_row(index, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    row()
+                        .id(("inline-input-link", index))
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(6.))
+                        .items_center()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(rgb(p.hover)))
+                        .child(text(label, 12.5, p.blue))
+                        .on_click(cx.listener(move |ui, _, _, cx| {
+                            cx.stop_propagation();
+                            ui.click_plugin_row(index, cx);
+                        }))
+                        .into_any_element()
+                };
+                Some((icon_asset.is_none(), el))
+            }
+            Pick::Field(Control::Toggle { label, on, .. }) => {
+                let el = row()
+                    .id(("inline-toggle", index))
+                    .flex_none()
+                    .gap(px(6.))
+                    .items_center()
+                    .cursor_pointer()
+                    .child(text(label, 12., p.sub))
+                    .child(self.switch_view(("inline-switch", index), *on, p))
+                    .on_click(cx.listener(move |ui, _, _, cx| {
+                        cx.stop_propagation();
+                        ui.click_plugin_row(index, cx);
+                    }))
+                    .into_any_element();
+                Some((false, el))
+            }
+            _ => None,
+        }
+    }
+
     fn dashboard_summary(
         &self,
         model: &Popup,
@@ -757,37 +971,43 @@ impl Workspace {
             .min_w_0()
             .border_1()
             .border_color(p.menu_border())
-            .rounded(px(12.))
-            .p(px(15.))
-            .gap(px(10.))
+            .rounded(px(14.))
+            .p(px(18.))
+            .gap(px(12.))
             .bg(rgb(p.panel))
             .child(
-                row()
-                    .gap(px(8.))
+                col()
                     .flex_none()
-                    .child(div().w(px(3.)).h(px(13.)).rounded_full().bg(rgb(
-                        if section.side == Side::Left {
-                            p.accent
-                        } else {
-                            p.blue
-                        },
-                    )))
+                    .gap(px(3.))
                     .child(
-                        text(&section.title, 13.5, p.text)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
+                        row()
+                            .gap(px(8.))
+                            .flex_none()
+                            .items_center()
+                            .child(
+                                text(&section.title, 16.5, p.text)
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .when_some(header_menu, |d, i| {
+                                d.child(self.card_menu_trigger(model, i, false, p, reveal, cx))
+                            })
+                            .when_some(remaining, |d, s| {
+                                d.child(if s == 0 {
+                                    text(self.t("已过期", "Expired"), 12., p.red)
+                                } else {
+                                    text(format!("{:02}:{:02}", s / 60, s % 60), 12., p.accent)
+                                })
+                            }),
                     )
-                    .when_some(header_menu, |d, i| {
-                        d.child(self.card_menu_trigger(model, i, false, p, reveal, cx))
-                    })
-                    .when_some(remaining, |d, s| {
-                        d.child(if s == 0 {
-                            text(self.t("已过期", "Expired"), 12., p.red)
-                        } else {
-                            text(format!("{:02}:{:02}", s / 60, s % 60), 12., p.accent)
-                        })
+                    .when(!section.body.is_empty(), |c| {
+                        c.child(
+                            text(&section.body, 12.5, p.sub)
+                                .line_height(px(18.))
+                                .whitespace_normal(),
+                        )
                     }),
             );
         if let Some(details) = details {
@@ -805,53 +1025,265 @@ impl Workspace {
             for (n, info) in details.rows.iter().enumerate() {
                 let anchor = info.action.as_ref().and_then(menu_at);
                 let value = info.value.clone();
+                let copy_payload = info.copy_value.clone().unwrap_or_else(|| value.clone());
                 let key = format!(
                     "panel-info-{}-{section_index}-{n}",
                     section.side == Side::Left
                 );
-                let line = row()
-                    .flex_none()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .min_h(px(24.))
-                    .child(
-                        text(&info.label, 12.5, p.sub)
+                let line = if info.copy {
+                    let mut left_items: Vec<AnyElement> = Vec::new();
+                    let mut right_items: Vec<AnyElement> = Vec::new();
+                    let mut open_choice = false;
+                    let mut editing_input: Option<(usize, &crate::find::Line, String)> = None;
+                    for id in &info.inline {
+                        if let Some(idx) = model.rows.iter().position(|r| r.item() == Some(id)) {
+                            if let Pick::Field(Control::Choice { .. }) = &model.rows[idx].pick
+                                && model
+                                    .rows
+                                    .get(idx + 1)
+                                    .is_some_and(|r| matches!(r.pick, Pick::Option { .. }))
+                            {
+                                open_choice = true;
+                            }
+                            if let Pick::Field(Control::Input { placeholder, .. }) =
+                                &model.rows[idx].pick
+                                && let Some((_, line)) =
+                                    model.live.editor.as_ref().filter(|(ei, _)| *ei == idx)
+                            {
+                                editing_input = Some((idx, line, placeholder.clone()));
+                            }
+                        }
+                        if let Some((is_left, el)) = self.inline_trigger(model, id, p, reveal, cx) {
+                            if is_left {
+                                left_items.push(el);
+                            } else {
+                                right_items.push(el);
+                            }
+                        }
+                    }
+                    let header = row()
+                        .flex_none()
+                        .min_w_0()
+                        .min_h(px(24.))
+                        .items_center()
+                        .gap(px(4.))
+                        .when(!info.label.is_empty(), |r| {
+                            r.child(
+                                text(&info.label, 12.5, p.sub)
+                                    .mr(px(4.))
+                                    .flex_none()
+                                    .id(format!("{key}-label"))
+                                    .tooltip(p.tip(info.label.clone())),
+                            )
+                        })
+                        .children(left_items)
+                        .child(row().flex_1())
+                        .children(right_items);
+                    let box_row = if let Some((ei, eline, placeholder)) = editing_input {
+                        row()
+                            .flex_none()
+                            .w_full()
+                            .h(px(44.))
+                            .px(px(10.))
+                            .gap(px(8.))
+                            .items_center()
+                            .rounded(px(10.))
+                            .bg(rgb(p.panel))
+                            .border_1()
+                            .border_color(rgb(p.blue))
+                            .child(self.text_input(self.line_input(eline, &placeholder), p, cx))
+                            .child(
+                                p.primary(("inline-submit", ei))
+                                    .h(px(28.))
+                                    .px(px(11.))
+                                    .rounded(px(7.))
+                                    .child(self.t("确定", "OK"))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        cx.stop_propagation();
+                                        ui.click_plugin_row(ei, cx);
+                                    })),
+                            )
+                            .into_any_element()
+                    } else {
+                        row()
+                            .flex_none()
                             .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .id(format!("{key}-label"))
-                            .tooltip(p.tip(info.label.clone())),
-                    )
-                    .child(
-                        text(&value, 12.5, p.text)
+                            .h(px(44.))
+                            .items_center()
+                            .rounded(px(10.))
+                            .bg(rgb(p.raised))
+                            .border_1()
+                            .border_color(rgb(if open_choice { p.blue } else { p.line }))
+                            .child(
+                                div().flex_1().min_w_0().px(px(14.)).child(
+                                    text(&value, 16.5, p.text)
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .truncate()
+                                        .id(format!("{key}-value"))
+                                        .tooltip(p.tip(copy_payload.clone())),
+                                ),
+                            )
+                            .when_some(anchor, |d, i| {
+                                d.child(self.more_button(model, i, p, reveal, cx))
+                            })
+                            .child(div().flex_none().w(px(1.)).h(px(18.)).bg(rgb(p.line)))
+                            .child(
+                                row()
+                                    .id(key)
+                                    .flex_none()
+                                    .h_full()
+                                    .px(px(14.))
+                                    .gap(px(5.))
+                                    .items_center()
+                                    .rounded_r(px(9.))
+                                    .cursor_pointer()
+                                    .hover(move |d| d.bg(rgb(p.hover)))
+                                    .child(icon("Copy", 14., p.sub))
+                                    .child(text(self.t("复制", "Copy"), 12.5, p.text))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if !ui.plugins.busy
+                                            && ui.plugins.popup.as_ref().is_some_and(|p| {
+                                                p.dashboard.is_some()
+                                                    && !p.live.busy
+                                                    && !p.live.picking
+                                            })
+                                        {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                copy_payload.clone(),
+                                            ));
+                                            ui.show(ui.t("已复制", "Copied"), cx);
+                                        }
+                                    })),
+                            )
+                            .into_any_element()
+                    };
+                    col()
+                        .flex_none()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .child(header)
+                        .child(box_row)
+                } else {
+                    let more = anchor.map(|i| self.more_button(model, i, p, reveal, cx));
+                    if let Some(status) = info.status {
+                        // 输入框的入口（铅笔）紧跟名字，其余操作靠右；编辑时整行换成输入框。
+                        let mut beside_name = Vec::new();
+                        let mut trailing = Vec::new();
+                        let mut editing = None;
+                        for id in &info.inline {
+                            let index = model.rows.iter().position(|r| r.item() == Some(id));
+                            let input = index.and_then(|i| match &model.rows[i].pick {
+                                Pick::Field(Control::Input { placeholder, .. }) => {
+                                    Some((i, placeholder))
+                                }
+                                _ => None,
+                            });
+                            if let Some((i, placeholder)) = input
+                                && let Some((_, line)) =
+                                    model.live.editor.as_ref().filter(|(at, _)| *at == i)
+                            {
+                                editing = Some((i, line, placeholder));
+                            }
+                            if let Some((_, el)) = self.inline_trigger(model, id, p, reveal, cx) {
+                                if input.is_some() {
+                                    beside_name.push(el);
+                                } else {
+                                    trailing.push(el);
+                                }
+                            }
+                        }
+                        let dot = match status {
+                            RowStatus::Online => p.green,
+                            RowStatus::Busy => 0xe7c54e,
+                            RowStatus::Error => p.red,
+                            RowStatus::Offline => p.muted,
+                        };
+                        let head = row()
                             .min_w_0()
-                            .max_w(relative(0.68))
-                            .truncate()
-                            .id(format!("{key}-value"))
-                            .tooltip(p.tip(value.clone())),
-                    )
-                    .when_some(anchor, |d, i| {
-                        d.child(self.more_button(model, i, p, reveal, cx))
-                    })
-                    .when(info.copy, |d| {
-                        d.child(
-                            p.icon_button(key, "Copy")
-                                .tooltip(p.tip(self.t("复制", "Copy")))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if !ui.plugins.busy
-                                        && ui.plugins.popup.as_ref().is_some_and(|p| {
-                                            p.dashboard.is_some() && !p.live.busy && !p.live.picking
-                                        })
-                                    {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            value.clone(),
-                                        ));
-                                        ui.show(ui.t("已复制", "Copied"), cx);
-                                    }
-                                })),
+                            .min_h(px(28.))
+                            .gap(px(8.))
+                            .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(dot)));
+                        let head = if let Some((index, line, placeholder)) = editing {
+                            head.child(self.line_field(line, placeholder, p, cx)).child(
+                                p.primary(("record-submit", index))
+                                    .flex_none()
+                                    .h(px(28.))
+                                    .px(px(11.))
+                                    .rounded(px(7.))
+                                    .child(self.t("确定", "OK"))
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        cx.stop_propagation();
+                                        ui.click_plugin_row(index, cx);
+                                    })),
+                            )
+                        } else {
+                            head.child(
+                                text(&info.label, 13.5, p.text)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .min_w_0()
+                                    .truncate()
+                                    .id(format!("{key}-label"))
+                                    .tooltip(p.tip(info.label.clone())),
+                            )
+                            .children(beside_name)
+                            .child(div().flex_1())
+                            .children(trailing)
+                            .children(more)
+                        };
+                        card = card.child(
+                            col()
+                                .flex_none()
+                                .min_w_0()
+                                .when(n > 0, |c| {
+                                    c.pt(px(12.)).border_t_1().border_color(p.menu_separator())
+                                })
+                                .child(head)
+                                .child(
+                                    text(&value, 12., p.sub)
+                                        .min_w_0()
+                                        .pl(px(16.))
+                                        .line_height(px(17.))
+                                        .truncate()
+                                        .id(format!("{key}-value"))
+                                        .tooltip(p.tip(value.clone())),
+                                ),
+                        );
+                        continue;
+                    }
+                    let inline_els: Vec<AnyElement> = info
+                        .inline
+                        .iter()
+                        .filter_map(|id| self.inline_trigger(model, id, p, reveal, cx))
+                        .map(|(_, el)| el)
+                        .collect();
+                    let r = row()
+                        .flex_none()
+                        .min_w_0()
+                        .gap(px(8.))
+                        .min_h(px(28.))
+                        .items_center()
+                        .child(
+                            text(&info.label, 12.5, p.text)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .min_w_0()
+                                .max_w(relative(0.42))
+                                .truncate()
+                                .id(format!("{key}-label"))
+                                .tooltip(p.tip(info.label.clone())),
                         )
-                    });
+                        .child(
+                            text(&value, 12., p.sub)
+                                .min_w_0()
+                                .flex_1()
+                                .truncate()
+                                .id(format!("{key}-value"))
+                                .tooltip(p.tip(value.clone())),
+                        )
+                        .children(inline_els)
+                        .children(more);
+                    col().flex_none().min_w_0().child(r)
+                };
                 card = card.child(line);
             }
         }
@@ -868,87 +1300,131 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Div {
         let details = section.details.as_ref();
+        let mut consumed = std::collections::HashSet::new();
+        if let Some(details) = details {
+            for r in &details.rows {
+                for id in &r.inline {
+                    consumed.insert(id.as_str());
+                }
+            }
+        }
+        for r in &model.rows {
+            if let Pick::Field(Control::Input {
+                id,
+                beside: Some(tid),
+                ..
+            }) = &r.pick
+                && section.items.iter().any(|item| item == id)
+            {
+                consumed.insert(tid.as_str());
+            }
+        }
+        let visible: Vec<_> = model
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                !matches!(r.pick, Pick::More(_) | Pick::Option { .. })
+                    && r.item().is_some_and(|id| {
+                        section.items.iter().any(|item| item == id) && !consumed.contains(id)
+                    })
+            })
+            .collect();
+        let action_count = visible
+            .iter()
+            .filter(|(_, r)| matches!(r.pick, Pick::Panel(_)))
+            .count();
+        let field_items: Vec<_> = visible
+            .iter()
+            .copied()
+            .filter(|(_, r)| matches!(r.pick, Pick::Field(_)))
+            .collect();
+        let button_items: Vec<_> = visible
+            .iter()
+            .copied()
+            .filter(|(_, r)| !matches!(r.pick, Pick::Field(_)))
+            .collect();
+        // 有并排的按钮时「更多」跟在按钮后面，否则放标题右侧。
+        let in_footer = !button_items.is_empty()
+            && (action_count != 1
+                || details
+                    .and_then(|d| d.primary.as_deref())
+                    .is_none_or(|id| button_items.iter().all(|(_, r)| r.item() != Some(id))));
         let card_menu = details.and_then(|d| d.menu.first()).and_then(|id| {
             model
                 .rows
                 .iter()
                 .position(|r| matches!(r.pick, Pick::More(_)) && r.item() == Some(id.as_str()))
         });
-        let has_rows = model.rows.iter().any(|r| {
-            !matches!(r.pick, Pick::More(_) | Pick::Option { .. })
-                && r.item()
-                    .is_some_and(|id| section.items.iter().any(|item| item == id))
-        });
-        let header_menu = card_menu.filter(|_| !has_rows);
-        let footer_menu = card_menu.filter(|_| has_rows);
+        let header_menu = card_menu.filter(|_| !in_footer);
+        let footer_menu = card_menu.filter(|_| in_footer);
         let mut card =
             self.dashboard_summary(model, section, section_index, header_menu, p, reveal, cx);
         let remaining = section.qr.then(|| model.live.remaining()).flatten();
-        if !section.body.is_empty() || section.qr {
+        if section.qr {
             let code = model
                 .panel
                 .as_ref()
                 .and_then(|content| content.code.clone())
-                .filter(|_| section.qr && remaining != Some(0));
-            card = card.child(
-                row()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap(px(12.))
-                    .when_some(code, |d, code| d.child(qr_view(code, 166.)))
-                    .when(!section.body.is_empty(), |d| {
-                        d.child(
-                            text(&section.body, 12.5, p.sub)
-                                .line_height(px(19.))
-                                .flex_grow(1.)
-                                .flex_basis(px(125.))
-                                .min_w_0()
-                                .whitespace_normal(),
-                        )
-                    }),
-            );
+                .filter(|_| remaining != Some(0));
+            if let Some(code) = code {
+                card = card.child(
+                    row()
+                        .flex_none()
+                        .justify_center()
+                        .pt(px(4.))
+                        .child(qr_view(code, 166.)),
+                );
+            }
         }
-        let mut rows = model
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                !matches!(r.pick, Pick::More(_) | Pick::Option { .. })
-                    && r.item()
-                        .is_some_and(|id| section.items.iter().any(|item| item == id))
-            })
-            .peekable();
-        if rows.peek().is_some() {
+        if !field_items.is_empty() {
+            card = card.child(col().flex_none().w_full().gap(px(12.)).children(
+                field_items.into_iter().map(|(index, r)| {
+                    let Pick::Field(control) = &r.pick else {
+                        unreachable!()
+                    };
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .when(reveal == Some(index), |d| {
+                            d.child(reveal_target(model.scroll.clone()))
+                        })
+                        .child(self.live_field(model, index, control, p, cx))
+                        .when(
+                            model
+                                .rows
+                                .get(index + 1)
+                                .is_some_and(|r| matches!(r.pick, Pick::Option { .. })),
+                            |d| d.child(self.menu_actions(model, index, false, p, reveal, cx)),
+                        )
+                }),
+            ));
+        }
+        if !button_items.is_empty() {
             card = card.child(
                 row()
                     .flex_none()
                     .flex_wrap()
                     .w_full()
                     .gap(px(8.))
-                    .children(rows.map(|(index, r)| {
+                    .children(button_items.into_iter().map(|(index, r)| {
+                        let selected = model.keyboard_nav && model.cursor == index;
+                        let primary =
+                            details
+                                .and_then(|d| d.primary.as_deref())
+                                .is_some_and(|id| {
+                                    Some(id) == r.item() && matches!(r.pick, Pick::Panel(_))
+                                });
+                        let wide_primary = primary && action_count == 1;
                         let entry = div()
                             .relative()
                             .flex_none()
                             .max_w(relative(1.))
+                            .when(wide_primary, |d| d.w_full())
                             .when(reveal == Some(index), |d| {
                                 d.child(reveal_target(model.scroll.clone()))
                             });
-                        if let Pick::Field(control) = &r.pick {
-                            return entry
-                                .w_full()
-                                .child(self.live_field(model, index, control, p, cx))
-                                .when(
-                                    model
-                                        .rows
-                                        .get(index + 1)
-                                        .is_some_and(|r| matches!(r.pick, Pick::Option { .. })),
-                                    |d| d.child(self.menu_actions(model, index, false, p, reveal, cx)),
-                                );
-                        }
-                        let selected = model.keyboard_nav && model.cursor == index;
-                        let primary = details
-                            .and_then(|d| d.primary.as_deref())
-                            .is_some_and(|id| Some(id) == r.item() && matches!(r.pick, Pick::Panel(_)));
                         let id = ("dashboard-item", index);
                         let button = if primary {
                             p.primary(id)
@@ -957,9 +1433,10 @@ impl Workspace {
                         };
                         let button = button
                             .max_w(relative(1.))
-                            .h(px(32.))
+                            .h(px(if wide_primary { 42. } else { 32. }))
                             .px(px(12.))
-                            .rounded(px(7.))
+                            .rounded(px(if wide_primary { 10. } else { 7. }))
+                            .when(wide_primary, |d| d.w_full().justify_center())
                             .when(selected, |d| {
                                 d.border_1().border_color(rgb(if primary {
                                     p.on_primary
@@ -974,7 +1451,7 @@ impl Workspace {
                             .child(
                                 text(
                                     &r.label,
-                                    12.5,
+                                    if wide_primary { 14. } else { 12.5 },
                                     if primary {
                                         p.on_primary
                                     } else if selected {
@@ -983,6 +1460,7 @@ impl Workspace {
                                         p.text
                                     },
                                 )
+                                .when(wide_primary, |t| t.font_weight(gpui::FontWeight::SEMIBOLD))
                                 .truncate()
                                 .min_w_0(),
                             )

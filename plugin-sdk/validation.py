@@ -81,7 +81,7 @@ def paths(files):
 
 ICONS = ("package", "terminal", "folder", "code", "branch", "palette", "layers",
          "bot", "zap", "server", "activity", "settings")
-MOUNTS = ("plugin-card", "plugin-menu", "palette")
+MOUNTS = ("plugin-card", "plugin-menu", "palette", "sidebar")
 THEME_COLORS = ("background sidebar navigation panel raised border hover pressed text secondary muted "
                 "accent active primary primaryHover onPrimary error success info")
 SYNTAX_COLORS = "keyword type function number string comment property operator"

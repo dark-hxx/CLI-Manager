@@ -1,10 +1,14 @@
+pub(crate) mod chrome;
 mod drag;
 mod flyout;
 mod hook_light;
 pub(crate) mod picker;
 mod pinned;
+mod remote;
+pub(crate) mod remote_edit;
+mod remote_menu;
 mod sessions;
-mod sidebar;
+pub(crate) mod sidebar;
 use crate::{
     find::Line,
     model::{Settings, Tool},
@@ -19,6 +23,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 pub(crate) use hook_light::expansion as hook_expansion;
+pub(crate) use remote_menu::RemoteMenu;
 use sidebar::{RowLayout, TreeMetrics, count_chip, count_label};
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +32,8 @@ pub struct TreeEdit {
     pub(crate) tab: Option<u64>,
     rename: Option<u64>,
     parent: Option<u64>,
+    /// 正在行内编辑的远程主机、目录或项目。
+    pub(crate) remote: Option<remote_edit::RemoteEdit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -344,6 +351,7 @@ impl Workspace {
     pub fn new_folder(&mut self, parent: Option<u64>, cx: &mut Context<Self>) {
         self.preferences.sidebar_mode = SidebarMode::Projects;
         self.preferences.project_filter = ProjectFilter::All;
+        self.preferences.local_collapsed = false;
         self.reset_input();
         self.prefs.expand_ancestors(parent);
         self.tree_edit = Some(TreeEdit {
@@ -351,6 +359,7 @@ impl Workspace {
             tab: None,
             parent,
             rename: None,
+            remote: None,
         });
         let index = parent
             .and_then(|id| self.project_rows().iter().position(|n| n.node == id))
@@ -368,6 +377,7 @@ impl Workspace {
             return;
         };
         self.reset_input();
+        self.preferences.local_collapsed = false;
         self.preferences.sidebar_mode = SidebarMode::Projects;
         if self.project_filter() != ProjectFilter::Pinned {
             self.prefs.expand_ancestors(parent);
@@ -377,6 +387,7 @@ impl Workspace {
             tab: None,
             parent,
             rename: Some(id),
+            remote: None,
         });
         if let Some(index) = self.project_rows().iter().position(|row| row.node == id) {
             self.project_scroll.scroll_to_item(index);
@@ -391,6 +402,7 @@ impl Workspace {
             tab: Some(id),
             rename: None,
             parent: None,
+            remote: None,
         });
         cx.notify();
     }
@@ -399,6 +411,12 @@ impl Workspace {
             return;
         };
         let name = draft.line.query.trim().to_owned();
+        if let Some(edit) = draft.remote {
+            self.preedit.clear();
+            self.save_remote_edit(edit, name, cx);
+            cx.notify();
+            return;
+        }
         if let Some(id) = draft.tab {
             if let Some(group) = self.rename_group.take() {
                 if let Some(w) = self
@@ -539,13 +557,7 @@ impl Workspace {
         let show_count = count > 0 && self.prefs.appearance.counts;
         let dense = self.prefs.appearance.dense;
         let light = self.prefs.light;
-        let base = if light { p.panel } else { p.rail };
         let highlight = target || selected || checked;
-        let hover = if highlight {
-            mix(base, p.accent, if light { 15 } else { 17 })
-        } else {
-            mix(base, p.nav, if light { 62 } else { 26 })
-        };
         let layout = metrics.layout(
             item.level,
             folder,
@@ -567,257 +579,214 @@ impl Workspace {
         let accent_bar_h = if selected { 16. } else { 12. };
         let accent_bar_top = ((metrics.height - accent_bar_h) * 0.5).max(0.).floor();
         let workspace = cx.weak_entity();
-        row()
-            .id((if shortcut { "pinned-node" } else { "tree-node" }, id))
-            .relative()
-            .group("node")
-            .flex_none()
-            .h(px(metrics.height))
-            .mb(px(TreeMetrics::row_spacing(dense, folder)))
-            .ml(px(layout.margin))
-            .pl(px(layout.padding))
-            .pr(px(metrics.end))
-            .gap(px(metrics.gap))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .cursor_pointer()
-            .when(folder_open && !highlight, |el| {
-                if light {
-                    el.bg(rgb(p.rail))
-                        .border_color(rgb(mix(p.rail, p.line, 18)))
-                } else {
-                    el.bg(rgb(mix(base, p.nav, 28)))
-                        .border_color(rgb(mix(base, p.line, 12)))
-                }
-            })
-            .when(folder && !folder_open && !light && !highlight, |el| {
-                el.bg(rgb(mix(base, p.nav, 18)))
-            })
-            .when(highlight, |el| {
-                let tint = if light { p.primary } else { p.accent };
-                el.bg(rgb(mix(base, tint, if folder { 16 } else { 12 })))
-                    .when(folder, |el| el.border_color(rgb(mix(base, tint, 36))))
-            })
-            .hover(move |style| style.bg(rgb(hover)))
-            .active(move |style| style.bg(rgb(p.pressed)))
-            .when_some(color, |e, accent| {
-                e.child(
-                    div()
-                        .absolute()
-                        .left(px(2.))
-                        .top(px(accent_bar_top))
-                        .w(px(2.))
-                        .h(px(accent_bar_h))
-                        .rounded_full()
-                        .bg(rgb(accent))
-                        .opacity(if selected { 1.0 } else { 0.55 }),
-                )
-            })
-            .when_some(mark, |e, zone| match zone {
-                Zone::Inside => e.bg(rgb(p.active)).border_1().border_color(rgb(p.accent)),
-                other => e.child(insertion_line(p, other == Zone::After, layout.padding)),
-            })
-            .when(folder, |e| {
-                e.child(
-                    row()
-                        .w(px(TreeMetrics::ARROW))
-                        .flex_none()
-                        .justify_center()
-                        .child(p.tree_icon(
-                            if item.collapsed { CHEVRON } else { DOWN },
-                            12.,
-                            p.muted,
-                        )),
-                )
-            })
-            .child(
-                node_icon(folder, color, item.icon, item.tool, p)
-                    .size(px(19.))
-                    .flex_none(),
+        let shell = chrome::RowShellSpec::new(
+            folder,
+            folder_open,
+            highlight,
+            dense,
+            light,
+            metrics,
+            layout,
+        );
+        chrome::tree_row_shell(
+            (if shortcut { "pinned-node" } else { "tree-node" }, id),
+            shell,
+            p,
+        )
+        .when_some(color, |e, accent| {
+            e.child(
+                div()
+                    .absolute()
+                    .left(px(2.))
+                    .top(px(accent_bar_top))
+                    .w(px(2.))
+                    .h(px(accent_bar_h))
+                    .rounded_full()
+                    .bg(rgb(accent))
+                    .opacity(if selected { 1.0 } else { 0.55 }),
             )
-            .child(
+        })
+        .when_some(mark, |e, zone| match zone {
+            Zone::Inside => e.bg(rgb(p.active)).border_1().border_color(rgb(p.accent)),
+            other => e.child(insertion_line(p, other == Zone::After, layout.padding)),
+        })
+        .when(folder, |e| {
+            e.child(
                 row()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(layout.label_gap))
-                    .child(
-                        text(item.name, font_size, if selected { p.text } else { p.sub })
-                            .id(("tree-label", id))
-                            .font_weight(if folder {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .min_w_0()
-                            .truncate()
-                            .when(hover_actions, |label| {
-                                let hint = item.path.map_or_else(
-                                    || item.name.to_owned(),
-                                    |path| format!("{}    {}", item.name, path.display()),
-                                );
-                                label.tooltip(p.tree_tip(hint))
-                            }),
-                    )
-                    .when_some(item.profile, |e, name| {
-                        let icon_only = layout.badge_width == TreeMetrics::BADGE_ICON;
-                        e.child(
-                            row()
-                                .id(("provider-badge", id))
-                                .flex_none()
-                                .h(px(15.))
-                                .max_w(px(layout.badge_width))
-                                .px(px(if icon_only { 3. } else { 4. }))
-                                .gap(px(2.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(rgb(if self.prefs.light { p.line } else { p.active }))
-                                .bg(rgb(mix(base, p.nav, if light { 38 } else { 14 })))
-                                .child(crate::artwork::brand(
-                                    if item.tool == Some(Tool::Claude) {
-                                        "brand/Claude/Color"
-                                    } else {
-                                        "brand/OpenAI/Mono"
-                                    },
-                                    9.,
-                                    p.sub,
-                                ))
-                                .when(!icon_only, |el| {
-                                    el.child(
-                                        text(badge_label(name), 10., p.sub).min_w_0().truncate(),
-                                    )
-                                })
-                                .when(hover_actions, |chip| {
-                                    chip.tooltip(p.tree_tip(format!(
-                                        "{}: {name}",
-                                        self.t("供应商", "Provider")
-                                    )))
-                                }),
-                        )
-                    })
-                    .when(!folder && show_count, |e| {
-                        e.child(count_chip(
-                            count,
-                            Some(if unread { p.accent } else { p.green }),
-                            p,
-                        ))
-                    }),
-            )
-            .child(
-                row()
+                    .w(px(TreeMetrics::ARROW))
                     .flex_none()
-                    .justify_end()
-                    .gap(px(2.))
-                    .w(px(TreeMetrics::ACTIONS))
-                    .when(hover_actions, |el| {
-                        el.group_hover("node", |style| style.invisible())
-                    })
-                    .when(item.pin != Pin::None && item.checked == 0, |el| {
-                        el.child(p.tree_icon(PIN, 11., 0xff9f0a))
-                    })
-                    .when(unread && !show_count, |el| el.child(dot(p.accent)))
-                    .when(item.checked > 0, |e| {
-                        e.child(icon(if checked { CHECK } else { MINUS }, 13., p.accent))
-                    })
-                    .when(folder && show_count, |e| {
-                        e.child(count_chip(count, None, p))
-                    }),
+                    .justify_center()
+                    .child(p.tree_icon(if item.collapsed { CHEVRON } else { DOWN }, 12., p.muted)),
             )
-            .when(hover_actions, |e| {
-                e.child(
-                    row()
-                        .absolute()
-                        .right(px(metrics.end))
-                        .gap(px(1.))
-                        .invisible()
-                        .group_hover("node", |s| s.visible())
-                        .when(!folder, |el| {
-                            el.child(
-                                row()
-                                    .id(("quick-pin", id))
-                                    .size(px(22.))
-                                    .rounded_md()
-                                    .justify_center()
-                                    .hover(move |s| s.bg(rgb(p.panel)))
-                                    .tooltip(p.tree_tip(if item.pin != Pin::None {
-                                        self.t("取消置顶", "Unpin")
-                                    } else {
-                                        self.t("置顶项目", "Pin project")
-                                    }))
-                                    .child(p.tree_icon(PIN, 13., 0xff9f0a))
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        cx.stop_propagation();
-                                        ui.toggle_project_pin(id, cx);
-                                    })),
-                            )
+        })
+        .child(
+            node_icon(folder, color, item.icon, item.tool, p)
+                .size(px(19.))
+                .flex_none(),
+        )
+        .child(
+            row()
+                .flex_1()
+                .min_w_0()
+                .gap(px(layout.label_gap))
+                .child(
+                    text(item.name, font_size, if selected { p.text } else { p.sub })
+                        .id(("tree-label", id))
+                        .font_weight(if folder {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
                         })
-                        .when(!folder || count > 0, |el| {
-                            el.child(
-                                row()
-                                    .id(("quick-start", id))
-                                    .size(px(22.))
-                                    .rounded_md()
-                                    .justify_center()
-                                    .hover(move |s| s.bg(rgb(p.panel)))
-                                    .tooltip(p.tree_tip(if folder {
-                                        self.t("启动本目录", "Start folder")
-                                    } else {
-                                        self.t("新开终端", "New terminal")
-                                    }))
-                                    .child(p.tree_icon(PLAY, 14., 0x34c759))
-                                    .on_click(cx.listener(move |ui, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if folder {
-                                            ui.start_folder(id, cx);
-                                        } else {
-                                            ui.new_terminal(id, cx);
-                                        }
-                                    })),
-                            )
-                        })
-                        .when(folder, |el| {
-                            el.child(
-                                p.icon_button(("more", id), MORE)
-                                    .size(px(22.))
-                                    .tooltip(p.tree_tip(self.t("更多操作", "More actions")))
-                                    .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        ui.popup(id, e.position(), cx);
-                                    })),
-                            )
+                        .min_w_0()
+                        .truncate()
+                        .when(hover_actions, |label| {
+                            let hint = item.path.map_or_else(
+                                || item.name.to_owned(),
+                                |path| format!("{}    {}", item.name, path.display()),
+                            );
+                            label.tooltip(p.tree_tip(hint))
                         }),
                 )
-            })
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
-                    ui.popup(id, e.position, cx);
-                    cx.stop_propagation();
+                .when_some(item.profile, |e, name| {
+                    let icon_only = layout.badge_width == TreeMetrics::BADGE_ICON;
+                    e.child(
+                        chrome::row_chip(
+                            ("provider-badge", id),
+                            Some(layout.badge_width),
+                            icon_only,
+                            light,
+                            p,
+                        )
+                        .child(crate::artwork::brand(
+                            if item.tool == Some(Tool::Claude) {
+                                "brand/Claude/Color"
+                            } else {
+                                "brand/OpenAI/Mono"
+                            },
+                            9.,
+                            p.sub,
+                        ))
+                        .when(!icon_only, |el| {
+                            el.child(text(badge_label(name), 10., p.sub).min_w_0().truncate())
+                        })
+                        .when(hover_actions, |chip| {
+                            chip.tooltip(
+                                p.tree_tip(format!("{}: {name}", self.t("供应商", "Provider"))),
+                            )
+                        }),
+                    )
+                })
+                .when(!folder && show_count, |e| {
+                    e.child(count_chip(
+                        count,
+                        Some(if unread { p.accent } else { p.green }),
+                        p,
+                    ))
                 }),
+        )
+        .child(
+            chrome::quiet_status_slot(hover_actions)
+                .when(item.pin != Pin::None && item.checked == 0, |el| {
+                    el.child(p.tree_icon(PIN, 11., 0xff9f0a))
+                })
+                .when(unread && !show_count, |el| el.child(dot(p.accent)))
+                .when(item.checked > 0, |e| {
+                    e.child(icon(if checked { CHECK } else { MINUS }, 13., p.accent))
+                })
+                .when(folder && show_count, |e| {
+                    e.child(count_chip(count, None, p))
+                }),
+        )
+        .when(hover_actions, |e| {
+            e.child(
+                chrome::quick_action_slot(metrics.end)
+                    .when(!folder, |el| {
+                        el.child(
+                            row()
+                                .id(("quick-pin", id))
+                                .size(px(22.))
+                                .rounded_md()
+                                .justify_center()
+                                .hover(move |s| s.bg(rgb(p.panel)))
+                                .tooltip(p.tree_tip(if item.pin != Pin::None {
+                                    self.t("取消置顶", "Unpin")
+                                } else {
+                                    self.t("置顶项目", "Pin project")
+                                }))
+                                .child(p.tree_icon(PIN, 13., 0xff9f0a))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    cx.stop_propagation();
+                                    ui.toggle_project_pin(id, cx);
+                                })),
+                        )
+                    })
+                    .when(!folder || count > 0, |el| {
+                        el.child(
+                            row()
+                                .id(("quick-start", id))
+                                .size(px(22.))
+                                .rounded_md()
+                                .justify_center()
+                                .hover(move |s| s.bg(rgb(p.panel)))
+                                .tooltip(p.tree_tip(if folder {
+                                    self.t("启动本目录", "Start folder")
+                                } else {
+                                    self.t("新开终端", "New terminal")
+                                }))
+                                .child(p.tree_icon(PLAY, 14., 0x34c759))
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if folder {
+                                        ui.start_folder(id, cx);
+                                    } else {
+                                        ui.new_terminal(id, cx);
+                                    }
+                                })),
+                        )
+                    })
+                    .when(folder, |el| {
+                        el.child(
+                            p.icon_button(("more", id), MORE)
+                                .size(px(22.))
+                                .tooltip(p.tree_tip(self.t("更多操作", "More actions")))
+                                .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    ui.popup(id, e.position(), cx);
+                                })),
+                        )
+                    }),
             )
-            .on_drag(drag, move |node, _, _, cx| {
-                let preview = cx.new(|_| node.clone());
-                let _ = workspace.update(cx, |ui, cx| {
-                    ui.tree_drop = Some(DropHint::new(&preview));
-                    cx.notify();
-                });
-                preview
-            })
-            .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
-                if e.modifiers().control {
-                    ui.select_for_batch(id, cx);
-                } else if folder {
-                    if let Some(f) = ui.prefs.folder_mut(id) {
-                        f.collapsed = !f.collapsed;
-                    }
-                    ui.save();
-                    cx.notify();
-                } else if e.click_count() == 2 {
-                    ui.new_terminal(id, cx);
-                } else {
-                    ui.choose(id, cx);
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                ui.popup(id, e.position, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .on_drag(drag, move |node, _, _, cx| {
+            let preview = cx.new(|_| node.clone());
+            let _ = workspace.update(cx, |ui, cx| {
+                ui.tree_drop = Some(DropHint::new(&preview));
+                cx.notify();
+            });
+            preview
+        })
+        .on_click(cx.listener(move |ui, e: &ClickEvent, _, cx| {
+            if e.modifiers().control {
+                ui.select_for_batch(id, cx);
+            } else if folder {
+                if let Some(f) = ui.prefs.folder_mut(id) {
+                    f.collapsed = !f.collapsed;
                 }
-            }))
+                ui.save();
+                cx.notify();
+            } else if e.click_count() == 2 {
+                ui.new_terminal(id, cx);
+            } else {
+                ui.choose(id, cx);
+            }
+        }))
     }
 
     pub fn sidebar(&self, width: f32, p: Theme, cx: &Context<Self>) -> Div {
@@ -857,7 +826,10 @@ impl Workspace {
         let session_attention = (mode == SidebarMode::Projects)
             .then(|| self.session_attention_color(p))
             .flatten();
-        let editing = self.tree_edit.as_ref().filter(|e| e.tab.is_none());
+        let editing = self
+            .tree_edit
+            .as_ref()
+            .filter(|e| e.tab.is_none() && e.remote.is_none());
         let metrics = TreeMetrics::new(width, dense);
         let tree_drag = DropHint::current(self.tree_drop.as_ref(), cx.has_active_drag());
         let dragging = tree_drag.is_some();
@@ -1170,16 +1142,49 @@ impl Workspace {
                 .child(self.sessions_panel(metrics.inset, dense, p, cx))
                 .child(footer);
         }
+        let show_local_section = self.plugins.has_enabled_remote_workspace();
+        let local_collapsed = show_local_section && self.preferences.local_collapsed;
+        let has_remote = show_local_section && !self.remote.is_empty();
+        let remote_collapsed = self.remote.section_collapsed;
+        let opened = self
+            .tabs
+            .iter()
+            .filter(|t| t.remote.is_none())
+            .map(|t| t.project)
+            .collect::<HashSet<_>>()
+            .len();
+        let pinned_count = self.prefs.projects.iter().filter(|p| p.pinned).count();
+        let local_count = match current {
+            ProjectFilter::All => self.prefs.projects.len(),
+            ProjectFilter::Open => opened,
+            ProjectFilter::Pinned => pinned_count,
+        };
+        let local_header = chrome::section_header(
+            "local-section-header",
+            local_collapsed,
+            p.tree_icon(TERMINAL, 14., p.sub),
+            self.t("本机", "Local"),
+            self.prefs.appearance.counts.then_some((local_count, None)),
+            dense,
+            metrics.inset,
+            p,
+        )
+        .mt(px(if dense { 4. } else { 6. }))
+        .on_click(cx.listener(|ui, _, _, cx| {
+            ui.preferences.local_collapsed = !ui.preferences.local_collapsed;
+            cx.notify();
+        }));
+        let divider = || {
+            div()
+                .flex_none()
+                .h(px(1.))
+                .my(px(4.))
+                .mx(px(metrics.inset))
+                .bg(rgb(mix(base, p.line, 42)))
+        };
         frame
             .child(heading)
             .when(filter && editing.is_none(), |el| {
-                let opened = self
-                    .tabs
-                    .iter()
-                    .map(|t| t.project)
-                    .collect::<HashSet<_>>()
-                    .len();
-                let pinned = self.prefs.projects.iter().filter(|p| p.pinned).count();
                 let filters = [
                     (
                         ProjectFilter::All,
@@ -1187,7 +1192,11 @@ impl Workspace {
                         self.prefs.projects.len(),
                     ),
                     (ProjectFilter::Open, self.t("已开启", "Open"), opened),
-                    (ProjectFilter::Pinned, self.t("已置顶", "Pinned"), pinned),
+                    (
+                        ProjectFilter::Pinned,
+                        self.t("已置顶", "Pinned"),
+                        pinned_count,
+                    ),
                 ];
                 el.child(
                     row()
@@ -1250,18 +1259,25 @@ impl Workspace {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .when_some(pinned, |el, pins| {
-                        el.child(pins).child(
-                            div()
-                                .flex_none()
-                                .h(px(1.))
-                                .my(px(4.))
-                                .mx(px(metrics.inset))
-                                .bg(rgb(mix(base, p.line, 42))),
+                    .when_some(pinned, |el, pins| el.child(pins).child(divider()))
+                    .when(show_local_section, |el| el.child(local_header))
+                    .when(!local_collapsed, |el| {
+                        el.child(
+                            col()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .child(tree)
+                                .child(scroll_flash("project-scrollbar", &self.project_scroll, p)),
                         )
                     })
-                    .child(tree)
-                    .child(scroll_flash("project-scrollbar", &self.project_scroll, p)),
+                    .when(has_remote, |el| {
+                        el.when(!local_collapsed, |el| el.child(divider()))
+                            .child(self.remote_section(width, &metrics, local_collapsed, p, cx))
+                    })
+                    .when(local_collapsed && (!has_remote || remote_collapsed), |el| {
+                        el.child(div().flex_1())
+                    }),
             )
             .child(footer)
     }

@@ -16,7 +16,10 @@ impl Contributions {
             || self.menus.iter().any(|m| {
                 m.default_visible.is_some()
                     || m.order.is_some()
-                    || matches!(m.location.as_str(), CARD | "palette" | "plugin-menu")
+                    || matches!(
+                        m.location.as_str(),
+                        CARD | "palette" | "plugin-menu" | "sidebar"
+                    )
             })
     }
 }

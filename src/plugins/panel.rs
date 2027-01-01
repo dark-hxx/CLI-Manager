@@ -1,3 +1,5 @@
+mod remote;
+
 use super::{Action, Item, Status, host::Host, registry::Preview};
 use crate::{
     settings::Section,
@@ -54,13 +56,15 @@ pub(crate) struct Panel {
     pub trust: super::trust::LocalTrust,
     pub catalog: Option<super::catalog::Catalog>,
     check: Option<UpdateCheck>,
-    pub status_scroll: gpui::ScrollHandle,
     pub preview: Option<Preview>,
     pub busy: bool,
     cancel: Option<Arc<AtomicBool>>,
     pub error: Option<String>,
     pub confirm: Option<String>,
     host: Option<SharedHost>,
+    remote_watched: std::collections::HashSet<String>,
+    /// 各远程插件最近一次同步共享项目时的工作区版本。
+    remote_shared: std::collections::HashMap<String, remote::Shared>,
     monitor: Option<Task<()>>,
     epoch: u64,
     last_sync: Option<std::time::Instant>,
@@ -88,6 +92,16 @@ enum Job {
 }
 
 impl Panel {
+    pub(crate) fn has_enabled_remote_workspace(&self) -> bool {
+        self.items.iter().any(|item| {
+            item.enabled
+                && !matches!(item.status, Status::Disabled | Status::Blocked(_))
+                && item
+                    .manifest
+                    .requests(super::capabilities::REMOTE_WORKSPACE)
+        })
+    }
+
     pub(crate) fn store_configured(&self) -> bool {
         !self.source.repository.is_empty()
             && self.source.key.as_deref().is_none_or(|key| {
@@ -116,6 +130,10 @@ impl Panel {
     /// 已经读过插件登记。在这之前列表为空，不代表没有安装。
     pub(crate) fn loaded(&self) -> bool {
         self.host.is_some()
+    }
+
+    pub(crate) fn shared_host(&self) -> Option<SharedHost> {
+        self.host.clone()
     }
 
     pub(crate) fn needs_sync(&self) -> bool {
@@ -666,6 +684,7 @@ impl Workspace {
             service.present(presentation);
             if opening && writable {
                 bundled = service.install_bundled().err();
+                service.start_enabled();
             }
             let current = || {
                 cancel
@@ -999,6 +1018,8 @@ impl Workspace {
                     }
                 }
                 ui.monitor_plugins(cx);
+                ui.sync_remote_bridges(cx);
+                ui.resume_popup_pick(cx);
                 cx.notify();
             });
         })
@@ -1067,6 +1088,12 @@ impl Workspace {
                 }) else {
                     break;
                 };
+                if view
+                    .update(cx, |ui, cx| ui.sync_shared_projects(cx))
+                    .is_err()
+                {
+                    break;
+                }
                 let service = host.clone();
                 let changed = cx
                     .background_executor()
@@ -1087,6 +1114,7 @@ impl Workspace {
                             ui.plugins.events.sync(&items);
                             ui.plugins.items = items;
                             ui.plugins.check_popup();
+                            ui.sync_remote_bridges(cx);
                             cx.notify();
                         })
                         .is_err()

@@ -4,7 +4,7 @@ use crate::find::Input;
 use gpui::{MouseButton, MouseDownEvent};
 
 impl Workspace {
-    pub(super) fn editor_line_field(
+    pub(in crate::editor) fn editor_line_field(
         &self,
         e: &Editor,
         index: usize,
@@ -50,7 +50,10 @@ impl Workspace {
                         editor.proxy.blur();
                         editor.picker = None;
                         ui.preedit.clear();
-                        if index == 2 && !listing {
+                        if index == 2
+                            && !listing
+                            && ui.editor.as_ref().is_some_and(Editor::terminal)
+                        {
                             ui.toggle_picker(Picker::Args, cx);
                         }
                         window.focus(&ui.focus, cx);

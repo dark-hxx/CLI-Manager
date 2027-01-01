@@ -207,30 +207,30 @@ impl Workspace {
             return false;
         }
         if self.files.active_diff.as_ref().is_some_and(|key| {
-            Some(key.project) == self.project_id()
-                && Some(key.root.as_path()) == self.project_dir()
-                && self.files.diff_tabs.contains_key(key)
+            self.in_work_scope(key.project, &key.root) && self.files.diff_tabs.contains_key(key)
         }) {
             return true;
         }
         self.files.active_draft.as_ref().is_some_and(|k| {
-            Some(k.project) == self.project_id()
-                && Some(k.root.as_path()) == self.project_dir()
-                && self.files.drafts.contains_key(k)
+            self.in_work_scope(k.project, &k.root) && self.files.drafts.contains_key(k)
         })
     }
 
     pub(super) fn file_keys(&self) -> Vec<Key> {
-        self.project()
-            .map_or_else(Vec::new, |p| self.files.keys_for(p.id, &p.path))
+        self.work_scope()
+            .map_or_else(Vec::new, |(id, root)| self.files.keys_for(id, &root))
     }
 
     pub(crate) fn has_file_tabs(&self) -> bool {
-        self.files.drafts.keys().any(|k| {
-            Some(k.project) == self.project_id() && Some(k.root.as_path()) == self.project_dir()
-        }) || self.files.diff_tabs.keys().any(|k| {
-            Some(k.project) == self.project_id() && Some(k.root.as_path()) == self.project_dir()
-        })
+        self.files
+            .drafts
+            .keys()
+            .any(|k| self.in_work_scope(k.project, &k.root))
+            || self
+                .files
+                .diff_tabs
+                .keys()
+                .any(|k| self.in_work_scope(k.project, &k.root))
     }
 
     pub(super) fn activate_file(&mut self, key: Key, cx: &mut Context<Self>) {
@@ -364,10 +364,7 @@ impl Workspace {
             .files
             .diff_tabs
             .values()
-            .filter(|tab| {
-                Some(tab.key.project) == self.project_id()
-                    && Some(tab.key.root.as_path()) == self.project_dir()
-            })
+            .filter(|tab| self.in_work_scope(tab.key.project, &tab.key.root))
             .max_by_key(|tab| tab.visited);
         if let Some(diff) = diff
             && document
@@ -386,7 +383,10 @@ impl Workspace {
         }
         let active = self.file_pane_visible();
         let label = self.t("文件编辑器", "File editor");
-        let dirty = self.files.has_unsaved(self.project_id());
+        let dirty = self.file_keys().iter().any(|key| {
+            let doc = &self.files.drafts[key];
+            doc.saving() || doc.dirty()
+        });
         let close = p
             .icon_button("close-editor-session", CROSS)
             .size(px(18.))
@@ -501,10 +501,7 @@ impl Workspace {
                 self.files
                     .diff_tabs
                     .values()
-                    .filter(|tab| {
-                        Some(tab.key.project) == self.project_id()
-                            && Some(tab.key.root.as_path()) == self.project_dir()
-                    })
+                    .filter(|tab| self.in_work_scope(tab.key.project, &tab.key.root))
                     .map(|tab| {
                         let k = tab.key.clone();
                         let close = k.clone();
@@ -658,25 +655,28 @@ impl Workspace {
                 draft.draft().is_some() && markdown::supported(&key.path),
                 |el| el.child(self.markdown_modes(p, cx)),
             )
-            .when_some(external_open_label(&key.path), |el, (zh, en)| {
-                let path = key.path.clone();
-                let root = key.root.clone();
-                el.child(
-                    p.button("open-file-external", self.t(zh, en))
-                        .px(px(6.))
-                        .h(px(26.))
-                        .text_size(px(11.))
-                        .flex_none()
-                        .when(draft.dirty() || draft.saving(), |button| {
-                            button.opacity(0.45).cursor_default()
-                        })
-                        .when(!draft.dirty() && !draft.saving(), |button| {
-                            button.on_click(cx.listener(move |ui, _, _, cx| {
-                                ui.open_file_external(&root, &path, cx)
-                            }))
-                        }),
-                )
-            })
+            .when_some(
+                external_open_label(&key.path).filter(|_| !is_remote(&key.root)),
+                |el, (zh, en)| {
+                    let path = key.path.clone();
+                    let root = key.root.clone();
+                    el.child(
+                        p.button("open-file-external", self.t(zh, en))
+                            .px(px(6.))
+                            .h(px(26.))
+                            .text_size(px(11.))
+                            .flex_none()
+                            .when(draft.dirty() || draft.saving(), |button| {
+                                button.opacity(0.45).cursor_default()
+                            })
+                            .when(!draft.dirty() && !draft.saving(), |button| {
+                                button.on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.open_file_external(&root, &path, cx)
+                                }))
+                            }),
+                    )
+                },
+            )
             .children([false, true].map(|context| {
                 let (id, label) = if context {
                     ("copy-file-context", self.t("AI 上下文", "AI context"))
@@ -723,7 +723,8 @@ impl Workspace {
             )
     }
     pub(crate) fn copy_document_reference(&mut self, context: bool, cx: &mut Context<Self>) {
-        let (Some(key), Some(project)) = (&self.files.active_draft, self.project()) else {
+        let (Some(key), Some(project)) = (&self.files.active_draft, self.scope_project_name())
+        else {
             return;
         };
         let Some(path) = crate::input::ai_path(&key.path, false) else {
@@ -735,7 +736,7 @@ impl Workspace {
             .current_draft()
             .filter(|_| self.files.preview.is_none())
             .map(|d| &d.buffer);
-        let value = reference(&project.name, &path, source, context);
+        let value = reference(&project, &path, source, context);
         self.copy_file_text(
             Ok(value),
             if context {
@@ -816,7 +817,7 @@ mod tests {
     fn refresh_and_rename_keep_editor_order_and_isolate_project_roots() {
         let mut files = Files::default();
         let root = Path::new("project");
-        files.reset(Some(1));
+        files.reset(Some((1, root.into())));
         for (n, path) in ["src/z", "a"].into_iter().enumerate() {
             let key = Key {
                 root: root.into(),
@@ -832,7 +833,7 @@ mod tests {
             }
         }
         files.typing = true;
-        files.reset(Some(1));
+        files.reset(Some((1, root.into())));
         assert!(files.typing);
         assert!(files.keys_for(1, Path::new("other")).is_empty());
         files.follow_rename(root, Path::new("src"), Path::new("test"));

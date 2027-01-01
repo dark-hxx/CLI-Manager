@@ -19,7 +19,7 @@ pub(super) enum Invocation {
     },
 }
 
-pub(super) struct Host {
+pub(crate) struct Host {
     presentation: Option<super::presentation::Presentation>,
     pub(super) store: Store,
     pub(super) source: super::MarketSource,
@@ -42,7 +42,7 @@ impl Host {
             .filter(|key| store.trusted.as_ref() != Some(key));
         Self::load(store)
     }
-    pub fn load(mut store: Store) -> Result<Self> {
+    pub(super) fn load(mut store: Store) -> Result<Self> {
         store.local = store.load_trust()?;
         Ok(Self {
             presentation: None,
@@ -90,7 +90,7 @@ impl Host {
         let allowed = |id: &str| {
             self.registry
                 .find(id)
-                .is_ok_and(|r| r.enabled && self.store.local.allow(r.origin).is_ok())
+                .is_ok_and(|r| r.enabled && self.store.local.allow(r.origin, &r.manifest).is_ok())
         };
         self.running.retain(|id, _| allowed(id));
         self.failures.retain(|id, _| allowed(id));
@@ -160,7 +160,7 @@ impl Host {
                 let status = if let Err(e) = self
                     .store
                     .local
-                    .allow(record.origin)
+                    .allow(record.origin, &record.manifest)
                     .and_then(|_| record.manifest.compatible())
                     .and_then(|_| self.policy_for(record.origin).allow(&record.manifest))
                 {
@@ -179,7 +179,10 @@ impl Host {
                     manifest: record.manifest.clone(),
                     enabled: record.enabled,
                     values: record.settings(),
-                    previous: record.previous.clone(),
+                    previous: record
+                        .previous
+                        .clone()
+                        .filter(|m| self.store.local.allow(record.origin, m).is_ok()),
                     usage: self
                         .usage
                         .get(id)
@@ -339,7 +342,13 @@ impl Host {
         );
         let storage = self.store.storage(id)?;
         let executable = self.store.checked(m, record.origin)?;
-        let mut process = Process::start(&executable, &storage, id, &m.version)?;
+        let mut process = Process::start_with_bridge(
+            &executable,
+            &storage,
+            id,
+            &m.version,
+            m.requests(super::capabilities::REMOTE_BRIDGE),
+        )?;
         if m.requests(super::capabilities::CONTEXT) {
             process
                 .sync_context(&m.context(record.activity_granted(), self.presentation.as_ref())?)?;
@@ -349,6 +358,43 @@ impl Host {
         self.failures.remove(id);
         Ok(())
     }
+    pub(crate) fn open_remote_terminal(
+        &mut self,
+        id: &str,
+        req: super::runtime::remote_terminal::TerminalOpenReq,
+    ) -> Result<(
+        super::runtime::remote_terminal::RemoteStream,
+        super::runtime::remote_terminal::TerminalOpenResp,
+    )> {
+        let record = self.registry.find(id)?;
+        ensure!(
+            record.manifest.requests(super::capabilities::TERMINAL_V2),
+            "插件未声明 terminal.provider.v2 / Plugin does not declare terminal.provider.v2"
+        );
+        self.running
+            .get_mut(id)
+            .context("请先启动 / Start plugin first")?
+            .open_remote_terminal(req)
+    }
+
+    pub(crate) fn plugin_bridge(&self, id: &str) -> Option<&super::runtime::bridge::Bridge> {
+        self.running.get(id).and_then(Process::bridge)
+    }
+
+    pub(super) fn remote_workspace_plugins(&self) -> Vec<(String, super::runtime::bridge::Bridge)> {
+        self.running
+            .iter()
+            .filter_map(|(id, proc_)| {
+                let rec = self.registry.find(id).ok()?;
+                if rec.manifest.requests(super::capabilities::REMOTE_WORKSPACE) {
+                    Some((id.clone(), proc_.bridge()?.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub(super) fn execute(
         &mut self,
@@ -385,7 +431,7 @@ impl Host {
             record.enabled && &record.manifest.version == version,
             "插件不可用 / Plugin unavailable"
         );
-        self.store.local.allow(record.origin)?;
+        self.store.local.allow(record.origin, &record.manifest)?;
         self.store.trust_current()?;
         self.policy_for(record.origin).allow(&record.manifest)?;
         record.manifest.compatible()?;
@@ -655,9 +701,36 @@ impl Host {
         Ok(super::services::Effect::Message(format!("[{name}] {text}")))
     }
 
+    /// 提供「远程主机」的插件要一直在后台运行，启用后直接启动，不必再点一次。
+    /// 只限官方签名的版本和以前随主程序附带的旧版，其他原生插件仍由用户手动启动。
+    fn starts_when_enabled(&self, id: &str) -> bool {
+        use super::{bundled, capabilities::REMOTE_WORKSPACE, trust::Origin};
+        self.registry.find(id).is_ok_and(|record| {
+            let m = &record.manifest;
+            let trusted = match record.origin {
+                Origin::Official => true,
+                Origin::Developer => bundled::formerly_bundled(m),
+                _ => false,
+            };
+            trusted && m.kind == Kind::Native && m.requests(REMOTE_WORKSPACE)
+        })
+    }
+
+    /// 主程序打开时恢复运行，见 [`Self::starts_when_enabled`]。
+    /// 失败记在插件状态里，可在列表中重试，不影响其他插件。
+    pub(super) fn start_enabled(&mut self) {
+        let records = self.registry.records.iter().filter(|r| r.enabled);
+        let ids: Vec<_> = records.map(|r| r.manifest.id.clone()).collect();
+        for id in ids {
+            if self.starts_when_enabled(&id) && !self.running.contains_key(&id) {
+                let _ = self.apply(Action::Start(id), None, true);
+            }
+        }
+    }
+
     fn check_settings(&self, id: &str) -> Result<()> {
         let record = self.registry.find(id)?;
-        self.store.local.allow(record.origin)?;
+        self.store.local.allow(record.origin, &record.manifest)?;
         self.store.trust_current()?;
         self.policy_for(record.origin).allow(&record.manifest)?;
         record.manifest.compatible()
@@ -763,6 +836,9 @@ impl Host {
                 self.policy_for(record.origin).allow(&record.manifest)?;
                 self.store.enable(&mut self.registry, &id, true)?;
                 self.failures.remove(&id);
+                if self.starts_when_enabled(&id) && !self.running.contains_key(&id) {
+                    return self.apply(Action::Start(id), None, writable);
+                }
             }
             Action::Disable(id) => {
                 self.stop(&id)?;

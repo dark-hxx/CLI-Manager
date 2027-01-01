@@ -626,7 +626,12 @@ impl Workspace {
     }
 
     fn dock_content(&self, panel: Panel, width: f32, p: Theme, cx: &Context<Self>) -> Div {
-        let body = if self.project_id().is_none() && matches!(panel, Panel::Files | Panel::Git) {
+        let empty = self.project_id().is_none()
+            && match panel {
+                Panel::Files | Panel::Git => self.remote_scope().is_none(),
+                _ => false,
+            };
+        let body = if empty {
             col()
                 .flex_1()
                 .justify_center()
@@ -656,7 +661,7 @@ impl Workspace {
             .overflow_hidden()
             .bg(rgb(p.bg));
         // 独立面板自带标题栏时仅在合并模式保留切换入口。
-        let files_header = panel == Panel::Files && self.project_id().is_some();
+        let files_header = panel == Panel::Files && self.work_scope().is_some();
         if !self.prefs.appearance.sidebar.merged && (files_header || panel == Panel::Stats) {
             return dock.child(body);
         }
@@ -861,6 +866,39 @@ impl Workspace {
                         }),
                 )
                 .child(div().flex_1())
+                .children(
+                    self.plugins
+                        .commands_at("sidebar", self.lang())
+                        .into_iter()
+                        .take(4)
+                        .enumerate()
+                        .map(|(i, s)| {
+                            let tip = format!("{} · {}", s.title, s.name);
+                            let glyph = s.glyph;
+                            let plugin_id = s.plugin.clone();
+                            let click_s = s.clone();
+                            row()
+                                .id(("rail-plugin", i))
+                                .size(px(RAIL_BUTTON))
+                                .flex_none()
+                                .rounded(px(9.))
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |st| st.bg(rgb(p.hover)))
+                                .active(move |st| st.bg(rgb(p.pressed)))
+                                .tooltip(p.tip(tip))
+                                .child(p.home(glyph, 16., p.blue))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |ui, e: &MouseDownEvent, _, cx| {
+                                        ui.open_plugin_menu(&plugin_id, e.position, cx);
+                                    }),
+                                )
+                                .on_click(cx.listener(move |ui, _, _, cx| {
+                                    ui.invoke_plugin(click_s.clone(), cx);
+                                }))
+                        }),
+                )
                 .when(sidebar.cpu_cat, |e| {
                     e.child(self.cpu_cat(p).on_click(cx.listener(|ui, _, _, cx| {
                         ui.show_side_view(SideView::Resources, cx);

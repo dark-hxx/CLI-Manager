@@ -180,6 +180,12 @@ impl Workspace {
         }
         let id = self.agent_owner()?;
         let pane = self.agents.panes.get(&id)?;
+        if pane.remote_log.is_some() {
+            return self
+                .tab(id)
+                .is_some_and(|t| t.live() && t.is_remote())
+                .then_some(pane);
+        }
         (!pane.source.file.as_os_str().is_empty() && self.agent_can_link(id, &pane.source))
             .then_some(pane)
     }
@@ -234,23 +240,33 @@ impl Workspace {
                         .as_ref()
                         .filter(|last| last.owner.ptr_eq(&owner))
                         .map(|last| last.usage.clone());
-                    Some((owner, pane.source.clone(), cached))
+                    Some((owner, pane.source.clone(), pane.remote_log.clone(), cached))
                 }) else {
                     break;
                 };
-                let Some((owner, source, cached)) = job else {
+                let Some((owner, source, remote_log, cached)) = job else {
                     if !Self::refresh_composition(&view, cx).await {
                         break;
                     }
                     continue;
                 };
                 let key = owner.clone();
-                let result =
-                    cx.background_executor()
-                        .spawn(async move {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if let Some(buf) = remote_log {
+                            let guard = buf.read().unwrap_or_else(|e| e.into_inner());
+                            session_history::linked_remote_sample(
+                                source.tool,
+                                &guard,
+                                cached.as_deref(),
+                                &|| key.strong_count() > 0,
+                            )
+                        } else {
                             sample(&source, cached.as_deref(), || key.strong_count() > 0)
-                        })
-                        .await;
+                        }
+                    })
+                    .await;
                 if view
                     .update_in(cx, |ui, window, cx| {
                         // 相同标签也可重新关联，旧任务绝不能写到新主会话。
@@ -299,6 +315,7 @@ impl Workspace {
         let Ok(job) = view.update_in(cx, |ui, window, _| {
             let pane = ui.estimate_pane().filter(|pane| {
                 window.is_visible()
+                    && pane.remote_log.is_none()
                     && ui.prefs.appearance.info_enabled
                     && matches!(pane.source.tool, Tool::Claude | Tool::Codex)
             })?;
@@ -366,17 +383,32 @@ impl Workspace {
                 Some(last) if last.owner.ptr_eq(&owner) => last.log.clone(),
                 _ => Arc::new(Mutex::new(CompositionLog::new(pane.source.tool)?)),
             };
-            Some((owner, pane.source.clone(), log))
+            Some((
+                owner,
+                pane.source.clone(),
+                pane.remote_log.clone(),
+                pane.remote_comp_cursor.clone(),
+                log,
+            ))
         }) else {
             return false;
         };
-        let Some((owner, source, log)) = job else {
+        let Some((owner, source, remote_log, remote_cursor, log)) = job else {
             return true;
         };
         let (key, state) = (owner.clone(), log.clone());
         let result = cx
             .background_executor()
-            .spawn(async move { compose(&source, &state, || key.strong_count() > 0) })
+            .spawn(async move {
+                if let Some(buf) = remote_log {
+                    let guard = buf.read().unwrap_or_else(|e| e.into_inner());
+                    let mut cur = remote_cursor.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut log = state.lock().unwrap_or_else(|e| e.into_inner());
+                    log.read_remote(&guard, &mut cur, &|| key.strong_count() > 0)
+                } else {
+                    compose(&source, &state, || key.strong_count() > 0)
+                }
+            })
             .await
             .map_err(|_| ());
         view.update_in(cx, |ui, window, cx| {

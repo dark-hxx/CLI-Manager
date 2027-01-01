@@ -70,6 +70,7 @@ fn decode(origin: &Origin) -> Result<DynamicImage, &'static str> {
             let bytes = STANDARD.decode(&**base64).map_err(|_| "invalid base64")?;
             input::decode_picture(&bytes)
         }
+        Origin::Bytes { bytes, .. } => input::decode_picture(bytes),
         Origin::File(path) => input::load_image(path),
         Origin::Gone => Err("not in the log"),
     }
@@ -345,6 +346,102 @@ fn blank(name: &str, p: Theme) -> AnyElement {
 }
 
 impl Workspace {
+    fn resolve_origin(&self, origin: &Origin, tab_id: Option<u64>, cx: &Context<Self>) -> Origin {
+        let Origin::File(path) = origin else {
+            return origin.clone();
+        };
+        let Some(meta) = tab_id
+            .or_else(|| self.active())
+            .and_then(|id| self.tab(id))
+            .and_then(|t| t.remote.clone())
+        else {
+            return origin.clone();
+        };
+        let ref_key = path.to_string_lossy().into_owned();
+        if let Ok(cache) = meta.image_cache.lock() {
+            if let Some(bytes) = cache.get(&ref_key) {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut h = DefaultHasher::new();
+                ref_key.hash(&mut h);
+                return Origin::Bytes {
+                    id: h.finish(),
+                    bytes,
+                };
+            }
+            if cache.is_pending_or_failed(&ref_key) {
+                return Origin::Gone;
+            }
+        }
+        let Ok(mut cache) = meta.image_cache.lock() else {
+            return Origin::Gone;
+        };
+        if !cache.mark_pending(ref_key.clone()) {
+            return Origin::Gone;
+        }
+        drop(cache);
+        let Some(host_arc) = self.plugins.shared_host() else {
+            if let Ok(mut cache) = meta.image_cache.lock() {
+                cache.finish_err(&ref_key);
+            }
+            return Origin::Gone;
+        };
+        let key_fallback = ref_key.clone();
+        let cache_arc = meta.image_cache.clone();
+        let plugin_id = meta.plugin_id.clone();
+        let host_id = meta.host_id.clone();
+        let remote_project_id = meta.remote_project_id.clone();
+        let session_id = meta.session_id.clone();
+        let work = cx.background_spawn(async move {
+            let bridge = host_arc
+                .lock()
+                .ok()
+                .and_then(|h| h.plugin_bridge(&plugin_id).cloned())?;
+            let (stream, _) = bridge
+                .open_stream(
+                    "telemetry.fetch_transcript_image",
+                    serde_json::json!({
+                        "hostId": host_id,
+                        "remoteProjectId": remote_project_id,
+                        "sessionId": session_id,
+                        "refKey": ref_key,
+                    }),
+                    crate::plugins::remote_bridge::BULK_WINDOW,
+                    Duration::from_secs(15),
+                )
+                .ok()?;
+            let mut out = Vec::new();
+            while let Ok(item) = stream.recv() {
+                match item {
+                    crate::plugins::remote_bridge::StreamItem::Data { payload, flags } => {
+                        if out.len() + payload.len() > crate::remote::REMOTE_IMAGE_MAX_BYTES {
+                            return None;
+                        }
+                        out.extend_from_slice(&payload);
+                        if flags & crate::plugins::remote_bridge::FLAG_END_STREAM != 0 {
+                            break;
+                        }
+                    }
+                    crate::plugins::remote_bridge::StreamItem::Closed(_) => break,
+                }
+            }
+            Some((ref_key, out))
+        });
+        cx.spawn(async move |view, cx| {
+            let res = work.await;
+            if let Ok(mut cache) = cache_arc.lock() {
+                match res {
+                    Some((k, bytes)) => {
+                        let _ = cache.finish_ok(k, bytes);
+                    }
+                    None => cache.finish_err(&key_fallback),
+                }
+            }
+            let _ = view.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        Origin::Gone
+    }
+
     fn chat_tile(
         &self,
         id: (&'static str, usize),
@@ -355,7 +452,10 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let picture = &pictures[at];
-        let (origin, name) = (picture.origin.clone(), picture.name.clone());
+        let (origin, name) = (
+            self.resolve_origin(&picture.origin, None, cx),
+            picture.name.clone(),
+        );
         let missing = if name.is_empty() {
             self.t("图片无法显示", "Image unavailable").to_owned()
         } else {
@@ -448,7 +548,7 @@ impl Workspace {
                 .cursor_pointer()
                 .tooltip(p.tip(self.t("点击看大图", "Click to enlarge")))
                 .child(Fitted {
-                    origin,
+                    origin: self.resolve_origin(&origin, Some(id), cx),
                     missing: self.t("图片无法显示", "Image unavailable"),
                     p,
                 })
@@ -600,6 +700,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let loose: Vec<_> = pictures.iter().filter(|p| !p.written()).cloned().collect();
+        let is_remote = self.tab(id).is_some_and(|t| t.is_remote());
         let Some(view) = self.chat_mut(id) else {
             return;
         };
@@ -607,15 +708,19 @@ impl Workspace {
             .restore(crate::cli::picture::without(body, &loose));
         for picture in loose {
             match &picture.origin {
-                Origin::File(path) => {
+                Origin::File(path) if !is_remote => {
                     if !self.chat_attach(id, path) {
                         self.show(self.chat_attachment_issue(id), cx);
                     }
                 }
+                Origin::File(_) => {}
                 Origin::Data { base64, .. } => {
                     if let Ok(bytes) = STANDARD.decode(&**base64) {
                         self.paste_picture(id, bytes, cx);
                     }
+                }
+                Origin::Bytes { bytes, .. } => {
+                    self.paste_picture(id, bytes.to_vec(), cx);
                 }
                 Origin::Gone => {}
             }
@@ -673,7 +778,7 @@ impl Workspace {
     ) -> Option<Stateful<Div>> {
         let viewing = self.viewing.as_ref()?;
         let picture = &viewing.pictures[viewing.at];
-        let origin = picture.origin.clone();
+        let origin = self.resolve_origin(&picture.origin, None, cx);
         // 底色固定是暗的，文字与按钮不跟主题。
         let (ink, dim) = (0xf2f2f2, 0xb4b4b4);
         let count = viewing.pictures.len();
@@ -806,9 +911,17 @@ mod tests {
     fn broken_or_missing_pictures_are_errors_not_panics() {
         assert!(decode(&Origin::Gone).is_err());
         assert!(decode(&Origin::File("/no/such/picture.png".into())).is_err());
-        let Origin::Data { id, .. } = png(2, 2) else {
-            panic!()
+        let Origin::Data { id, base64 } = png(2, 2) else {
+            panic!("expected inline data");
         };
+        let raw = STANDARD.decode(&*base64).unwrap();
+        assert!(
+            decode(&Origin::Bytes {
+                id,
+                bytes: raw.into(),
+            })
+            .is_ok()
+        );
         for base64 in ["!!!", "QUJD"] {
             let base64 = base64.into();
             assert!(decode(&Origin::Data { id, base64 }).is_err());

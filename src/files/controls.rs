@@ -123,13 +123,13 @@ impl Workspace {
             && (self.sidebar_files_visible()
                 || (!self.prefs.workspace_layout.panel_hidden
                     && self.prefs.panel == Some(Panel::Files)))
-            && self.project_id().is_some()
-            && self.project_id() == self.files.project
+            && self
+                .work_scope()
+                .is_some_and(|(project, root)| self.files.owns(project, &root))
     }
 
     pub(super) fn file_job(&mut self, relative: PathBuf) -> Option<Request> {
-        let project = self.project_id()?;
-        let root = self.project_dir()?.to_owned();
+        let (project, root) = self.work_scope()?;
         self.files.serial += 1;
         Some(Request {
             serial: self.files.serial,
@@ -147,6 +147,11 @@ impl Workspace {
             return;
         }
         if !self.in_files() || self.files.writing || self.files.pending.is_some() {
+            return;
+        }
+        if !matches!(action, Action::Search) && !self.files_writable() {
+            let issue = self.files_gate().unwrap_or(Issue::ReadOnly);
+            self.show(issue.message(self), cx);
             return;
         }
         let Some(job) = self.file_job(PathBuf::new()) else {
@@ -195,9 +200,7 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 let (job, result) = task.await;
                 let _ = this.update(cx, |ui, cx| {
-                    if !ui.in_files()
-                        || !job.matches(ui.files.serial, ui.project_id(), ui.project_dir())
-                    {
+                    if !ui.in_files() || !job.matches(ui.files.serial, ui.work_scope()) {
                         return;
                     }
                     let Some(edit) = &mut ui.files.editor else {
@@ -252,7 +255,7 @@ impl Workspace {
         let Some(edit) = &self.files.editor else {
             return;
         };
-        if self.project_dir() != Some(edit.root.as_path()) {
+        if self.work_scope().is_none_or(|(_, root)| root != edit.root) {
             return;
         }
         let action = edit.action.clone();
@@ -304,7 +307,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let (job, folder, result, action, name) = task.await;
             let _ = this.update(cx, |ui, cx| {
-                if !job.matches(ui.files.serial, ui.project_id(), ui.project_dir()) {
+                if !job.matches(ui.files.serial, ui.work_scope()) {
                     return;
                 }
                 ui.files.writing = false;
@@ -315,7 +318,8 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Err(Issue::Conflict) if ui.files.editor.is_some() => {
+                    // 远程不提供替换，同名时直接提示。
+                    Err(Issue::Conflict) if ui.files.editor.is_some() && !is_remote(&job.root) => {
                         ui.change_conflict(action, name, cx)
                     }
                     Err(issue) => {
@@ -328,7 +332,7 @@ impl Workspace {
                     Ok((path, tree)) => {
                         ui.files.editor = None;
                         if !folder {
-                            ui.refresh_file_git(cx);
+                            ui.refresh_local_git(cx);
                         }
                         if let Ok(listing) = tree
                             && let Some(index) =

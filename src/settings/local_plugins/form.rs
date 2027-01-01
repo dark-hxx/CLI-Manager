@@ -1,5 +1,5 @@
 use super::*;
-use crate::plugins::{AGENT_ACTIVITY, Setting};
+use crate::plugins::{AGENT_ACTIVITY, PROJECTS_WRITE, Setting};
 use serde_json::Value;
 
 impl Workspace {
@@ -49,6 +49,48 @@ impl Workspace {
                         move |ui, cx| {
                             ui.plugin_action(
                                 Action::Configure(owner.clone(), AGENT_ACTIVITY.into(), !shared),
+                                cx,
+                            )
+                        },
+                    )),
+            );
+        }
+        if m.writes_projects() {
+            let owner = m.id.clone();
+            let granted = item.values.get(PROJECTS_WRITE).and_then(Value::as_bool) == Some(true);
+            form = form.child(
+                row()
+                    .gap(px(8.))
+                    .p(px(9.))
+                    .rounded(px(8.))
+                    .bg(rgb(mix(p.panel, p.accent, 6)))
+                    .child(icon("ShieldAlert", 15., p.accent))
+                    .child(
+                        col()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(text(
+                                self.t("允许远程编辑项目", "Allow remote project editing"),
+                                13.,
+                                p.text,
+                            ))
+                            .child(text(
+                                self.t(
+                                    "可控制本机的设备能新建、修改和移除项目与目录，不删除磁盘文件",
+                                    "Devices with control can add, change and remove projects and folders. Files on disk are kept.",
+                                ),
+                                12.,
+                                p.sub,
+                            )),
+                    )
+                    .child(control(
+                        self.switch_view(format!("plugin-projects-write-{owner}"), granted, p),
+                        editable,
+                        cx,
+                        move |ui, cx| {
+                            ui.plugin_action(
+                                Action::Configure(owner.clone(), PROJECTS_WRITE.into(), !granted),
                                 cx,
                             )
                         },

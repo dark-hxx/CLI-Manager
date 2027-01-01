@@ -1,3 +1,233 @@
+# Windows · 2027-01-01 · 局域网远程改从插件市场安装（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未推送、未发布。主程序不再内嵌 `fardock.clim-remote`，只保留旧内嵌版 0.1.4–0.1.10 的指纹。插件源码、SDK 副本和原生插件构建流程放进插件仓库的本地分支 `feat/clim-remote`，版本 0.1.11。
+- **自动化验证**：
+  - 宿主测试：`plugins::` 105 通过、8 忽略；其余 1149 通过、24 忽略。`cargo clippy --all-targets --locked` 无错误，仍有告警，未逐条与改动前对比。
+  - 7 个旧内嵌包的清单和程序哈希与指纹表一致。新增测试覆盖旧版免开发者模式、更新为官方签名版、改动过的包不受信任。
+  - 插件仓库：`clim-remote` 127 通过；`test_store.py`、`test_scan.py` 通过；在 Windows x64 上构建 0.1.11 并用临时密钥签名通过。
+  - 跨进程 E2E（0.1.11 未签名包）：通过。
+- **未验证**：没有做实窗检查；没有用真实市场安装或更新；两个 GitHub 工作流没有运行过；没有重新打包主程序，也没有在双机上测试。
+- **发布顺序**：先在市场上架 0.1.11，再发布去掉内嵌插件的主程序，否则新用户装不到局域网远程。
+- **回滚**：还原本次改动即可恢复内嵌。已更新为官方签名版的用户，需先卸载插件（保留数据）才能换回内嵌版。
+
+# Windows · 2027-01-01 · 远程项目管理、文件与信息栏（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未推送、未发布。`clim-remote` 升到 0.1.8 并重新打包内置。远程主机、目录、项目的右键菜单补全新建、编辑、克隆、移除、移动、置顶和外观；远程项目可用文件面板；远程标签的信息栏改为显示对方电脑的数据。
+- **自动化验证**：
+  - 宿主全量测试 1160 通过、26 忽略；`clim-remote` 124 通过。两边 `cargo fmt --check` 无差异。
+  - 跨进程 E2E（内置的 0.1.8 包，被控端以无界面方式运行同一个程序）：通过。新增检查：读写文件、拒绝旧修订号和项目外路径、新建、重命名、列目录、Git 状态、系统状态、修改项目、环境变量不能读回但对新终端生效。
+  - 宿主 `cargo clippy --all-targets --locked`：无错误，仍有告警；其中远程、插件、编辑器和工作区相关的 9 处经 `git blame` 确认都在以前提交的行上，其余在本次未改的文件里。插件有 1 条已有告警。
+- **未验证**：
+  - 没有做实窗检查。当时 Windows 会话已断开，截图全黑，菜单、表单、文件面板和信息栏的外观与点击都没有看过。
+  - 被控端为桌面版时，经授权写入真实项目树的通路只有单元和集成测试，没有用两个桌面程序跑通。
+  - 没有双机、Linux、macOS 验证；插件的 Unix 代码没有编译过。没有重新打包主程序。
+- **回滚**：还原本次提交即可，工作区文件格式没有变化。旧版主程序或插件作为对端时，新入口显示「对方版本不支持」。
+
+# Windows · 2027-01-01 · 远程标签的今日项目用量（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未推送、未发布。`clim-remote` 升到 0.1.7，新增只读方法 `usage.today`；远程标签的「今日项目用量」改为显示被控端统计的数据。
+- **自动化验证**：
+  - 宿主测试：`plugins::` 97 通过、8 忽略；其余 1050 通过、18 忽略。`clim-remote` 107 通过。
+  - 跨进程 E2E（用内嵌的 0.1.7 包）：通过。新增一步：在被控端写入合成 Codex 日志，主控端读到的四类 Token 与日志一致。
+  - 宿主与插件 `cargo fmt --check`、`cargo clippy --all-targets --locked`：无错误。插件仍有 1 条已有告警；宿主仍有告警，未逐条与改动前对比。
+- **未验证**：没有做实窗检查，没有双机、Linux、macOS 验证，也没有用真实会话日志核对总数；没有重新打包主程序。
+
+# Windows · 2027-01-01 · 远程标签的实时统计（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未推送、未发布。`clim-remote` 升到 0.1.6。被控端没装 Hook 时，按进程证据找到终端里 CLI 正在写的会话日志并推给主控端；断线后自动重新订阅；远程标签的「今日项目用量」当时显示「—」，不再显示本机数字（后续见上一节）。
+- **自动化验证**：
+  - `cargo test --locked plugins::`：97 通过、8 忽略；其余宿主测试 1046 通过、18 忽略；`clim-remote` 99 通过。
+  - 跨进程 E2E（用内嵌的 0.1.6 包，新增无 Hook 时收到日志）：通过。
+  - 宿主与插件 `cargo fmt --check`：通过。宿主 `cargo clippy --workspace --all-targets --locked`：无错误，仍有告警，未逐条与改动前对比；插件 `cargo clippy --all-targets --locked`：无错误，1 条未使用字段告警。
+  - `scripts/package.ps1 -Profile release`：通过。`scripts/test-installer.py`：通过；它用替身程序检查安装脚本，不是安装本次的安装包。
+  - 真实 codex-cli 0.180.0 配合本地假模型服务：全程打开会话日志，能由系统接口查到持有进程。只验证了查找依据，没有经过远程链路。
+- **实窗验证**：主控端是打包出的 release 主程序，使用隔离数据，经 `127.0.0.1` 连接，浅色主题。被控端是同一插件的无界面 Agent，终端里运行写合成日志的替身 CLI，均未装 Hook。
+  - Codex：会话编号、分支、消息数、时长、Token、趋势、模型、上下文、工具调用都有数据，并随日志增长；数值与合成日志一致。替身所用模型没有单价，费用显示「未配置单价」。
+  - Claude Code：Token、费用、工具调用有数据；其余卡片当时未打开，未核对。
+  - 手动断开再连接：统计补上断线期间的记录，没有重复计算。
+- **排查记录**：桌面版被控端按系统登录环境启动终端，不用测试实例的 `PATH` 和配置目录，因此启动了真实 Claude Code。停在目录信任提示时退出，未确认信任，未发送内容；随后改用无界面 Agent。
+- **未验项**：桌面版被控端配合真实 CLI 的完整链路、两台电脑联调、被控端重启后的恢复、深色主题、macOS/Linux、在真实安装上更新。
+- **已知限制**：远程 Antigravity 没有 Hook 时仍无数据。安装包另含工作区里一处未提交的改动（`src/terminal_tabs.rs`，远程标签显示工具图标），不属于本次提交。
+
+# Windows · 2027-01-01 · 远程主机按系统显示图标（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未推送、未发布。`clim-remote` 升到 0.1.5，握手多报一项可选的 Linux 发行版编号；主控端记住对方系统，离线也显示。
+- **自动化验证**：
+  - `cargo test --locked plugins::`：97 通过、8 忽略；其余宿主测试 1045 通过、18 忽略；`clim-remote` 94 通过。
+  - 跨进程 E2E（用内嵌的 0.1.5 包）：通过。
+  - 宿主与插件 `cargo fmt --check`：通过。宿主 `cargo clippy --workspace --all-targets --locked`：无错误，仍有告警，未逐条与改动前对比；插件未单独跑 clippy。
+  - `scripts/package.ps1 -Profile release`：通过。`scripts/test-installer.py`：通过；它用替身程序检查安装脚本，不是安装本次的安装包。
+- **实窗验证**：release 主程序，两个实例使用隔离数据，在独立桌面经 `127.0.0.1` 互连，浅色主题。
+  - 没有系统信息的旧记录先显示通用服务器图标；连接后，由对方真实上报变为蓝色 Windows 图标，断开后变灰，仍显示 Windows。
+  - macOS、Ubuntu、deepin、Debian、Fedora、Arch、其他 Linux：用合成的离线记录核对，图标和名称正确，状态点没有遮住图形。
+- **未验项**：macOS、Linux 真机上报系统，以及这些图标在线时的品牌色；深色主题；两台电脑联调；在真实安装上更新。
+
+# Windows · 2026-12-31 · 局域网远程改为内置插件（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未推送、未发布。`clim-remote` 0.1.4 嵌入 Windows x64 主程序，默认停用；点「启用」即启动，已启用的随主程序启动，不需要开发者模式。
+- **自动化验证**：
+  - `cargo test --locked plugins::`：97 通过、8 忽略；其余宿主测试 1044 通过、18 忽略；`clim-remote` 93 通过。
+  - 跨进程 E2E（用内嵌的 0.1.4 包，覆盖配对、远程终端、撤销）：通过。
+  - 宿主与插件 `cargo fmt --check`：通过。宿主 `cargo clippy --workspace --all-targets --locked`：无错误，仍有告警，未逐条与改动前对比。
+  - `scripts/package.ps1 -Profile release`：通过，含安装包与便携包校验。`scripts/test-installer.py`：通过；它用替身程序检查安装脚本，不是安装本次的安装包。
+- **实窗验证**：用打包出的 release 主程序，两个实例使用隔离数据，在独立桌面经 `127.0.0.1` 互连，浅色主题。
+  - 全新数据首启：插件已在列表中、默认停用、没有监听端口。两端各点一次「启用」后运行并开始监听；退出后端口释放，重启后自动恢复监听。
+  - 「管理」页来源显示「随主程序附带」，展开后只有停止与重启，没有卸载。
+  - 被控端共享记录缺少目录时，启动后自动补齐；主控端按「业务 / 后端」层级显示。
+  - 主控端启动远程 Claude Code，显示了它的目录信任提示；没有继续操作，未发送任何内容。
+  - 「远程桌面」两个输入框为单层边框、没有「确定」；填好后直接点「连接」，填写的地址生效（用未监听的端口，按预期报连接失败）。
+- **排查记录**：首轮被控端启用后显示「插件无响应」，原因是测试数据把 `group` 写成 `null`，插件读取失败后退出。程序自身只写数组；改正测试数据后从头复测通过。插件启动即退出时，界面也显示「插件无响应」，看不出具体原因，本次未改。
+- **未验项**：在真实安装上更新、两台电脑联调、从手动安装的旧版升级的实窗操作（有自动化测试）、深色主题、macOS/Linux。
+- **已知现象**：在没有打开标签的远程项目上双击会打开两个终端（单击已会打开一个），本次未改。
+
+# Windows · 2026-12-31 · 远程 Git 面板本地安装包（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，宿主代码为 `85ab888f`；`clim-remote` 升到 0.1.2。未签名、未推送、未发布。
+- **自动化验证**：
+  - `scripts/package.ps1 -Profile release`：通过，含安装包与便携包校验；`scripts/test-installer.py` 隔离安装、更新、卸载：通过。
+  - `plugin.py check / smoke --command manage / pack`：通过。
+  - 跨进程 E2E（用打包后的 0.1.2）：首次失败，原因是测试仍要求「仅观看」能新开终端，而被控端自 `90880900` 起拒绝。改为断言拒绝新开、允许只读接入已有会话后**通过**。E2E 不覆盖 Git 面板。
+- **未验项**：新安装包未在真实环境安装；Git 面板的实窗点击、双机联调、macOS/Linux。宿主 clippy 的原有告警未处理。
+
+# Windows · 2026-12-31 · 侧栏远程主机的按钮与菜单（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未提交。只改宿主：新增 `src/tree/remote_menu.rs`，改 `src/tree/remote.rs`、`src/tree.rs`、`src/workspace.rs`、`src/terminal_tabs/close.rs`；协议与插件不变。
+- **自动化验证**：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo test --workspace --locked`：**1118 通过、0 失败、26 忽略**（新增 3 项：重试中的主机给出取消、目录范围不误含同名前缀、折叠全部目录包含中间层级）。期间有一次全量运行 `mutation_refuses_link_parent_and_link_rename` 在创建符号链接时报 os error 2，原因未查明，未改动该模块；单独复跑 5 次和随后全量复跑均通过
+  - `cargo clippy --workspace --all-targets --locked`：无错误；原有告警未处理，本次改动行没有新增
+- **实窗验证**：debug 版配合隔离的 `FARDOCK_HOME`，在独立的隐藏桌面运行，本机自连、合成项目、浅色主题。
+  - 已点击并确认结果：「+」打开远程面板；点离线主机连接；「启动本目录」打开两个项目；已有标签时「打开终端」不重复新开；向下分屏；目录「关闭标签」关掉 3 个；不可达主机重试时显示原因，点取消后回到离线。
+  - 已看画面：主机、目录、项目三种右键菜单和悬停按钮。
+- **未验项**：没有逐一点击向右分屏、复制、重命名、展开 / 折叠全部目录、断开、活跃会话挂接 / 结束；32 个标签上限、深色主题、双机联调、macOS/Linux。
+
+# Windows · 2026-12-31 · 远程记录多条显示与主机改名（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，代码提交 `0a3e457f`。
+  - 宿主：新增能力 `ui.panel.records.v1`（每卡 32 行、控件与按钮合计 200）；记录行内联改名；侧栏「远程主机」右键「重命名」；改名后同步已打开标签的主机名。
+  - `clim-remote` 0.1.1：每张记录卡最多 20 台；自定义名称与电脑名分开保存；新增 `workspace.rename_host`。
+- **自动化验证**（在该提交的干净工作树上，附加本次 E2E 断言）：
+  - 宿主全量单测：**1115 通过、0 失败、26 忽略**。与 release 构建、E2E 同时运行时 `bridge_stress_keeps_main_rpc_ping_fast_and_tracks_v2_terminals` 曾超时一次，构建结束后全量复跑及单独 3 次均通过。
+  - `clim-remote`：`cargo test` **38 通过**，`cargo clippy --locked --all-targets -- -D warnings` 通过；两边 `cargo fmt --check` 通过。
+  - `plugin.py check / smoke --command manage / pack`：通过。
+  - 跨进程 E2E（新增改名、留空恢复电脑名断言）：**通过**。
+  - `scripts/package.ps1 -Profile release`：通过，含安装包与便携包校验。
+- **未验项**：实窗点击与截图、双机联调、macOS/Linux。宿主 clippy 的原有告警未处理，本次改动行没有新增。
+
+# Windows · 2026-12-30 · 被控记录与主控记录的显示（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未提交。
+  - 宿主与 `plugin-sdk`：`ui.panel.rows.v1` 新增 `dashboard.aligned`（同序卡片同排等高）和信息行 `status`（两行记录）；菜单按 `danger` 显示红字，左上「清空共享项目」因此也变红。
+  - `clim-remote`：两张记录卡重排；设备名取本机电脑名；记录对方 IP，连接、断开时间落盘；重连循环按批次号区分，取消后可立即重连。
+- **自动化验证**：
+  - `cargo fmt --all -- --check`、`clim-remote` 的 `cargo fmt -- --check`：通过
+  - `cargo test --workspace`：**1115 通过、0 失败、26 忽略**
+  - `clim-remote`：`cargo test --locked` **37 通过**，`cargo clippy --locked --all-targets -- -D warnings` 通过
+  - `plugin-sdk`：`cargo test --locked` **16 通过**；`tap-code`：`cargo check --locked --all-targets` 通过
+  - `plugin.py check / smoke --command manage / pack`：通过（包输出到临时目录，未更新 `target/dist`）
+  - 跨进程 E2E（`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored`，新增记录卡在线状态、地址和设备名断言）：**3.14s 通过**
+- **实窗验证**：debug 版配合隔离的 `FARDOCK_HOME`，在独立的隐藏桌面运行并截图，记录为合成数据，在线状态为本机自连。已看浅色主题的离线、在线、重试、「•••」菜单、最小宽度 820，以及深色主题下一侧为空。
+- **未通过**：`cargo clippy --workspace --all-targets -- -D warnings` 仍是原有 24 条，本次没有新增。
+- **未验项**：双机联调、授权撤销与版本不兼容的红点画面（撤销状态有自动化测试）、超过 5 条记录的画面、macOS/Linux。
+
+# Windows · 2026-12-30 · 远程终端不显示与项目目录分组（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`，未提交。
+  - 远程标签的 `project` 为 `0`，`Workspace::current()` 按当前项目过滤后恒为空，主区因此停在欢迎页。现在远程标签不按本机项目过滤；`read_files` / `refresh_file_git` 不再因远程标签活动而跳过本机读取；远程输出只识别网页链接。
+  - 被控端按“目录 + 项目编号”保存共享项目（原先只按目录，同目录的多个项目只剩一个），重新共享时按本机项目树重排，增减后推送 `workspace.projects_changed`；主控端收到后更新列表。
+  - 共享确认文案补全所属文件夹、默认工具、图标和颜色。
+- **自动化验证**：
+  - `cargo fmt --all -- --check`、`clim-remote` 的 `cargo fmt -- --check`：通过
+  - `cargo test --workspace`：**1115 通过、0 失败、26 忽略**（新增 `remote_tab_shows_without_a_matching_local_project`、`output_from_another_machine_only_links_to_the_web`）
+  - `clim-remote`：`cargo test --locked` **33 通过**，`cargo clippy --locked --all-targets -- -D warnings` 通过（新增同目录多项目、重排、推送三项测试，扩展客户端在线更新测试）
+  - `plugin-sdk`：`cargo test --locked` **16 通过**；`tap-code`：`cargo check --locked --all-targets` 通过
+  - `plugin.py check / smoke --command manage / pack`：通过（包输出到临时目录，未更新 `target/dist`）
+  - 跨进程 E2E（`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored`，新增在线共享后对端自动更新）：**3.18s 通过**
+- **未通过**：`cargo clippy --workspace --all-targets -- -D warnings` 有 24 条，均不在本次改动的代码行。
+- **偶发失败**：4 轮全量测试中有 1 轮 `cmd_cli_exit_keeps_the_same_pty_writable` 失败（与插件测试并行运行时，PowerShell 15 秒内无输出）；单独重跑 5 次、全量重跑 2 次均通过，未查明原因，本次未改 `src/terminal`。
+- **未验项**：实窗点击远程项目后的终端画面与文件夹分组显示、双机联调、macOS/Linux。
+
+# Windows · 2026-12-30 · 侧栏专用入口、主/被控记录与实时权限控制（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`。宿主新增插件中立 `"sidebar"` 菜单挂载点（`contributions.rs`、`mounts.rs`、`plugin-sdk/validation.py`、`src/tree.rs` 侧栏底部、`src/dock.rs` 右侧工具轨、`src/settings.rs` 「设置 → 插件」下方），插件安装启用后自动呈现「远程面板」入口、停用/卸载即自动消失（零 `Box::leak`）；`PanelAction` 新增向后兼容 `danger: bool`（红字危险内联操作）；优化 `SyncScope::describe` 为插件中立措辞；`clim-remote` 补齐 `host_project_id` 绑定态回显（选择器显示「已绑定」）、清空共享项目、全局与单设备 `read_only` 服务端强校验（含拒绝 `'K'` 抢占与降权即时踢断重连）、左下「被控记录」（在线态、相对时间、逐设备「允许控制/仅观看」与「撤权」）及右下「主控记录」（在线态、相对时间、「连接/断开」、「可控/仅观看」与「移除」）。
+- **自动化验证（已通过）**：
+  - `cargo fmt --all -- --check`、`cargo fmt --manifest-path examples/plugins/clim-remote/Cargo.toml -- --check`：通过
+  - `cargo check --workspace`：通过（0 warning）
+  - `cargo test --workspace`：**1108 通过、0 失败、26 忽略**（0 warning；新增 `sidebar_menu_mount_appears_on_enable_and_vanishes_on_disable_or_uninstall`）
+  - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -- -D warnings`：**16 通过**、0 warning
+  - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -- -D warnings`：**30 通过**（新增 `set_read_only_persists_and_kicks_active_connections`、`add_with_host_id_updates_existing_and_clear_empties_store`、`server_enforces_read_only_and_blocks_takeover_for_device_or_global_policy`）、0 warning
+  - `cargo check --locked --manifest-path examples/plugins/tap-code/Cargo.toml`：通过（0 warning）
+  - `python plugin-sdk/plugin.py check/smoke/pack examples/plugins/clim-remote --output target/dist`：通过（`initialize / hostContext / ping / executeCommand / shutdown OK`）
+  - 真实 3 进程跨进程 E2E（`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored --nocapture`）：**2.80s 通过**
+  - 宿主中立性扫描：`src/**/*.rs`、`src/*.rs`、`plugin-sdk/src/*.rs` 搜索 `"clim-remote"` 为 **0 命中**
+- **发行产物（`target/dist/`）**：
+  - `fardock.clim-remote-0.1.0-windows-x64.fdplug`（`2186011` bytes）：`SHA256=8558F598FED0B5B4145916847B83C5513D41ABA3CB311C4CF9F9CED32FAF052C`
+  - `CLI-Manager_1.5.13_x64-setup.exe`（`14013037` bytes）：`SHA256=F50FC56B025291C23DFFF177B5865D103B7088398CAE1B51654CC24AFC30CF67`
+  - `CLI-Manager-V1.5.13-Windows-x64-portable.zip`（`20389293` bytes）：`SHA256=27913EB6D2A4FA7B83CA1D3C74ECBC40B5F184C2A042A3B553C42B1123275757`
+- **未验项**：实窗视觉检查（左侧栏底部/右侧轨/设置导航入口、四卡布局及浅深主题/窄窗、多台设备时的截断排版）、真实双机局域网联调与 macOS/Linux 实跑。
+
+# Windows · 2026-12-30 · 双卡控制面板视觉与交互打磨（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`。向后兼容扩展 `ui.panel.rows.v1`（全部新字段 `#[serde(default, skip_serializing_if = ...)]`）：`DashboardRow` 新增 `copy_value` / `inline`（最多 4 项同区控件，允许内联行省略 `label`）；`PanelAction` 与 `Control::Input` 新增安全白名单 `icon`（`eye`/`eye-off`/`refresh`/`edit`/`folder`/`copy`）；`Control::Input` 新增 `value`、`note`、`beside`（同区右侧并列开关）、`masked`。同步更新 `examples/plugins/tap-code` 6 处字面量保持默认行为零变化。面板视觉对齐极简远程桌面风格：去左侧竖条、标题与说明置于卡片顶部、复制框内联 `切换 IP` / `修改端口` / `临时密码 ▾` / 眼睛 / 刷新 / 编辑图标、右侧 `仅观看` 并列于 `远端 IP 或域名` 标签行、底部通栏主「连接」按钮、已配对主机独立列于右侧下方；双卡 `Control::Input` 支持预填与回车/「确定」直接提交（不再弹重复确认框，按钮 `confirm`/`paste` 与项目选择授权不变）。
+- **自动化验证（已通过）**：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo check --workspace`：通过（0 warning）
+  - `cargo test --workspace`：**1107 通过、0 失败、26 忽略**（0 warning；新增 `inline_and_beside_fields_validate_allowlists_and_uniqueness` 校验测试）
+  - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -- -D warnings`：**16 通过**、0 warning
+  - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -- -D warnings`：**27 通过**、0 warning
+  - `cargo check --locked --manifest-path examples/plugins/tap-code/Cargo.toml`：通过（0 warning）
+  - `python plugin-sdk/plugin.py check/smoke/pack examples/plugins/clim-remote --output target/dist`：通过（`initialize / hostContext / ping / executeCommand / shutdown OK`）
+  - 真实 3 进程跨进程 E2E（`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored --nocapture`）：**2.76s 通过**（含 `copy_value` 热重绑校验与隐藏密码后仍可复制）
+  - 宿主中立性扫描：`src/**/*.rs`、`src/*.rs`、`plugin-sdk/src/*.rs` 搜索 `"clim-remote"` 为 **0 命中**
+- **发行产物（`target/dist/`）**：
+  - `fardock.clim-remote-0.1.0-windows-x64.fdplug`（`2163322` bytes）：`SHA256=F731FBED9814E79F131D406B4E04F84579A07594081CEF5F7E59135AEDF14A36`
+  - `CLI-Manager_1.5.13_x64-setup.exe`（`13970277` bytes）：`SHA256=DFA3173C0C6E4035D0CBEC639BBC4E79C7440AA5CDBBFF1392832EA4648B2E70`
+  - `CLI-Manager-V1.5.13-Windows-x64-portable.zip`（`20334662` bytes）：`SHA256=542B570C96924D96416D49C49595A776FF9A823EDB71C827F5276CAC1465CCE5`
+- **未验项**：新版双卡面板的实窗视觉截图（浅/深主题、窄窗、下拉展开位置、内联输入编辑态）、真实双机局域网联调与 macOS/Linux 实跑。
+
+# Windows · 2026-12-30 · 局域网远程双卡直连与内嵌自启 Agent（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`。将 `clim-remote` 与通用面板（插件中立）改造为类似远程桌面的零门槛双卡体验：启动即自动拉起内置 TLS 1.3 监听（优先私有局域网 IPv4、默认 `7420`，回退 `127.0.0.1:7420`，绝不隐式绑定 `0.0.0.0` / `::`）；左卡「本桌面」展示高对比度 `IP:端口` 与密码复制框、网卡 IP 下拉切换、热修改端口（不断开既有 PTY）、临时随机 8 位 / 固定自定义密码切换与刷新、隐藏/显示/复制密码、可选配对二维码及原生 `workspace.all` 多选共享项目；右卡「远程桌面」支持 `IP[:端口]`（兼容 `clim-remote://pair/v1?...` URI）+ 连接密码（已配对可留空）+「仅观看」开关（`read_only` 只读挂载）+ 通栏主「连接」按钮及已配对主机状态列表。宿主仅做通用视觉增强（`dashboard.rs` 复制框与单主按钮通栏、`live.rs` 面板输入框描边背景、`TerminalOpenReq.read_only`）。
+- **自动化验证（已通过）**：
+  - `cargo fmt --all -- --check`（主仓、`plugin-sdk`、`examples/plugins/clim-remote` 三仓全通过）
+  - `cargo check --workspace`：通过（0 warning）
+  - `cargo test --workspace`：**1106 通过、0 失败、26 忽略**（0 warning）
+  - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -- -D warnings`：**16 通过**、0 warning
+  - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -- -D warnings`：**27 通过**（新增网卡枚举与安全选项键、访问密码临时/固定/刷新/锁定、内嵌 Agent 自启/热重绑/密码切换、`normalize_addr` 与免 URI `IP:Port + 密码` + `read_only` 配对单测）、0 warning
+  - `python plugin-sdk/plugin.py check/smoke/pack examples/plugins/clim-remote --output target/dist`：通过（`initialize / hostContext / ping / executeCommand / shutdown OK`）
+  - 真实 3 进程跨进程 E2E（`plugins::tests::e2e_remote_plugin_package_bridge_pair_terminal_and_revoke -- --ignored --nocapture`，使用重打包 `.fdplug` 与 release `clim-remote.exe`）：**2.73s 通过**。覆盖：免 CLI 自启监听并通过宿主 `PanelSpec::valid()`（`IP:端口` 与密码行均为 `copy: true`）、`host.port` 热重绑新端口、`host.pw_mode=fixed` + `host.fixed_pw` + `host.refresh_pw`、免 64 位 URI 仅用 `remote.addr` + `remote.password` + `client.connect` TLS 1.3 mTLS 配对、`read_only=true` 单端只读挂载（`!writable`、`Reader`）、正常 `Writer`/`Reader` 与 `take_remote_control()` 抢占、`mention_paths` 正常与 `../outside` 拒绝、PNG 上传与拉取字节一致、`terminate_session`、`devices revoke` → `auth_revoked`、停止后 B 机无 `.jsonl` 落盘。
+  - 宿主中立性扫描：`src/**/*.rs`、`src/*.rs`、`plugin-sdk/src/*.rs` 搜索 `"clim-remote"` 为 **0 命中**。
+- **发行产物（`target/dist/`）**：
+  - `fardock.clim-remote-0.1.0-windows-x64.fdplug`（`2161228` bytes）：`SHA256=0AA0AFFF0566A0D5DA3ADF3AC3BF25846F5B61E61698711A3C12896343C9CE2F`
+  - `CLI-Manager_1.5.13_x64-setup.exe`（`13974611` bytes）：`SHA256=9B9CB484EBAAB2A104CDA0433A9EE62010C6954A857365929C380D98E89FC971`
+  - `CLI-Manager-V1.5.13-Windows-x64-portable.zip`（`20302198` bytes）：`SHA256=E312D04B9BBFB2FA03987E5F53FFFABD7D506EF13123D40A3A7E8231210EC84`
+- **未验项（需真实环境 / 人工确认）**：
+  - 真实双机局域网联调（Windows ↔ Windows 桌面托管、Windows ↔ Linux 无头）及 macOS 编译与实跑。
+  - 真实局域网 Wireshark 抓包复核（目前仅回环 TCP 原始字节零明文断言）。
+  - 真实 Claude Code / Codex / Antigravity CLI 远端会话与 Hook 联动。
+  - 新版双卡面板在浅/深主题及窄窗下的实窗视觉截图复核。
+- **安全与回退**：未触碰既有脏文件 `CHANGELOG.md`、`src/settings/appearance.rs`、`src/settings/general.rs`；禁用/卸载插件即停止内嵌监听与桥接并释放 `RemoteLogBuffer`，不迁移 `workspace.json`（v11）。
+
+# Windows · 2026-12-30 · 局域网远程插件协议与 clim-remote（TEMP）
+
+- **范围**：分支 `feat/lan-remote-plugin`（提交 `17f1ad6c` 及本轮审计修复）。新增宿主插件中立协议 `remote.bridge.v1`、`remote.workspace.v1`、`terminal.provider.v2`、`remote.telemetry.v1`、`plugin-sdk/src/bridge.rs`、独立无头 Agent 与客户端示例插件 `examples/plugins/clim-remote`、远端项目树（工具快捷按钮 + 活跃会话挂接 + 二次确认终止）、远程对话模式与实时统计共享内存 `RemoteLogBuffer`（含 `@` 路径、历史、模型清单、临时附件上传与转录图片 `RemoteImageCache` 按需拉取）。
+- **自动化验证（已通过）**：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo check --workspace`：通过（0 warning）
+  - `cargo test --workspace`：1106 通过、0 失败、25 忽略（0 warning；新增 `#[ignore]` 跨进程 `.fdplug` E2E 测试见下）
+  - 真实跨进程 `.fdplug` 端到端自动化测试（`python plugin-sdk/plugin.py pack` 生成 2.1 MB `fardock.clim-remote-0.1.0-windows-x64.fdplug` + `clim-remote.exe` 4.98 MB release 单二进制）：`e2e_remote_plugin_package_bridge_pair_terminal_and_revoke` **2.50s 通过**。全程覆盖：开发者模式安装/启用/启动、Named Pipe `CLIM_REMOTE_BRIDGE` 建链、`LivePanel` 通过宿主 `PanelSpec::valid()`、`pair_uri` + `client.pair` TLS 1.3 mTLS 配对、`workspace.list_hosts` 在线与 `list_projects`、远端 ConPTY `cmd.exe` 回显、双端 `Reader`/`Writer` 与 `take_remote_control()` 原子抢占、`telemetry.mention_paths` 正常与 `../outside` 拒绝、`telemetry.upload_attachment` PNG + `telemetry.fetch_transcript_image` 字节一致、`workspace.terminate_session`、`devices revoke` 后客户端进入 `auth_revoked`、停止后 B 机存储无 `.jsonl` 落盘。该测试真实捕获并修复了撤销重连时 `agent.rs` 在 `yamux` 驱动循环内同步读写 `AuthRevoked` 导致死锁/EOF 的 bug（已改为 `tokio::spawn` 发送并 flush 后关闭）。
+  - `python plugin-sdk/plugin.py check/smoke examples/plugins/clim-remote --command manage`：通过（`initialize / hostContext / ping / executeCommand / shutdown OK`）。
+  - `cargo test --locked --manifest-path plugin-sdk/Cargo.toml` & `clippy --all-targets -D warnings`：16 通过、0 warning
+  - `cargo test --locked --manifest-path examples/plugins/clim-remote/Cargo.toml` & `clippy --all-targets -D warnings`：23 通过（含回环 TCP 密文零明文泄漏检查、mTLS + yamux `STREAM_BULK` 上传/拉取/逃逸拒绝/退出清理、`STREAM_LOG_TAIL` 订阅、`512 KiB` 环缓冲增量/截断/2 MiB 突发、管理 IPC 优雅停机）、0 warning
+  - 真实 `clim-remote.exe --agent` 回环 CLI 冒烟：缺 `--bind` 拒绝启动、离线 `pair`/`sessions` 非零退出；在线 `pair`（URI + 64 位指纹 + ASCII QR）、`projects add/list/remove`、`devices list`、`sessions list`、`hooks status`（默认零侵入）全部返回 0。
+  - 审计核对：`src/` 与 `plugin-sdk/src/` 无 `"clim-remote"` 硬编码；修复 `RemoteHookSignal.parent` ↔ `native_parent` 别名对齐、PTY 自动注入 `CLIM_REMOTE_HOOK_CHANNEL` / `CLIM_REMOTE_ADMIN`、2 秒 `P` 进程态周期推送、重连滚屏截断横幅、`hooks status` 位置参数解析。
+  - 工作区卫生：`CHANGELOG.md`、`src/settings/appearance.rs`、`src/settings/general.rs` 未触碰。
+- **未验项（需真实环境 / 人工确认）**：
+  - `AC-07` / `AC-35`：真实双机联调（Windows B ↔ Windows A 桌面托管、Windows B ↔ Linux A 无头）、macOS 编译与实跑。
+  - `AC-13`：真实局域网 Wireshark 抓包复核（本轮仅完成回环 TCP 代理原始字节零明文断言）。
+  - `AC-18` / `AC-20` / `AC-21` / `AC-23` / `AC-24` / `AC-25` / `AC-26` / `AC-27` / `AC-28` / `AC-29` / `AC-32` / `AC-33`：真实 Claude Code / Codex / Antigravity CLI 端到端远程会话、Hook 切换、断网盲打、双端抢占、168px 窄窗与深浅主题实窗目检。
+- **禁用与回退（`AC-36`）**：停止/禁用/卸载远程插件即可撤销桥接端点并释放全部 `RemoteLogBuffer` 与临时内存缓存；远端项目不写入 `workspace.json`（仍为 v11）或 `open-tabs.dpapi`，切回主分支或旧版宿主无需迁移数据。
+
 # Windows · 2026-12-31 · P2 Git、布局与对话（TEMP）
 
 - 开发版构建、工作区 check 通过；工作区测试 1,165 通过、31 默认忽略。覆盖分页与变更保护、40 层路径、宽度读写及旧预览值、140 条历史与草稿恢复、附件满额、Markdown 超长提示。工作区 rustfmt 仍有既有差异，未全库格式化。

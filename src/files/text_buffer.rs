@@ -1,5 +1,5 @@
 use super::*;
-use std::{io::Write, time::SystemTime};
+use std::{borrow::Cow, io::Write, time::SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Snapshot {
@@ -14,6 +14,8 @@ pub(super) struct FileStamp {
     modified: SystemTime,
     identity: (u64, u64),
     linked: bool,
+    /// 远程文件没有本机标识，以对方给出的内容摘要判断是否变化。
+    pub(super) digest: Option<[u8; 32]>,
 }
 
 #[cfg(windows)]
@@ -67,6 +69,16 @@ pub(super) fn open_read(path: &Path, _exclusive: bool) -> io::Result<fs::File> {
 }
 
 impl FileStamp {
+    pub(super) fn remote(digest: [u8; 32]) -> Self {
+        Self {
+            len: 0,
+            modified: SystemTime::UNIX_EPOCH,
+            identity: (0, 0),
+            linked: false,
+            digest: Some(digest),
+        }
+    }
+
     pub(super) fn inspect(file: &fs::File) -> Result<Self, Issue> {
         let meta = file.metadata()?;
         if !meta.is_file() || is_link(&meta) {
@@ -78,6 +90,7 @@ impl FileStamp {
             len: meta.len(),
             identity,
             linked,
+            digest: None,
         })
     }
 
@@ -107,11 +120,31 @@ impl FileStamp {
 impl Snapshot {
     pub(super) fn read(path: &Path) -> Result<Self, Issue> {
         let (stamp, bytes) = FileStamp::read(path)?;
+        Self::decode(stamp, bytes)
+    }
+
+    pub(super) fn decode(stamp: FileStamp, bytes: Vec<u8>) -> Result<Self, Issue> {
         let (raw, codec) = encoding::decode(bytes)?;
         Ok(Self { raw, codec, stamp })
     }
 
+    /// 按原编码得到要写入的字节，内容不合限制或丢了 BOM 时拒绝。
+    pub(super) fn encoded<'a>(&self, text: &'a str) -> Result<Cow<'a, [u8]>, Issue> {
+        validate(text)?;
+        if self.raw.starts_with('\u{feff}') != text.starts_with('\u{feff}') {
+            return Err(Issue::Encoding);
+        }
+        let encoded = encoding::encode(self.codec, text)?;
+        if encoded.len() > MAX_BYTES {
+            return Err(Issue::Large);
+        }
+        Ok(encoded)
+    }
+
     pub(super) fn save(&self, root: &Path, relative: &Path, text: &str) -> Result<Self, Issue> {
+        if let Some(place) = Place::parse(root) {
+            return remote::save(self, &place, relative, text);
+        }
         let root = operations::checked_root(root)?;
         let parent = relative.parent().ok_or(Issue::Outside)?;
         #[cfg(windows)]
@@ -141,14 +174,7 @@ impl Snapshot {
         }
         let original = encoding::encode(self.codec, &self.raw)?;
         self.stamp.check(&path, &original)?;
-        validate(text)?;
-        if self.raw.starts_with('\u{feff}') != text.starts_with('\u{feff}') {
-            return Err(Issue::Encoding);
-        }
-        let encoded = encoding::encode(self.codec, text)?;
-        if encoded.len() > MAX_BYTES {
-            return Err(Issue::Large);
-        }
+        let encoded = self.encoded(text)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&folder).map_err(|_| Issue::WriteFailed)?;
         tmp.write_all(&encoded)
             .and_then(|_| tmp.as_file().set_permissions(permissions))
@@ -254,6 +280,7 @@ impl Buffer {
                 modified: SystemTime::UNIX_EPOCH,
                 identity: (0, 0),
                 linked: true,
+                digest: None,
             },
         });
         b.newline = "\n";
@@ -520,6 +547,7 @@ mod tests {
                 modified: SystemTime::UNIX_EPOCH,
                 identity: (0, 1),
                 linked: false,
+                digest: None,
             },
         })
     }

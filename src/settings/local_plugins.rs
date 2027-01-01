@@ -258,7 +258,7 @@ impl Workspace {
         if enabled
             && !blocked
             && !removing
-            && (m.shares_activity() || !m.contributes.settings.is_empty())
+            && (m.shares_activity() || m.writes_projects() || !m.contributes.settings.is_empty())
         {
             card = card.child(self.plugin_form(item, editable, width, p, cx));
         }
@@ -276,7 +276,7 @@ impl Workspace {
                     format!(
                         "{}  ·  {}",
                         self.local_plugin_kind(m.kind),
-                        self.plugin_origin(item.origin)
+                        self.plugin_origin(item.origin, m)
                     ),
                     12.,
                     p.sub,

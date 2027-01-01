@@ -111,7 +111,7 @@ impl Workspace {
                     .gap(px(5.))
                     .child(text(source, 12., p.sub))
                     .when(matches!(m.origin, Origin::User(_)), |d| {
-                        d.child(text(self.plugin_origin(m.origin), 12., p.sub))
+                        d.child(text(self.plugin_origin(m.origin, m), 12., p.sub))
                     })
                     .when(expanded, |d| {
                         d.child(text(
@@ -222,7 +222,7 @@ impl Workspace {
                 cx,
                 Self::plugin_cancel,
             ));
-        let origin = self.plugin_origin(m.origin);
+        let origin = self.plugin_origin(m.origin, m);
         let verified = matches!(
             m.origin,
             Origin::Official | Origin::Community | Origin::User(_)

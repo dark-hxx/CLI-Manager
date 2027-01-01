@@ -62,7 +62,7 @@ pub(crate) enum UpdateStatus {
 
 impl Candidate {
     pub(crate) fn same_source(&self, item: &super::Item) -> bool {
-        super::trust::succeeds(&item.manifest.id, item.origin, self.origin)
+        super::trust::succeeds(&item.manifest, item.origin, self.origin)
     }
 
     /// Published by its author, not by us.

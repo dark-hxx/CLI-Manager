@@ -25,6 +25,7 @@ mod projects;
 mod provider;
 mod providers;
 mod quota;
+mod remote;
 mod session_history;
 mod settings;
 mod sqlite;

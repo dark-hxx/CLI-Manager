@@ -16,6 +16,8 @@ mod local_plugins;
 pub(crate) mod native;
 mod palettes;
 mod quota_bar;
+mod remote_stats;
+mod remote_usage;
 mod sidebar;
 use sidebar::CompositionFocus;
 pub(crate) use sidebar::SideView;
@@ -353,6 +355,37 @@ impl Workspace {
                     .child(item(Section::Workspace, symbols::LEFT))
                     .child(item(Section::InfoBar, symbols::TERM_INFO))
                     .child(item(Section::Plugins, symbols::LAYERS))
+                    .children(
+                        self.plugins
+                            .commands_at("sidebar", self.lang())
+                            .into_iter()
+                            .take(4)
+                            .enumerate()
+                            .map(|(i, s)| {
+                                let glyph = s.glyph;
+                                let title = s.title.clone();
+                                let tip = format!("{} · {}", s.title, s.name);
+                                row()
+                                    .id(("settings-plugin-nav", i))
+                                    .relative()
+                                    .min_h(px(32.))
+                                    .py(px(6.))
+                                    .px(px(10.))
+                                    .gap(px(9.))
+                                    .rounded(px(7.))
+                                    .cursor_pointer()
+                                    .flex_none()
+                                    .text_size(px(13.))
+                                    .text_color(rgb(p.sub))
+                                    .hover(move |st| st.bg(rgb(p.hover)).text_color(rgb(p.text)))
+                                    .tooltip(p.tip(tip))
+                                    .child(p.home(glyph, 17., p.sub))
+                                    .child(text(title, 13., p.sub).min_w_0().truncate())
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.invoke_plugin(s.clone(), cx);
+                                    }))
+                            }),
+                    )
                     .child(group(self.t("系统", "System")))
                     .child(item(Section::Developer, symbols::DEVELOPER))
                     .child(item(Section::About, symbols::ABOUT)),

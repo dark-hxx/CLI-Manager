@@ -388,7 +388,8 @@ impl Store {
             };
             let (id, version, target) = (named("id"), named("version"), named("target"));
             // Another system's package, including one for a system this version never heard of.
-            if target != "universal" && target != package::target() {
+            // An entry that names no system at all is unreadable and is counted below.
+            if !matches!(target.as_str(), "" | "universal") && target != package::target() {
                 catalog.incompatible.push((id, version));
                 continue;
             }

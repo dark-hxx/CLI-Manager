@@ -1,15 +1,17 @@
 //! 随主程序附带的插件，目前是内置主题。首次启动时装好并启用，之后和自己安装的插件一样，可以停用、卸载。
 //! 源码在独立的插件仓库，这里只嵌入打包结果，见 `assets/README.md`。
 //! 安装时走与本地安装相同的校验；不带签名，因此不会获得原生插件的权限。
-use super::{Action, Manifest, host::Host, package, registry::present, trust::Origin};
+use super::{Action, Kind, Manifest, host::Host, package, registry::present, trust::Origin};
 use anyhow::{Context, Result};
 use semver::Version;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
     io::{Cursor, Write},
     path::Path,
+    sync::LazyLock,
 };
 use tempfile::NamedTempFile;
 
@@ -27,6 +29,114 @@ pub(super) const BUNDLES: &[Bundle] = &[Bundle {
 
 pub(crate) fn includes(id: &str) -> bool {
     BUNDLES.iter().any(|bundle| bundle.id == id)
+}
+
+/// 这份清单就是当前随主程序附带的那一份。
+pub(crate) fn embedded(manifest: &Manifest) -> bool {
+    static MANIFESTS: LazyLock<Vec<Manifest>> = LazyLock::new(|| {
+        let ids = BUNDLES.iter().map(|bundle| bundle.id);
+        ids.filter_map(|id| self::manifest(id).ok()).collect()
+    });
+    MANIFESTS.contains(manifest)
+}
+
+/// 曾随主程序附带、现已改从插件市场安装的原生包。它们没有签名，只按指纹认出已经装好的旧版，
+/// 让它不开开发者模式也能继续用，并能换成官方签名版。新版本都有签名，不要再往这里加。
+struct Past {
+    id: &'static str,
+    version: &'static str,
+    /// `manifest.json` 原始字节的 SHA-256。
+    manifest: &'static str,
+    /// 清单里登记的入口程序 SHA-256。
+    program: &'static str,
+}
+
+const PAST: &[Past] = &[
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.4",
+        manifest: "36c79959dfe4077512cf7b24d8cbe0a1c77ec72eb8b2f91cfaa7ba18b00db13b",
+        program: "9ee15cb91e7ff6611dcd1dc5829818631115a2c53272218a23cc3e4b539efa93",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.5",
+        manifest: "da5744a2a5dae9e9475b058c9b487367a7b8f968ecf74f597ded06f43dc2d6a7",
+        program: "06a5f33bcc48193b08c7fc6878fbe9364dd3b31beb8384645aa404d7b1fed29a",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.6",
+        manifest: "883d34d5a55792b92a4162be70ba1f905a6857475ee406821e39b202fba1b909",
+        program: "74371ecaa7b77c67cb77df008bb23d462a8682e982913807edf142d6e454de8e",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.7",
+        manifest: "3e32aa89447e54cd414296e8191d0302c1a5757b95e772bd7f84666012ddbb8e",
+        program: "fd6711d451feb3888d19ee8e280f541d89f3e4c75c690cc55e7e2c613b1c4576",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.8",
+        manifest: "5380b33bb65ec47e1d0cd95c346408a99719212961867db077a31bb8250606f9",
+        program: "1cdee632ae106af86a2f66c0063c7701df1642f4d346e470e73cc96c21c20d7d",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.9",
+        manifest: "a2244419dc10d8755905152ac50c62d9d69058920403ffa65443a5ba0877ef21",
+        program: "d3ab5f33a1ed732f534b29723ce939f38b1f9ef256d17907d09fdf3a24a423d9",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.10",
+        manifest: "90e4047f64d96e7be24c17c25be996098a3757215e5b0eda40444bdec070f273",
+        program: "eec6c981d0e403f9777c810819f5c32362d2e67e7db343253cd7fe5669401b0e",
+    },
+];
+
+#[cfg(test)]
+thread_local! {
+    /// 测试用的旧附带包，只对当前线程有效。
+    static FIXTURES: std::cell::RefCell<Vec<Past>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn past(matches: impl Fn(&Past) -> bool) -> bool {
+    #[cfg(test)]
+    if FIXTURES.with_borrow(|list| list.iter().any(&matches)) {
+        return true;
+    }
+    PAST.iter().any(matches)
+}
+
+/// 登记里的这一份是旧版主程序附带的。运行前还会用 [`formerly_bundled_bytes`] 核对磁盘上的清单。
+pub(crate) fn formerly_bundled(manifest: &Manifest) -> bool {
+    manifest.kind == Kind::Native
+        && past(|known| {
+            known.id == manifest.id
+                && known.version == manifest.version
+                && manifest.files.get(&manifest.entry).map(String::as_str) == Some(known.program)
+        })
+}
+
+pub(super) fn formerly_bundled_bytes(raw: &[u8]) -> bool {
+    let digest = format!("{:x}", Sha256::digest(raw));
+    past(|known| known.manifest == digest)
+}
+
+#[cfg(test)]
+pub(super) fn remember_past(raw: &[u8]) -> Result<()> {
+    let manifest: Manifest = serde_json::from_slice(raw)?;
+    let keep = |text: &str| -> &'static str { Box::leak(text.to_owned().into_boxed_str()) };
+    let past = Past {
+        id: keep(&manifest.id),
+        version: keep(&manifest.version),
+        manifest: keep(&format!("{:x}", Sha256::digest(raw))),
+        program: keep(&manifest.files[&manifest.entry]),
+    };
+    FIXTURES.with_borrow_mut(|list| list.push(past));
+    Ok(())
 }
 
 /// 对话模式曾是附带插件，现在是主程序自己的功能。
@@ -215,7 +325,6 @@ mod tests {
 
     /// 装过对话模式插件的数据目录：登记、包文件和处理记录都和旧版写的一样。
     fn with_former(data: &Path, enabled: bool) -> Result<Store> {
-        use sha2::{Digest, Sha256};
         let store = Store::new(data, None);
         let mut host = Host::load(Store::new(data, None))?;
         host.install_bundled()?;
@@ -301,6 +410,31 @@ mod tests {
         assert!(data.path().join(entry).exists());
         drop(store);
         Ok(())
+    }
+
+    /// 远程插件改从市场安装后，旧的处理记录不影响启动，也不会再装上它。
+    #[test]
+    fn a_ledger_entry_of_a_plugin_no_longer_bundled_is_harmless() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let host = open(data.path())?;
+        fs::write(
+            host.store.root.join(LEDGER),
+            format!(r#"{{"{ID}":"1.0.0","fardock.clim-remote":"0.1.9"}}"#),
+        )?;
+        let host = open(data.path())?;
+        assert_eq!(host.items().len(), BUNDLES.len());
+        assert_eq!(state(&host), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn past_fingerprints_are_complete_and_never_cover_signed_data_plugins() {
+        for known in PAST {
+            assert!(Version::parse(known.version).is_ok() && !includes(known.id));
+            for hash in [known.manifest, known.program] {
+                assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            }
+        }
     }
 
     /// 换了包却忘了改版本号时，在这里失败，否则已安装的用户收不到更新。

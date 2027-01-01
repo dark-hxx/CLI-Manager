@@ -280,10 +280,7 @@ impl Workspace {
             }))
             .children(options.into_iter().enumerate().map(|(index, label)| {
                 let checked = selected == Some(index);
-                p.button(("source-option", index), "")
-                    .h(px(32.))
-                    .justify_start()
-                    .when(index == highlight, |d| d.bg(rgb(p.active)))
+                option_row(("source-option", index), index == highlight, p)
                     .child(
                         text(label, 12., if checked { p.accent } else { p.text })
                             .min_w_0()
@@ -291,6 +288,14 @@ impl Workspace {
                             .truncate(),
                     )
                     .when(checked, |d| d.child(icon(CHECK, 14., p.accent)))
+                    .on_mouse_move(cx.listener(move |ui, _, _, cx| {
+                        if let Some(d) = &mut ui.market.source_dialog
+                            && d.menu.is_some_and(|m| m != (picker, index))
+                        {
+                            d.menu = Some((picker, index));
+                            cx.notify();
+                        }
+                    }))
                     .on_click(cx.listener(move |ui, _, window, cx| {
                         if let Some(d) = &mut ui.market.source_dialog {
                             d.choose(picker, index, &ui.plugins.trust.keys);

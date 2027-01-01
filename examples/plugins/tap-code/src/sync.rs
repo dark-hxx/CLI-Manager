@@ -235,6 +235,10 @@ fn bulk_sync_reuses_aliases_and_preserves_conflicts_without_reposting() -> Resul
         id: 7,
         name: "demo".to_owned(),
         path: root.path().to_str().unwrap().to_owned(),
+        group: Vec::new(),
+        tool: None,
+        icon: None,
+        color: None,
     };
     let registered = json!({"id":"existing","name":"phone","path":p.path});
     let mut dirs = Directories::load(json!([]))?;
@@ -270,6 +274,10 @@ fn mismatched_or_invalid_core_response_cannot_poison_batch() -> Result<()> {
         id: 1,
         name: "same".into(),
         path: local.path().to_str().unwrap().to_owned(),
+        group: Vec::new(),
+        tool: None,
+        icon: None,
+        color: None,
     };
     let mut dirs = Directories::load(json!([{"id":"other","name":p.name,"path":other.path()}]))?;
     for bad in [

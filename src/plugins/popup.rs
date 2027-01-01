@@ -137,17 +137,21 @@ impl Popup {
         if self.owner != old.owner || self.project != old.project {
             return;
         }
-        self.singleton = old.singleton;
+        self.singleton = old.singleton.clone();
         self.keyboard_nav = old.keyboard_nav;
         if (self.dashboard.is_none() && self.title != old.title)
             || self.dashboard.is_some() != old.dashboard.is_some()
         {
             return;
         }
-        let same = |r: &Row| match (&old.rows[old.cursor].pick, &r.pick) {
+        let same_action = |a: &super::services::PanelAction, b: &super::services::PanelAction| {
+            a.id == b.id && a.label == b.label && a.confirm == b.confirm && a.paste == b.paste
+        };
+        let same = |at: usize, r: &Row| match (&old.rows[at].pick, &r.pick) {
             (Pick::Close, Pick::Close) => true,
-            (Pick::Panel(a), Pick::Panel(b)) => {
-                a.id == b.id && a.label == b.label && a.confirm == b.confirm && a.paste == b.paste
+            (Pick::Panel(a), Pick::Panel(b)) => same_action(a, b),
+            (Pick::More(a), Pick::More(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_action(a, b))
             }
             (
                 Pick::Field(Control::Choice { id: a, .. }),
@@ -172,7 +176,27 @@ impl Popup {
             // Preserve its pixel offset even when a live session disappears.
             self.scroll = old.scroll.clone();
         }
-        if let Some(cursor) = self.rows.iter().position(same) {
+        let find = |at: usize| self.rows.iter().position(|r| same(at, r));
+        let record = |p: &Self, at: usize| {
+            let (name, value) = p.dashboard.as_ref()?.record(p.rows[at].item()?)?;
+            Some((name.to_owned(), value.to_owned()))
+        };
+        // 记录换了位置时宁可让用户再点一次，也不能对另一条记录执行。
+        self.live.next = old
+            .live
+            .next
+            .and_then(|at| Some((at, find(at)?)))
+            .filter(|&(was, now)| record(&old, was) == record(self, now))
+            .map(|(_, now)| now);
+        // 提交上一项期间用户可能已在下一项里输入，刷新不能丢掉。
+        let editor = old
+            .live
+            .editor
+            .as_ref()
+            .and_then(|(at, line)| Some((find(*at)?, line.clone())));
+        let cursor = find(old.cursor);
+        self.live.editor = editor;
+        if let Some(cursor) = cursor {
             self.cursor = cursor;
             self.scroll = old.scroll;
             if matches!(self.rows[cursor].pick, Pick::Field(Control::Path { .. })) {
@@ -566,6 +590,7 @@ impl Workspace {
             "tab" | "left" | "right" if consent => p.select((p.cursor + 1) % n, false),
             "tab" if p.panel.is_some() => {
                 if p.live.editor.is_some() {
+                    self.leave_live_input(cx);
                     return;
                 }
                 p.select((p.cursor + 1) % n, false);
@@ -613,6 +638,8 @@ impl Workspace {
                 .is_some_and(|r| matches!(r.pick, Pick::Close))
             {
                 self.close_plugin_popup(cx);
+            } else {
+                self.open_input_while_busy(index, cx);
             }
             return;
         }
@@ -644,6 +671,10 @@ impl Workspace {
             return;
         }
         if index >= popup.rows.len() {
+            return;
+        }
+        if popup.unsent_draft(index).is_some() {
+            self.send_draft_then(popup, index, cx);
             return;
         }
         if popup.dashboard.is_some() {

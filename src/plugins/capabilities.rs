@@ -10,6 +10,10 @@ pub(super) const PRESENTATION: &str = "ui.presentation.v1";
 const SHARE: &str = "agent.activity";
 pub(super) const COMMANDS: &str = "commands.v2";
 pub(super) const TERMINAL: &str = "terminal.provider.v1";
+pub(crate) const REMOTE_BRIDGE: &str = "remote.bridge.v1";
+pub(crate) const REMOTE_WORKSPACE: &str = "remote.workspace.v1";
+pub(crate) const TERMINAL_V2: &str = "terminal.provider.v2";
+pub(crate) const REMOTE_TELEMETRY: &str = "remote.telemetry.v1";
 /// 对话模式曾由插件开启，现已内置。仍认得这个名字，好说明为什么不能再装。
 const CONVERSATION: &str = "terminal.conversation.v1";
 /// 主题包：`contributes.themes` 里的颜色由宿主读取，用于界面、代码高亮和终端。
@@ -20,12 +24,16 @@ pub(super) const PANEL: &str = "ui.panel.v1";
 pub(super) const INLINE: &str = "ui.panel.inline.v1";
 pub(super) const DASHBOARD: &str = "ui.panel.dashboard.v1";
 pub(super) const ROWS: &str = "ui.panel.rows.v1";
+/// 记录行可就地改名（行内输入框），且放宽到每张卡 32 行、控件和按钮合计 200 个。
+pub(super) const RECORDS: &str = "ui.panel.records.v1";
 pub(super) const UPGRADE: &str = "component.upgrade.v1";
 pub(super) const PACKAGE: &str = "component.package.v1";
 pub(super) const MANAGED: &str = "runtime.component.v2";
 pub(super) const LEGACY_MANAGED: &str = "runtime.component.v1";
 pub(super) const SELECTION: &str = "workspace.selection.v1";
 pub(super) const PROJECTS: &str = "workspace.projects.v1";
+/// 替已配对的设备修改本机项目树；另需用户在插件设置里授权。
+pub(super) const WRITE_PROJECTS: &str = "workspace.projects.write.v1";
 pub(super) const BINDING: &str = "workspace.binding.v1";
 
 pub(crate) fn supports(name: &str) -> bool {
@@ -33,12 +41,17 @@ pub(crate) fn supports(name: &str) -> bool {
         name,
         ACTIVITY
             | TERMINAL
+            | REMOTE_BRIDGE
+            | REMOTE_WORKSPACE
+            | TERMINAL_V2
+            | REMOTE_TELEMETRY
             | THEMES
             | LIVE
             | PATH_PICKER
             | PANEL
             | DASHBOARD
             | ROWS
+            | RECORDS
             | INLINE
             | MANAGED
             | LEGACY_MANAGED
@@ -46,6 +59,7 @@ pub(crate) fn supports(name: &str) -> bool {
             | UPGRADE
             | SELECTION
             | PROJECTS
+            | WRITE_PROJECTS
             | BINDING
             | PRESENTATION
             | "ui.locales.v1"
@@ -96,6 +110,10 @@ impl Manifest {
                 .any(|s| s.key == AGENT_ACTIVITY)
     }
 
+    pub(crate) fn writes_projects(&self) -> bool {
+        self.requests(WRITE_PROJECTS)
+    }
+
     pub(crate) fn needs_grant(&self, granted: bool) -> bool {
         self.requires
             .iter()
@@ -134,6 +152,10 @@ impl Manifest {
         ensure!(
             !self.requests(PROJECTS) || (self.requests(BINDING) && self.requests(PANEL)),
             "Project exchange requires binding and panel"
+        );
+        ensure!(
+            !self.requests(WRITE_PROJECTS) || self.requests(REMOTE_WORKSPACE),
+            "Project editing requires a remote workspace"
         );
         ensure!(
             !self.requests(PACKAGE)
@@ -232,8 +254,41 @@ impl Manifest {
             native
                 || !(self.requests(CONTEXT)
                     || self.requests(ACTIVITY)
-                    || self.requests(super::services::CAPABILITY)),
+                    || self.requests(super::services::CAPABILITY)
+                    || self.requests(REMOTE_BRIDGE)
+                    || self.requests(REMOTE_WORKSPACE)
+                    || self.requests(TERMINAL_V2)
+                    || self.requests(REMOTE_TELEMETRY)),
             "此能力仅限原生插件 / Native capability on data-only plugin"
+        );
+        for remote in [
+            REMOTE_BRIDGE,
+            REMOTE_WORKSPACE,
+            TERMINAL_V2,
+            REMOTE_TELEMETRY,
+        ] {
+            ensure!(
+                !self.optional.iter().any(|k| k == remote),
+                "远程协议能力必须列为必需能力 / Remote capability must be in requires: {remote}"
+            );
+        }
+        ensure!(
+            !required(REMOTE_BRIDGE) || required(CONTEXT),
+            "remote.bridge.v1 需要必需能力 host.context.v1 / remote.bridge.v1 requires host.context.v1"
+        );
+        ensure!(
+            !required(REMOTE_WORKSPACE)
+                || (required(REMOTE_BRIDGE) && required(super::services::CAPABILITY)),
+            "remote.workspace.v1 需要必需能力 remote.bridge.v1 和 host.services.v1 / remote.workspace.v1 requires remote.bridge.v1 and host.services.v1"
+        );
+        ensure!(
+            !required(TERMINAL_V2) || required(REMOTE_BRIDGE),
+            "terminal.provider.v2 需要必需能力 remote.bridge.v1 / terminal.provider.v2 requires remote.bridge.v1"
+        );
+        ensure!(
+            !required(REMOTE_TELEMETRY)
+                || (required(REMOTE_BRIDGE) && required(REMOTE_WORKSPACE) && required(TERMINAL_V2)),
+            "remote.telemetry.v1 需要必需能力 remote.bridge.v1、remote.workspace.v1 和 terminal.provider.v2 / remote.telemetry.v1 requires remote.bridge.v1, remote.workspace.v1 and terminal.provider.v2"
         );
         ensure!(
             (self.permissions.is_empty() && !self.requests(ACTIVITY))

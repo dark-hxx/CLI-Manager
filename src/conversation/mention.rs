@@ -349,7 +349,51 @@ impl Workspace {
             let scan = Arc::new(Scan::default());
             let weak = Arc::downgrade(&scan);
             mention.next = Some(scan);
-            if let Some(root) = self.session(id).map(|session| session.cwd.clone()) {
+            if let Some(meta) = self.tab(id).and_then(|t| t.remote.clone()) {
+                if let Some(host_arc) = self.plugins.shared_host() {
+                    let prefix = base.clone();
+                    cx.background_spawn(async move {
+                        let resp = host_arc
+                            .lock()
+                            .ok()
+                            .and_then(|h| h.plugin_bridge(&meta.plugin_id).cloned())
+                            .and_then(|bridge| {
+                                bridge
+                                    .call(
+                                        "telemetry.mention_paths",
+                                        serde_json::json!({
+                                            "hostId": meta.host_id,
+                                            "remoteProjectId": meta.remote_project_id,
+                                            "prefix": prefix,
+                                            "limit": MAX,
+                                        }),
+                                        Duration::from_secs(10),
+                                    )
+                                    .ok()
+                            });
+                        if let Some(scan) = weak.upgrade() {
+                            if let Some(val) = resp {
+                                if val["truncated"].as_bool() == Some(true) {
+                                    scan.limited.store(true, Ordering::Release);
+                                }
+                                if let Some(arr) = val["paths"].as_array() {
+                                    let mut list =
+                                        scan.list.lock().unwrap_or_else(PoisonError::into_inner);
+                                    for item in arr {
+                                        if let Some(p) = item.as_str() {
+                                            list.push(p);
+                                        }
+                                    }
+                                }
+                            }
+                            scan.done.store(true, Ordering::Release);
+                        }
+                    })
+                    .detach();
+                } else if let Some(scan) = weak.upgrade() {
+                    scan.done.store(true, Ordering::Release);
+                }
+            } else if let Some(root) = self.session(id).map(|session| session.cwd.clone()) {
                 cx.background_spawn(async move { walk(&root, &base, MAX, &weak) })
                     .detach();
             }
@@ -448,7 +492,12 @@ impl Workspace {
 
     /// 选定一项。`enter` 为真时，文件夹是进去接着选。
     fn chat_mention_pick(&mut self, id: u64, index: usize, enter: bool, cx: &mut Context<Self>) {
-        let root = self.session(id).map(|session| session.cwd.clone());
+        let is_remote = self.tab(id).is_some_and(|t| t.is_remote());
+        let root = if is_remote {
+            Some(PathBuf::new())
+        } else {
+            self.session(id).map(|session| session.cwd.clone())
+        };
         let Some((view, root)) = self.chat_mut(id).zip(root) else {
             return;
         };
@@ -473,6 +522,19 @@ impl Workspace {
         buffer.jump(at, false);
         buffer.jump(caret, true);
         view.mention.close();
+        if is_remote {
+            let trimmed = path.trim_end_matches('/');
+            let name = trimmed.rsplit('/').next().unwrap_or(trimmed).to_owned();
+            let reference = format!("@{trimmed}");
+            let kind = if folder {
+                super::composer::Kind::Folder
+            } else {
+                super::composer::Kind::File
+            };
+            view.composer.attach(&name, reference, kind, 0);
+            cx.notify();
+            return;
+        }
         if !self.chat_refer(id, &join(&root, &path), Some(folder)) {
             if let Some(view) = self.chat_mut(id) {
                 view.composer.buffer.jump(caret, false);

@@ -4,9 +4,9 @@ use super::*;
 pub(in crate::git) struct CommitPlan {
     pub branch: String,
     pub files: Vec<Change>,
-    head: String,
+    pub(super) head: String,
     // Exact old/new modes and object IDs, not worktree bytes or just path names.
-    expected: HashMap<PathBuf, String>,
+    pub(super) expected: HashMap<PathBuf, String>,
 }
 
 fn checked(command: &mut Command, stop: &AtomicBool) -> Result<Output> {
@@ -186,6 +186,9 @@ impl CommitPlan {
             || subject.chars().count() > 256
         {
             return Err(Fault::CommitFailed);
+        }
+        if let Some(place) = Place::parse(dir) {
+            return remote::commit(&place, self, subject, stop);
         }
         self.verify(dir, stop)?;
         for key in ["user.name", "user.email"] {

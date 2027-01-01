@@ -109,11 +109,13 @@ pub(crate) struct Shortcut {
     pub version: String,
     pub command: String,
     pub title: String,
+    #[allow(dead_code)]
     status_action: Option<String>,
     pub name: String,
 }
 
 impl Shortcut {
+    #[cfg(test)]
     pub(crate) fn status_tooltip(&self, lang: Language, enabled: bool) -> String {
         if !enabled {
             return format!(
@@ -128,6 +130,8 @@ impl Shortcut {
 }
 
 pub(crate) const AGENT_ACTIVITY: &str = "host.agentActivity";
+/// 用户是否允许插件替对端设备修改项目树，由宿主保存，插件不能自己声明或改动。
+pub(crate) const PROJECTS_WRITE: &str = "host.projectsWrite";
 
 fn key(s: &str) -> bool {
     (1..=48).contains(&s.len())
@@ -135,7 +139,7 @@ fn key(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-pub(super) fn label(s: &str, max: usize) -> bool {
+pub(crate) fn label(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.len()<=max && !s.chars().any(|c| c.is_control() ||
         matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
@@ -225,7 +229,12 @@ impl Contributions {
             ensure!(
                 matches!(
                     m.location.as_str(),
-                    "file.context" | "terminal.context" | CARD | "palette" | "plugin-menu"
+                    "file.context"
+                        | "terminal.context"
+                        | CARD
+                        | "palette"
+                        | "plugin-menu"
+                        | "sidebar"
                 ) && commands.contains(&m.command)
                     && menus.insert((&m.location, &m.command)),
                 "无效的菜单声明 / Invalid menu registration"

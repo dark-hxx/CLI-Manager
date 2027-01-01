@@ -222,6 +222,7 @@ impl Workspace {
         if let Some(p) = self.prefs.project_mut(id) {
             p.pinned = false;
         }
+        self.preferences.local_collapsed = false;
         self.prefs.expand_ancestors(parent);
         if let Some(pos) = self
             .project_rows()

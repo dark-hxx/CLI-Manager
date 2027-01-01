@@ -81,12 +81,56 @@ impl Workspace {
     /// 重新读取 CLI 自己记下的输入历史，供上下键翻看。
     pub(super) fn chat_recall(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(tab) = self.tab(id) else { return };
+        let chinese = self.lang() == crate::model::Language::Chinese;
+        if let Some(meta) = tab.remote.clone() {
+            let Some(host_arc) = self.plugins.shared_host() else {
+                return;
+            };
+            let work = cx.background_spawn(async move {
+                let bridge = host_arc
+                    .lock()
+                    .ok()
+                    .and_then(|h| h.plugin_bridge(&meta.plugin_id).cloned())?;
+                let resp = bridge
+                    .call(
+                        "telemetry.read_cli_history",
+                        serde_json::json!({
+                            "hostId": meta.host_id,
+                            "sessionId": meta.session_id,
+                            "limit": LIMIT,
+                        }),
+                        std::time::Duration::from_secs(10),
+                    )
+                    .ok()?;
+                let entries = resp["entries"].as_array()?;
+                let past: Vec<Past> = entries
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter_map(tidy)
+                    .map(|text| Past {
+                        text,
+                        pasted: Vec::new(),
+                    })
+                    .collect();
+                Some(past)
+            });
+            cx.spawn(async move |this, cx| {
+                if let Some(past) = work.await {
+                    let _ = this.update(cx, |ui, _| {
+                        if let Some(view) = ui.chat_mut(id) {
+                            view.composer.remember(past);
+                        }
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
         let tool = tab.tool;
         let place = self.prefs.project(tab.project).map(|p| p.path.clone());
         let Some((root, cwd)) = self.agent_root(id, tool).zip(place) else {
             return;
         };
-        let chinese = self.lang() == crate::model::Language::Chinese;
         let work = cx.background_spawn(async move {
             let past = read(tool, &root, &cwd).into_iter();
             let past = past.map(|(text, pasted)| Past {

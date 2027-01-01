@@ -137,7 +137,7 @@ python -B plugin-sdk/plugin.py pack demo-panel --output local-test
 
 下列保留 ID 只能由当前面板的 `confirm:true` 非粘贴按钮触发。宿主显示授权范围，按项目和面板一次性消费，不接受定时轮询或输入控件冒充按钮。
 
-- `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 用户确认范围内非 SSH 项目的 id、name、path（60 KiB 内）；`workspace.resume` 仅交付当前项目 id。无供应商编号、密钥、启动脚本或其他环境。
+- `workspace.projects.v1` 依赖面板和 `workspace.binding.v1`。SDK 在 `panel_action` 前调用 `exchange(Vec<ProjectRef>)`。`workspace.sync` / `workspace.all` 只交付当前 / 用户确认范围内非 SSH 项目的 id、name、path，以及可选的 group（从外到内的文件夹名称）、tool（默认工具）、icon、color，按项目树顺序排列（合计 60 KiB 内）；`workspace.resume` 仅交付当前项目 id。无供应商编号、密钥、启动脚本或其他环境。
 - 从 1.5.7 起，`workspace.selection.v1`、`workspace.projects.v1` 和 `ui.panel.inline.v1` 同列为必需能力时，`workspace.all` 仅交付用户在宿主勾选的子集。`live.boundProjects` 为已绑定的项目 ID（最多 8192 个），仅作显示提示，不预选也不授权。旧插件未声明时，`workspace.all` 仍要求确认全部范围。
 - `runtime.component.v2`（Windows，1.5.7 同版重打）：与 `ui.panel.v1`、`host.services.v1` 一起列入 `requires`。`component.start`、`component.restart`、`component.listen`、`component.stop` 都须使用显式确认按钮，宿主只在本次授权后附带 `component:true`。停止由普通插件直接完成，不能申请独立进程。旧版 v1 声明仍可识别，但宿主不再执行 `Manage` / `Recover`。
 - 启动、重启及监听切换可返回 `Reply::Component(request)`。宿主重新核验插件包，仅以固定参数 `--clim-component-v2` 调用该包自身的 EXE，在插件存储目录运行。标准输入为 `{"action":"component.restart","request":{...}}`，操作由宿主绑定，插件自定义对象只传必要的非敏感状态，不能传密钥。标准输出只能写 `{"error":null}` 或 `{"error":"简短错误"}`（单行错误 ≤512 字节），进程须正常退出。两帧各 ≤1024 字节，最多 155 秒；宿主将结果经 `componentResult` 回调面板，不递归授权。旧宿主不支持 v2。
@@ -158,7 +158,7 @@ python -B plugin-sdk/plugin.py pack demo-panel --output local-test
 ```
 
 - 路径控件需在 `requires` 声明 `ui.panel.path.v1` 和 live 面板能力。例如 `{"type":"path","id":"archive","label":"本地安装包","directory":false,"extension":"zip"}`；目录用 `directory:true` 和空扩展名。扩展名限 16 位 ASCII 字母数字，不含点，留空不限类型。只在用户点击或按键触发时打开系统单选对话框，选定后校验扩展名，再经 `panelAction.text` 交付绝对路径。取消、面板已过期或目标项目变化时不发送。插件负责校验内容与用途，选文件不等于授权安装。
-- 声明 `ui.panel.dashboard.v1`（依赖 live）可加 `dashboard: {"sections":[{"side":"left","title":"内核","body":"在线","items":["refresh"],"qr":false}]}`。1–12 张卡片，左右列 left/right，窄窗转为单列。所有按钮及控件（合计 ≤56，不用 section 控件）须恰好引用一次；禁止引用轮询；有二维码则仅一张卡片声明 qr。布局不授权操作。
+- 声明 `ui.panel.dashboard.v1`（依赖 live）可加 `dashboard: {"sections":[{"side":"left","title":"内核","body":"在线","items":["refresh"],"qr":false}]}`。1–12 张卡片，左右列 left/right，窄窗转为单列。所有按钮及控件（合计 ≤56，声明 `ui.panel.records.v1` 的宿主放宽到 ≤200，不用 section 控件）须恰好引用一次；禁止引用轮询；有二维码则仅一张卡片声明 qr。布局不授权操作。协商到 `ui.panel.rows.v1` 后可加 `"aligned":true`，让左右同序的卡片同排等高；信息行可带 `"status":"online|busy|error|offline"`，按“圆点 + 名称 + 内联操作 / 说明”两行显示，不能与 `copy`、`action` 同用。未协商时不要发送这两个字段，宿主会拒绝整个面板。每卡信息行默认 ≤12，需要更多行（≤32）或在 `status` 行内放改名输入框时，把 `ui.panel.records.v1` 放入 `requires`；整个面板仍受 64 KiB 单帧限制。
 - `ui.panel.inline.v1` 和 `ui.panel.dashboard.v1` 都要放入 `requires` 才能启用原地交互。此时所有 panel 响应须包含完整仪表盘，包括错误和进度，不返回二级菜单。`live.busy: true` 必须配合 `poll`，此时只授予只读轮询，不接受按钮或输入。未声明 inline 的旧插件不要发送 `busy`。
 - 同时使用 inline、项目交换和受管组件时，`workspace.sync` / `workspace.all` 的确认范围包括本机 Core 登记、绑定和授权设备访问。宿主展示实际目录，提交时再次检查快照；插件仅处理此次授权的目录，跳过冲突，不再分步请求相同授权。
 - 普通面板最多 8 个控件，与按钮合计不超过 16。控件、按钮、轮询共用唯一 ID；选项 1–24 个，值使用同一 ID 格式且不可重复，selected 必须在其中。选项回传其 value；输入框由用户编辑并确认后才发送单行 text，开关不带文本，插件根据原状态处理。敏感变更请另行展示影响并请求确认。

@@ -32,7 +32,14 @@ pub(super) fn load(root: &Path, path: &Path) -> Result<Picture, Issue> {
     if !is_image(path) {
         return Err(Issue::Unsupported);
     }
-    let bytes = {
+    let bytes = if let Some(place) = Place::parse(root) {
+        remote::read(&place, path, FILE_LIMIT as usize)
+            .map_err(|e| match e {
+                Issue::Large => Issue::ImageLarge,
+                other => other,
+            })?
+            .1
+    } else {
         #[cfg(windows)]
         let _guard = operations::pin_parents(
             &operations::checked_root(root)?,

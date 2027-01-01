@@ -10,6 +10,9 @@ pub(super) use text_buffer::FileStamp as Stamp;
 
 impl Stamp {
     fn probe(key: &Key) -> Result<Option<Self>, Issue> {
+        if let Some(place) = Place::parse(&key.root) {
+            return remote::probe(&place, &key.path);
+        }
         let Some(path) = resolve_existing(&key.root, &key.path)? else {
             return Ok(None);
         };
@@ -340,12 +343,14 @@ impl Workspace {
             self.defer_file_refresh();
             return None;
         }
-        self.refresh_file_git(cx);
+        // Git 面板开着时自己会定时读取远程状态，不重复请求。
+        if self.polled_git_root().is_none() {
+            self.refresh_local_git(cx);
+        }
         if !changes.full && changes.paths.is_empty() {
             return None;
         }
-        let project = self.project_id()?;
-        let root = self.project_dir()?;
+        let (project, root) = self.work_scope()?;
         let mut tabs = Vec::new();
         for (key, doc) in &self.files.drafts {
             if key.project != project || key.root != root || !changes.affects(&key.path) {
@@ -370,7 +375,7 @@ impl Workspace {
         }
         Some(Plan {
             serial: self.files.serial,
-            root: root.to_owned(),
+            root,
             rows: self.in_files().then(|| {
                 if changes.full {
                     self.files.expanded_rows()

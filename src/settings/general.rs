@@ -203,7 +203,6 @@ impl General {
     pub(super) fn use_claude(&mut self) {
         self.choose(true, CLAUDE_LIGHT);
         self.choose(false, CLAUDE_DARK);
-        self.frame = true;
     }
     pub(crate) fn set_face(&mut self, face: Option<String>) {
         if let Some(name) = face.filter(|value| font_name_ok(value)) {
@@ -722,7 +721,7 @@ mod tests {
         let moved = read(r#"{"light":9,"dark":0}"#)?;
         assert_eq!(moved.appearance.theme(true).primary, 0xb25435);
         assert_eq!(moved.appearance.theme(false).bg, 0x141413);
-        assert!(moved.appearance.general.frame);
+        assert!(!moved.appearance.general.frame);
         // 改过任意一边的都保持原样。
         for (raw, light, dark) in [
             (r#"{"light":9,"dark":7}"#, 0xfcfcfd, 0x24292f),
