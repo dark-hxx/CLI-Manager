@@ -109,7 +109,7 @@ impl Workspace {
     }
 
     pub(crate) fn tab_icon(tab: &Tab, p: Theme) -> Div {
-        if tab.is_plugin() {
+        if tab.is_plugin() && !tab.is_remote() {
             row()
                 .size(px(16.))
                 .flex_none()

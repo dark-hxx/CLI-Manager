@@ -64,21 +64,35 @@ impl Workspace {
                 })),
         )
         .when(expanded, |e| {
-            e.children(threads.iter().enumerate().map(|(i, &v)| {
-                row()
-                    .gap(px(6.))
-                    .child(text(format!("#{}", i + 1), 11., p.muted).w(px(32.)))
-                    .child(meter(v.into(), 14, p))
-                    .child(
-                        text(
-                            if ready { format!("{v}%") } else { "—".into() },
-                            11.,
-                            p.text,
-                        )
-                        .w(px(36.))
-                        .text_right(),
-                    )
-            }))
+            let label_width = px(if threads.len() > 99 { 30. } else { 24. });
+            e.child(
+                gpui::div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_x(px(14.))
+                    .gap_y(px(6.))
+                    .children(threads.iter().enumerate().map(|(i, &v)| {
+                        row()
+                            .min_w_0()
+                            .gap(px(4.))
+                            .child(
+                                text(format!("#{}", i + 1), 11., p.muted)
+                                    .w(label_width)
+                                    .flex_none(),
+                            )
+                            .child(meter(v.into(), 8, p))
+                            .child(
+                                text(
+                                    if ready { format!("{v}%") } else { "—".into() },
+                                    11.,
+                                    p.text,
+                                )
+                                .w(px(32.))
+                                .flex_none()
+                                .text_right(),
+                            )
+                    })),
+            )
         })
     }
 
