@@ -55,7 +55,7 @@ impl RenderOnce for FormulaView {
 
 /// Formula asset lookups are asynchronous; until one is ready or if rendering fails,
 /// show the original TeX rather than doing parser or image work in the view.
-pub(super) fn element(source: String, display: bool, size: u8, color: u32) -> Div {
+pub(crate) fn element(source: String, display: bool, size: u8, color: u32) -> Div {
     let delimiter = if display { "$$" } else { "$" };
     let fallback = format!("{delimiter}{source}{delimiter}");
     div().child(FormulaView {

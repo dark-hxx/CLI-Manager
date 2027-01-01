@@ -146,7 +146,7 @@ fn validate(tool: Tool, raw: &str, home: Option<&Path>) -> Result<PathBuf, Issue
     if !local_path(&path) || path.file_name().is_none() {
         return Err(Issue::Invalid);
     }
-    // 原版输入配置根，FarDock 的已保存来源是 sessions/projects。允许两种输入，
+    // 原版输入配置根，CLI-Manager 的已保存来源是 sessions/projects。允许两种输入，
     // 但绝不能把整个 CLI 配置根当作递归索引范围。
     let (config, other, leaf) = match tool {
         Tool::Codex => (".codex", ".claude", "sessions"),

@@ -726,9 +726,14 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// 通用「应用字体大小」相对默认 13px 的缩放比例（与 `window.set_rem_size` 一致）。
+    pub(crate) fn ui_font_scale(&self) -> f32 {
+        f32::from(self.prefs.appearance.general.size) / 13.
+    }
+
     /// 主窗口与统计长图的临时窗口共用，两处的字体和字号必须一致。
     pub(crate) fn root(&self, p: Theme, window: &mut Window) -> Div {
-        window.set_rem_size(px(16. * f32::from(self.prefs.appearance.general.size) / 13.));
+        window.set_rem_size(px(16. * self.ui_font_scale()));
         col()
             .size_full()
             .overflow_hidden()
@@ -761,29 +766,35 @@ impl Render for Workspace {
         let root = self
             .root(p, window)
             .track_focus(&self.focus)
-            .on_mouse_move(cx.listener(|ui, e: &gpui::MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|ui, e: &gpui::MouseMoveEvent, window, cx| {
                 if e.pressed_button == Some(MouseButton::Left) {
                     ui.slider_move(e.position.x.into(), cx);
                 } else {
                     ui.slider_end(cx);
                 }
-                ui.resize_dock(e, cx);
+                ui.resize_dock(e, window, cx);
                 ui.resize_sessions(e, cx);
+                ui.resize_chat_width(e, cx);
+                ui.chat_selection_move(e, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|ui, _, _, cx| {
+                cx.listener(|ui, e: &gpui::MouseUpEvent, _, cx| {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
+                    ui.finish_chat_width_resize(cx);
+                    ui.finish_chat_selection(e, cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|ui, _, _, cx| {
+                cx.listener(|ui, e: &gpui::MouseUpEvent, _, cx| {
                     ui.slider_end(cx);
                     ui.finish_resize(cx);
                     ui.finish_sessions_resize(cx);
+                    ui.finish_chat_width_resize(cx);
+                    ui.finish_chat_selection(e, cx);
                 }),
             )
             .on_key_down(cx.listener(Self::key_down))
@@ -814,6 +825,7 @@ impl Render for Workspace {
         } else {
             self.file_creation_dialog(p, cx)
                 .or_else(|| self.provider_details(p, cx))
+                .or_else(|| self.template_modal(p.settings_surface(), cx))
         };
         let viewport = f32::from(window.viewport_size().width);
         self.prepare_settings(viewport, cx);
@@ -949,7 +961,7 @@ impl Render for Workspace {
                 )
             })
             .when(
-                self.git.log_open() && self.page == Page::Desk && !layout.panel_hidden,
+                self.git.log_open() && self.page == Page::Desk && !self.effective_panel_hidden(),
                 |el| {
                     el.child(self.log_view(
                         self.frame_theme(),
@@ -965,6 +977,7 @@ impl Render for Workspace {
             })
             .children(self.resume_dialog(p, cx))
             .children(self.market_source_dialog(p, cx))
+            .children(self.local_plugin_preview(p, cx))
             .children(self.tab_hover_card(cx))
             .children(self.app_memory_card(cx))
             .when_some(self.commands.as_ref(), |el, commands| {
@@ -1003,6 +1016,7 @@ impl Render for Workspace {
             });
         root.child(content)
             .children(self.picture_view(window.viewport_size(), cx))
+            .children(self.mermaid_zoom_view(p, window.viewport_size(), cx))
             .children(self.plugin_popup(p, window.viewport_size(), cx))
     }
 }

@@ -1,10 +1,10 @@
 use super::{MANIFEST, MAX_BYTES, MAX_ENTRIES, Manifest, SIGNATURE, open, safe_path, verify_inner};
 use crate::local_fs::local_drive_metadata;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{self, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
 };
 use zip::ZipArchive;
@@ -81,10 +81,13 @@ pub(super) fn archive(file: File) -> Result<ZipArchive<BufReader<File>>> {
 }
 
 // 调用方持有独占的新建临时目录，校验全部通过后才发布；失败由临时目录所有者统一清理。
+// 社区插件包由作者打包，本身没有签名。目录附带对清单的签名，写进安装目录后，
+// 以后每次启动都能和官方插件一样重新验签。
 pub(in crate::plugins) fn unpack(
     path: &Path,
     dest: &Path,
     trusted: super::Trust<'_>,
+    signature: Option<&str>,
 ) -> Result<(Manifest, super::Origin)> {
     ensure!(
         path.extension()
@@ -123,6 +126,14 @@ pub(in crate::plugins) fn unpack(
             );
             file.sync_all()?;
         }
+    }
+    if let Some(signature) = signature {
+        let mut file = File::create_new(dest.join(SIGNATURE))
+            .context("社区插件包不应自带签名 / Community packages must be unsigned")?;
+        file.write_all(&serde_json::to_vec(
+            &serde_json::json!({ "signature": signature }),
+        )?)?;
+        file.sync_all()?;
     }
     verify_inner(dest, trusted, true)
 }

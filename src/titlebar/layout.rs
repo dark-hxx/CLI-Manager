@@ -82,6 +82,17 @@ impl Workspace {
             self.toggle_fullscreen(window, cx);
             return;
         }
+        if matches!(action, Action::TogglePanel)
+            && !self.prefs.workspace_layout.panel_hidden
+            && self.effective_panel_hidden()
+        {
+            self.preferences.chat_stats_override = Some(false);
+            cx.notify();
+            return;
+        }
+        if matches!(action, Action::Reset) {
+            self.preferences.chat_stats_override = None;
+        }
         if action.enabled(self.tabs.iter().any(|t| !t.parked)) {
             let reveal = matches!(action, Action::ToggleSidebar)
                 && self.workspace_widths(window).sidebar == 0.;
@@ -125,6 +136,7 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let layout = self.prefs.workspace_layout;
+        let panel_hidden = self.effective_panel_hidden();
         let viewport = f32::from(window.viewport_size().width);
         let sidebar = self.workspace_widths(window).sidebar > 0.;
         let has_tabs = self.tabs.iter().any(|t| !t.parked);
@@ -199,17 +211,17 @@ impl Workspace {
                     layout.sidebar_right,
                 ),
                 Action::TogglePanel => (
-                    if layout.panel_hidden {
+                    if panel_hidden {
                         symbols::RIGHT_OPEN
                     } else {
                         symbols::RIGHT_CLOSE
                     },
-                    if layout.panel_hidden {
+                    if panel_hidden {
                         self.t("显示终端辅助面板", "Show terminal auxiliary panel")
                     } else {
                         self.t("隐藏终端辅助面板", "Hide terminal auxiliary panel")
                     },
-                    !layout.panel_hidden,
+                    !panel_hidden,
                 ),
                 Action::PanelLeft => (
                     symbols::LEFT,

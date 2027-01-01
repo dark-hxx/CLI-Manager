@@ -1,0 +1,14 @@
+CLI-Manager
+
+Copyright © 2026 dark-hxx
+
+The public source release is licensed under AGPL-3.0-or-later.
+Commercial licenses are available separately from the copyright holder.
+
+For third-party assets, embedded fonts, theme palettes, desktop runtime
+components (including Microsoft.Windows.Console.ConPTY), conversation pet
+artwork, and upstream attribution notices, see assets/THIRD-PARTY.txt and
+assets/README.md.
+
+Third-party notices for Rust dependencies included in release packages are
+collected by packaging/notices.py and distributed alongside packaged builds.

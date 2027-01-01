@@ -1,4 +1,4 @@
-# FarDock
+# CLI-Manager
 
 @AGENTS.md
 

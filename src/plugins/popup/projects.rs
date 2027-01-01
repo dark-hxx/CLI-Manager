@@ -660,10 +660,12 @@ impl Workspace {
             })
             .child(
                 p.button("sync-project-cancel", self.t("取消", "Cancel"))
-                    .when(prompt.cursor == 0, |d| d.border_color(rgb(p.accent)))
+                    .when(prompt.keyboard_nav && prompt.cursor == 0, |d| {
+                        d.border_color(rgb(p.accent))
+                    })
                     .on_click(cx.listener(|ui, _, _, cx| {
                         cx.stop_propagation();
-                        ui.pick_plugin_row(0, cx);
+                        ui.click_plugin_row(0, cx);
                     })),
             )
             .child(
@@ -673,13 +675,13 @@ impl Workspace {
                         self.t("同步并绑定", "Sync and bind")
                     ))
                     .when(!valid, |d| d.opacity(0.45).cursor_default())
-                    .when(prompt.cursor == 1, |d| {
+                    .when(prompt.keyboard_nav && prompt.cursor == 1, |d| {
                         d.border_1().border_color(rgb(p.text))
                     })
                     .when(valid, |d| {
                         d.on_click(cx.listener(|ui, _, _, cx| {
                             cx.stop_propagation();
-                            ui.pick_plugin_row(1, cx);
+                            ui.click_plugin_row(1, cx);
                         }))
                     }),
             );
@@ -726,7 +728,7 @@ mod tests {
     fn batch_only_shares_chosen_project_rows() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
         let mut prefs = Settings::default();
-        for (id, name) in [(1, "FarDock"), (2, "私人"), (3, "missing"), (4, "SSH")] {
+        for (id, name) in [(1, "CLI-Manager"), (2, "私人"), (3, "missing"), (4, "SSH")] {
             prefs.projects.push(serde_json::from_value(json!({
                 "id":id, "name":name, "path":tmp.path(), "env":"SECRET", "startup_cmd":"SECRET",
                 "ssh": (id==4).then_some("server")
@@ -748,14 +750,14 @@ mod tests {
         assert!(choices[0].selected && !choices[1].selected);
         select(choices, "私人", Selection::Clear);
         assert!(!choices.iter().any(|c| c.selected));
-        select(choices, "fardock", Selection::Toggle(0));
+        select(choices, "cli-manager", Selection::Toggle(0));
         select(choices, "", Selection::Toggle(2));
         assert!(scope.matches(&prefs, Some(2), "workspace.all"));
         prefs.projects[0].name = "changed".into();
         assert!(!scope.matches(&prefs, Some(2), "workspace.all"));
         assert_eq!(
             scope.into_projects(),
-            json!([{"id":1,"name":"FarDock","path":tmp.path()}])
+            json!([{"id":1,"name":"CLI-Manager","path":tmp.path()}])
         );
         Ok(())
     }

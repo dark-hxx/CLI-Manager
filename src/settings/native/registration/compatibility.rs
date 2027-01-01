@@ -46,7 +46,7 @@ fn another_installation(program: &str) -> bool {
         && raw.len() <= 4096
         && !program.chars().any(char::is_control)
         && program.rsplit(['/', '\\']).next().is_some_and(|name| {
-            ["cli-manager", "cli-manager.exe", "fardock.exe"]
+            ["cli-manager", "cli-manager.exe"]
                 .iter()
                 .any(|v| name.eq_ignore_ascii_case(v))
         })
@@ -236,12 +236,10 @@ pub(super) fn pi_template(text: &str) -> Option<(u8, Option<String>, bool)> {
         "const enabled = __MASK__;",
         1,
     );
-    let old = format!("{:x}", Sha256::digest(normalized.as_bytes()))
-        == "4ea556d0f183026170c7bc3e3b0139c50df85e97b8d62a4353fd737e2d487c00";
-    (old || normalized == include_str!("../pi.ts").replace("\r\n", "\n")).then_some((
+    (normalized == include_str!("../pi.ts").replace("\r\n", "\n")).then_some((
         mask,
         Some(path),
-        old,
+        false,
     ))
 }
 

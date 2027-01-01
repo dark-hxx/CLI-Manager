@@ -2,12 +2,42 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
+/// 选中这一项后终端如何进入手动填写状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WriteIn {
+    /// 光标移到该项后即可直接输入（如 Claude Code 的 `Type something.`）。
+    Inline,
+    /// 光标移到该项后按回车打开输入框（如 Antigravity 的 `Write-in...`、Codex 的 `None of the above`）。
+    Enter,
+}
+
+/// 从手动填写状态回到选项列表或取消的方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Back {
+    /// 按 Esc 返回选项列表。
+    Escape,
+    /// 光标停在行内输入项上，按方向键（true = 上，false = 下）离开该项回到选项列表。
+    Move(bool),
+    /// 没有可返回的选项列表，按 Esc 取消提问。
+    Cancel,
+}
+
+/// 终端正停在手动填写回答的界面。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Asking {
+    pub(crate) context: String,
+    pub(crate) title: String,
+    pub(crate) back: Back,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Choice {
     pub(crate) label: String,
     pub(crate) note: String,
     /// 多选题里是否已勾选；单选没有。
     pub(crate) checked: Option<bool>,
+    /// 选中这一项后会进入手动填写，而不是直接结束提问。
+    pub(crate) write_in: Option<WriteIn>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +58,19 @@ impl Menu {
     }
 }
 
+/// 终端正停在按确认键继续（或按 Esc 取消）的提示界面。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Confirm {
+    /// 提示标题（通常是第一段）。
+    pub(crate) title: String,
+    /// 标题下方的详细说明正文（保留分段）。
+    pub(crate) detail: String,
+    /// 终端底部原始按键提示。
+    pub(crate) hint: String,
+    /// 提示中是否包含可按 Esc 取消/返回/跳过。
+    pub(crate) cancelable: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Engine {
     pub(crate) model: String,
@@ -37,6 +80,7 @@ pub(crate) struct Engine {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Screen {
     pub(crate) menu: Option<Menu>,
+    pub(crate) confirm: Option<Confirm>,
     pub(crate) busy: bool,
     pub(crate) compacting: bool,
     /// 空的输入行，下方是该 CLI 自己的提示。
@@ -44,7 +88,7 @@ pub(crate) struct Screen {
     /// 画面明确写着空闲。Antigravity 中断后不写记录，只有画面知道。
     pub(crate) idle: bool,
     /// 正等着填写一段回答。
-    pub(crate) asking: bool,
+    pub(crate) asking: Option<Asking>,
     /// 底部显示的审批模式。
     pub(crate) mode: Option<String>,
     /// 当前模型与思考强度，按 CLI 自己显示的写法。
@@ -57,11 +101,27 @@ pub(crate) struct Screen {
     pub(crate) signed: bool,
 }
 
+impl Screen {
+    pub(crate) fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    pub(crate) fn is_confirming(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    /// 终端正停在需要用户交互确认、选择或输入的界面。
+    pub(crate) fn waiting_user(&self) -> bool {
+        self.menu.is_some() || self.confirm.is_some() || self.asking.is_some()
+    }
+}
+
 pub(crate) fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("screen pattern")
 }
 
-static OPTION: LazyLock<Regex> = LazyLock::new(|| re(r"^([›❯▶➤>]\s*)?([0-9]{1,2})[.)]\s+(.+)$"));
+pub(super) static OPTION: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^([›❯▶➤>]\s*)?([0-9]{1,2})[.)]\s+(.+)$"));
 pub(super) static MARKED: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯▶➤>]\s+(.+)$"));
 pub(super) static RULE: LazyLock<Regex> = LazyLock::new(|| re(r"^[─━═╌▔╭╮╰╯┌┐└┘\-\s]{3,}$"));
 static SETTING: LazyLock<Regex> =
@@ -69,8 +129,10 @@ static SETTING: LazyLock<Regex> =
 static HISTORY: LazyLock<Regex> = LazyLock::new(|| re(r"^[›❯•●⏺]\s"));
 /// 选项后面隔着几个空格的是它的说明。
 static COLUMNS: LazyLock<Regex> = LazyLock::new(|| re(r"\s{2,}"));
-static HINT: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"(?i)↑\s*/?\s*↓|enter\s+(?:to\s+)?(?:confirm|select|continue)|esc\s+to\s+cancel")
+pub(super) static HINT: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)↑\s*/?\s*↓|enter\s+(?:to\s+)?(?:confirm|select|continue|submit)|esc\s+to\s+(?:cancel|back|go\s+back|return|skip)",
+    )
 });
 /// 例：`✻ Thinking… (12s · esc to interrupt)`、`• Working (3s • esc to interrupt)`。
 /// 前后要有它的分隔符：正文里提到这句话不算。
@@ -82,9 +144,44 @@ pub(super) static COMPACTING: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 /// 输入行下方才有的提示。选择菜单会占用输入行，不会和它们同时出现。
-static INPUT_FOOTER: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static INPUT_FOOTER: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)\? for shortcuts|shift\+tab to cycle|\bfor agents\b|\bcontext left\b")
 });
+static CONFIRM_ENTER: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)(?:^|(?:[·•|/]|\s{2,}|\bor|\band)\s+)(?:press\s+)?(?:(?:enter|return)\s+(?:to\s+)?(?:continue|confirm|proceed|accept|acknowledge|dismiss|retry|close)|any\s+key\s+to\s+continue)(?:\s*(?:…|\.{3}))?(?:\s*$|\s*(?:[·•|/]|\s{2,}|\bor\b|\band\b))",
+    )
+});
+static CONFIRM_CANCEL: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)(?:^|(?:[·•|/]|\s{2,}|\bor|\band)\s+)(?:press\s+)?esc(?:ape)?\s+(?:to\s+)?(?:cancel|back|go\s+back|return|skip|reject|dismiss|close|quit|exit)\b",
+    )
+});
+static CONFIRM_EXCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)↑|↓|←|→|\bnavigate\b|\btoggle\b|\bselect\b|\bcomplete\b|\bsubmit\b|\bsave\b|\bshortcuts\b|\bshift\+tab\b|\bfor agents\b|\bcontext left\b",
+    )
+});
+
+/// 正在运行的提示行；带有回车提交/选择说明的问答页脚（如 `enter to submit answer | esc to interrupt`）不算忙。
+pub(super) fn is_busy(line: &str) -> bool {
+    BUSY.is_match(line) && !HINT.is_match(line) && !line.starts_with(['❯', '›', '»', '>'])
+}
+
+fn checkbox(label: &str) -> (String, Option<bool>) {
+    for (mark, on) in [
+        ("[ ] ", false),
+        ("[x] ", true),
+        ("[X] ", true),
+        ("☐ ", false),
+        ("☑ ", true),
+    ] {
+        if let Some(rest) = label.strip_prefix(mark) {
+            return (rest.to_owned(), Some(on));
+        }
+    }
+    (label.to_owned(), None)
+}
 
 static CONTEXT: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\bcontext (\d{1,3})% (used|left)|\b(\d{1,3})% context (left|used)"));
@@ -92,11 +189,77 @@ static CONTEXT: LazyLock<Regex> =
 const EDGE: [char; 5] = ['│', '┃', '|', ' ', '\u{a0}'];
 
 /// 去掉两侧的边框，保留左边的缩进数。
-fn unbox(line: &str) -> (usize, &str) {
+pub(super) fn unbox(line: &str) -> (usize, &str) {
     let inner = line.trim_end_matches(EDGE);
     let text = inner.trim_start_matches(EDGE);
     let indent = inner[..inner.len() - text.len()].chars().count();
     (indent, text)
+}
+
+/// 在 `anchor` 之前紧挨着的一组完整编号选项（`1..=k`，至少 2 项），返回 `(首项行号, 末项行号)`。
+pub(super) fn options_above(lines: &[String], anchor: usize) -> Option<(usize, usize)> {
+    let rows: Vec<_> = lines.iter().map(|line| unbox(line)).collect();
+    let bound = anchor.min(rows.len());
+    let floor = bound.saturating_sub(32);
+    let mut skipped = 0usize;
+    let mut last = None;
+    for row in (floor..bound).rev() {
+        let (indent, text) = rows[row];
+        if OPTION.is_match(text) {
+            last = Some(row);
+            break;
+        }
+        if indent == 0 && HISTORY.is_match(text) {
+            return None;
+        }
+        if !text.is_empty() && !RULE.is_match(text) {
+            skipped += 1;
+            if skipped > 3 {
+                return None;
+            }
+        }
+    }
+    let last = last?;
+    let mut numbers: Vec<(usize, usize)> = Vec::new();
+    let mut notes = 0usize;
+    for row in (floor..=last).rev() {
+        let (_, text) = rows[row];
+        if let Some(c) = OPTION.captures(text) {
+            let number: usize = c[2].parse().ok()?;
+            numbers.push((row, number));
+            notes = 0;
+            if number == 1 {
+                break;
+            }
+        } else if !text.is_empty() && !RULE.is_match(text) {
+            notes += 1;
+            if notes > 3 {
+                return None;
+            }
+        }
+    }
+    numbers.reverse();
+    if numbers.len() < 2
+        || numbers
+            .iter()
+            .enumerate()
+            .any(|(i, (_, number))| *number != i + 1)
+    {
+        return None;
+    }
+    Some((numbers[0].0, last))
+}
+
+/// 手动填写界面上方的上下文、问题标题，以及是否附带可返回的选项列表。
+pub(super) fn asking_prompt(lines: &[String], anchor: usize) -> (String, String, bool) {
+    let rows: Vec<_> = lines.iter().map(|line| unbox(line)).collect();
+    if let Some((first, _)) = options_above(lines, anchor) {
+        let (context, title) = heading(&rows, first);
+        (context, title, true)
+    } else {
+        let (context, title) = heading(&rows, anchor.min(rows.len()));
+        (context, title, false)
+    }
 }
 
 /// 菜单上方的标题与内容，到分隔线或够长为止。
@@ -155,7 +318,7 @@ pub(super) fn menu(lines: &[String]) -> Option<Menu> {
         if let Some(c) = OPTION.captures(text) {
             notes.reverse();
             let mut parts = COLUMNS.splitn(c.get(3)?.as_str().trim(), 2);
-            let label = parts.next()?.to_owned();
+            let (label, checked) = checkbox(parts.next()?);
             let note: Vec<_> = parts.chain(std::mem::take(&mut notes)).collect();
             found.push(Found {
                 row,
@@ -164,7 +327,8 @@ pub(super) fn menu(lines: &[String]) -> Option<Menu> {
                 choice: Choice {
                     label,
                     note: note.join(" "),
-                    checked: None,
+                    checked,
+                    write_in: None,
                 },
             });
             if &c[2] == "1" {
@@ -187,8 +351,7 @@ pub(super) fn menu(lines: &[String]) -> Option<Menu> {
         || found.iter().enumerate().any(|(i, f)| f.number != i + 1)
         || found.iter().filter(|f| f.marked).count() != 1
         || below.clone().count() > 8
-        || below
-            .any(|s| BUSY.is_match(s) || INPUT_FOOTER.is_match(s) || s.starts_with(['❯', '›', '»']))
+        || below.any(|s| is_busy(s) || INPUT_FOOTER.is_match(s) || s.starts_with(['❯', '›', '»']))
     {
         return None;
     }
@@ -219,20 +382,97 @@ pub(super) fn menu(lines: &[String]) -> Option<Menu> {
     })
 }
 
+/// 底部不带选项列表的按键确认/继续提示（如 `enter to continue · esc to cancel`）。
+pub(super) fn confirm(lines: &[String]) -> Option<Confirm> {
+    let rows: Vec<_> = lines.iter().map(|line| unbox(line)).collect();
+    let end = rows.iter().rposition(|(_, s)| !s.is_empty())? + 1;
+    let mut below_non_empty = 0usize;
+    let mut found_hint = None;
+    for row in (end.saturating_sub(5)..end).rev() {
+        let (_, text) = rows[row];
+        if text.is_empty() || RULE.is_match(text) {
+            continue;
+        }
+        if INPUT_FOOTER.is_match(text)
+            || is_busy(text)
+            || text.starts_with(['❯', '›', '»', '⏵', '⏸'])
+            || text == ">"
+            || text.starts_with("> ")
+        {
+            return None;
+        }
+        if !HISTORY.is_match(text)
+            && text.chars().count() <= 120
+            && CONFIRM_ENTER.is_match(text)
+            && !CONFIRM_EXCLUDE.is_match(text)
+        {
+            found_hint = Some((row, text));
+            break;
+        }
+        below_non_empty += 1;
+        if below_non_empty > 1 {
+            break;
+        }
+    }
+    let (hint_row, hint_text) = found_hint?;
+    if options_above(lines, hint_row).is_some() {
+        return None;
+    }
+    let floor = hint_row.saturating_sub(36);
+    let mut above: Vec<&str> = Vec::new();
+    for &(indent, text) in rows[floor..hint_row].iter().rev() {
+        if indent == 0 && HISTORY.is_match(text) {
+            break;
+        }
+        if text.is_empty() || RULE.is_match(text) {
+            if above.iter().any(|s| !s.is_empty()) {
+                if RULE.is_match(text) {
+                    break;
+                }
+                above.push("");
+            }
+            continue;
+        }
+        above.push(text);
+    }
+    above.reverse();
+    let first = above.iter().position(|s| !s.is_empty())?;
+    let last = above.iter().rposition(|s| !s.is_empty())?;
+    let body = &above[first..=last];
+    let (title, detail) = match body.iter().position(|s| s.is_empty()) {
+        Some(split) => (
+            body[..split].join(" "),
+            body[split + 1..].join("\n").trim().to_owned(),
+        ),
+        None if body.len() <= 3 => (body.join(" "), String::new()),
+        None => (body[0].to_owned(), body[1..].join("\n").trim().to_owned()),
+    };
+    Some(Confirm {
+        title,
+        detail,
+        hint: hint_text.to_owned(),
+        cancelable: CONFIRM_CANCEL.is_match(hint_text),
+    })
+}
+
 /// 没有编号的菜单（例如是否信任目录）：下方有操作提示，上方一段连续选项。
 fn plain_menu(rows: &[(usize, &str)], end: usize) -> Option<Menu> {
     let hint = (end.saturating_sub(8)..end)
         .rev()
         .find(|&i| HINT.is_match(rows[i].1))?;
     let mut last = hint.checked_sub(1)?;
-    while rows[last].1.is_empty() {
+    while rows[last].1.is_empty() || RULE.is_match(rows[last].1) {
         last = last.checked_sub(1)?;
-        if hint - last > 2 {
+        if hint - last > 3 {
             return None;
         }
     }
     let mut first = last;
-    while first > 0 && !rows[first - 1].1.is_empty() && last - first < 9 {
+    while first > 0
+        && !rows[first - 1].1.is_empty()
+        && !RULE.is_match(rows[first - 1].1)
+        && last - first < 9
+    {
         first -= 1;
     }
     let block = &rows[first..=last];
@@ -261,6 +501,7 @@ fn plain_menu(rows: &[(usize, &str)], end: usize) -> Option<Menu> {
                     .to_owned(),
                 note: String::new(),
                 checked: None,
+                write_in: None,
             })
             .collect(),
         selected,
@@ -302,7 +543,9 @@ pub(super) struct Frame<'a> {
     at: &'a str,
     /// 光标下方的几行，提示与状态行在这里。
     pub(super) below: &'a [String],
-    menu: Option<Menu>,
+    pub(super) menu: Option<Menu>,
+    pub(super) confirm: Option<Confirm>,
+    pub(super) asking: Option<Asking>,
 }
 
 pub(super) fn frame(lines: &[String], cursor: usize) -> Frame<'_> {
@@ -319,25 +562,31 @@ pub(super) fn frame(lines: &[String], cursor: usize) -> Frame<'_> {
             .get(cursor + 1..(cursor + 7).min(lines.len()))
             .unwrap_or_default(),
         menu: menu(lines),
+        confirm: None,
+        asking: None,
     }
 }
 
 impl Frame<'_> {
     /// 输入行是空的，下方是这个 CLI 自己的提示。
     pub(super) fn empty(&self, input: &Regex, footer: &Regex) -> bool {
-        self.menu.is_none() && input.is_match(self.at) && footer.is_match(&self.below.join("\n"))
+        self.menu.is_none()
+            && self.confirm.is_none()
+            && self.asking.is_none()
+            && input.is_match(self.at)
+            && footer.is_match(&self.below.join("\n"))
     }
 
     pub(super) fn screen(self) -> Screen {
-        let busy = self
-            .shown
-            .iter()
-            .any(|s| BUSY.is_match(s) && !s.starts_with(['❯', '›', '»', '>']));
+        let busy = self.shown.iter().any(|s| is_busy(s));
+        let waiting = self.menu.is_some() || self.confirm.is_some() || self.asking.is_some();
         Screen {
-            busy: busy && self.menu.is_none(),
+            busy: busy && !waiting,
             compacting: self.shown.iter().any(|s| COMPACTING.is_match(s)),
             context: context(self.below),
             menu: self.menu,
+            confirm: self.confirm,
+            asking: self.asking,
             ..Screen::default()
         }
     }
@@ -759,10 +1008,193 @@ mod tests {
         let checks: Vec<_> = many.choices.iter().map(|c| c.checked).collect();
         assert_eq!(checks, [Some(false), Some(true), None]);
         assert_eq!(many.choices[1].label, "日志");
-        let write = agy(
-            "Question 1/1: 用哪个？\n\n  1. SQLite\n  2. Postgres\n> 3. Write-in...\n\n  Your answer:\n\n\n\n\n  enter Submit · esc Back\nesc to cancel       Gemini 4 Neon · high\n",
+        assert_eq!(many.choices[2].write_in, Some(WriteIn::Enter));
+        let write_text = "Question 1/1: 用哪个？\n\n  1. SQLite\n  2. Postgres\n> 3. Write-in...\n\n  Your answer:\n\n\n\n\n  enter Submit · esc Back\nesc to cancel       Gemini 4 Neon · high\n";
+        let write = agy(write_text);
+        let asking = write.asking.as_ref().unwrap();
+        assert_eq!(asking.title, "Question 1/1: 用哪个？");
+        assert_eq!(asking.back, Back::Escape);
+        assert!(write.menu.is_none() && !write.busy);
+        // 终端底部存在大量空白行时，仍必须识别出正在等待输入。
+        let padded = agy(&format!("{write_text}{}", "\n".repeat(30)));
+        assert_eq!(padded.asking, write.asking);
+        assert!(padded.menu.is_none() && !padded.busy);
+        // 回到普通输入框后，上方历史里残留的 `Your answer:` 不再误判。
+        let resumed = agy(
+            "  Your answer:\n  MySQL\n{rule}\n>\n{rule}\n? for shortcuts                                   Gemini 4 Neon · high\n",
         );
-        assert!(write.asking && write.menu.is_none() && !write.busy);
+        assert!(resumed.asking.is_none() && resumed.ready && !resumed.busy);
+    }
+
+    #[test]
+    fn claude_write_in_option_enters_asking_when_focused() {
+        let base = "────────────────────────\n\
+             \x20☐ 数据库\n\
+             \n\
+             用哪一种？\n\
+             \n\
+             \x20 1. SQLite\n\
+             \x20    单文件，够用\n\
+             ❯ 2. Postgres\n\
+             \x20    要另外部署\n\
+             \x20 3. Type something.\n\
+             ────────────────────────\n\
+             \x20 4. Chat about this\n\
+             \n\
+             Enter to select · ↑/↓ to navigate · Esc to cancel\n";
+        let screen = at(Tool::Claude, base);
+        let menu = screen.menu.as_ref().unwrap();
+        assert!(screen.asking.is_none());
+        assert_eq!(menu.choices[2].write_in, Some(WriteIn::Inline));
+        assert_eq!(menu.choices[3].write_in, None);
+
+        // 光标移到 `Type something.` 后，Claude 正在行内等待输入。
+        let focused = base
+            .replace("❯ 2. Postgres", "  2. Postgres")
+            .replace("  3. Type something.", "❯ 3. Type something.");
+        let screen = at(Tool::Claude, &focused);
+        assert!(screen.menu.is_none() && !screen.busy);
+        let asking = screen.asking.unwrap();
+        assert_eq!(asking.title, "用哪一种？");
+        assert_eq!(asking.back, Back::Move(true));
+
+        // 多选题里的 `Type something.` 同样识别为手动填写，不按普通复选框处理。
+        let multi = "────────────────────────\n\
+             需要哪些？\n\
+             \n\
+             ❯ 1. [ ] 缓存\n\
+             \x20 2. [x] 日志\n\
+             \x20 3. [ ] Type something.\n\
+             \n\
+             Enter to select · ↑/↓ to navigate · Esc to cancel\n";
+        let multi_menu = at(Tool::Claude, multi).menu.unwrap();
+        assert!(multi_menu.multiple());
+        assert_eq!(multi_menu.choices[0].checked, Some(false));
+        assert_eq!(multi_menu.choices[1].checked, Some(true));
+        assert_eq!(multi_menu.choices[2].checked, None);
+        assert_eq!(multi_menu.choices[2].write_in, Some(WriteIn::Inline));
+
+        let multi_focused = multi
+            .replace("❯ 1. [ ] 缓存", "  1. [ ] 缓存")
+            .replace("  3. [ ] Type something.", "❯ 3. [ ] Type something.");
+        let multi_asking = at(Tool::Claude, &multi_focused);
+        assert!(multi_asking.menu.is_none() && multi_asking.asking.is_some());
+
+        // `Type something else` 同样识别为行内手动填写项。
+        let else_menu = "────────────────────────\n\
+             Ask · 下一步\n\
+             \n\
+             你希望我接下来优先做什么?\n\
+             \n\
+             ❯ 1. 修复问题\n\
+             \x20    定位并修复一个现有问题\n\
+             \x20 2. 开发需求\n\
+             \x20    实现或调整一个功能\n\
+             \x20 3. 分析代码\n\
+             \x20    解释代码、流程或影响范围\n\
+             \x20 4. Type something else\n\
+             \n\
+             Enter to select · ↑/↓ to navigate · Esc to cancel\n";
+        let else_screen = at(Tool::Claude, else_menu);
+        let menu = else_screen.menu.unwrap();
+        assert_eq!(menu.choices.len(), 4);
+        assert_eq!(menu.choices[3].label, "Type something else");
+        assert_eq!(menu.choices[3].write_in, Some(WriteIn::Inline));
+
+        // 权限提示里停在行内反馈项上时保留待批准上下文。
+        let feedback = "╭─────────────────────────────────────────╮\n\
+             │ Bash command                            │\n\
+             │                                         │\n\
+             │   rm -rf build                          │\n\
+             │                                         │\n\
+             │ Do you want to proceed?                 │\n\
+             │   1. Yes                                │\n\
+             │   2. Yes, and don't ask again           │\n\
+             │ ❯ 3. Tell Claude what to do differently │\n\
+             ╰─────────────────────────────────────────╯\n";
+        let screen = at(Tool::Claude, feedback);
+        assert!(screen.menu.is_none() && !screen.busy);
+        let asking = screen.asking.unwrap();
+        assert_eq!(asking.title, "Do you want to proceed?");
+        assert!(asking.context.contains("rm -rf build"));
+        assert_eq!(asking.back, Back::Move(true));
+    }
+
+    #[test]
+    fn codex_request_user_input_handles_choices_notes_and_freeform() {
+        // 页脚里的 `| esc to interrupt` 不能被当成正在忙，否则整个提问菜单都会丢失。
+        let question = "Question 1/1 (1 unanswered)\n\
+             Which database do you prefer?\n\
+             \n\
+             › 1. SQLite (Recommended)   Single file, easy setup\n\
+             \x20 2. Postgres               Better concurrency\n\
+             \x20 3. None of the above      Optionally, add details in notes (tab).\n\
+             \n\
+             tab to add notes | enter to submit answer | esc to interrupt\n";
+        let screen = at(Tool::Codex, question);
+        assert!(!screen.busy && screen.asking.is_none());
+        let menu = screen.menu.unwrap();
+        assert_eq!(menu.choices.len(), 3);
+        assert_eq!(menu.choices[2].write_in, Some(WriteIn::Enter));
+
+        // 选中 `None of the above` 并展开 notes / answer 输入框后进入 asking。
+        let notes = "Question 1/1 (1 unanswered)\n\
+             Which database do you prefer?\n\
+             \n\
+             \x20 1. SQLite (Recommended)   Single file, easy setup\n\
+             \x20 2. Postgres               Better concurrency\n\
+             › 3. None of the above      Optionally, add details in notes (tab).\n\
+             \n\
+             \x20 Type your answer\n\
+             \n\
+             enter to submit answer | esc to go back\n";
+        let screen = at(Tool::Codex, notes);
+        assert!(screen.menu.is_none() && !screen.busy);
+        let asking = screen.asking.unwrap();
+        assert!(asking.title.contains("Which database do you prefer?"));
+        assert_eq!(asking.back, Back::Escape);
+
+        // 选项下方出现 `› ` 输入提示符或光标落入输入区，也必须识别为 asking。
+        let prompt_lines = lines(
+            "Question 1/1 (1 unanswered)\n\
+             Which database do you prefer?\n\
+             \n\
+             \x20 1. SQLite\n\
+             \x20 2. Postgres\n\
+             › 3. None of the above\n\
+             \n\
+             › \n\
+             enter to submit answer | esc to interrupt\n",
+        );
+        let screen = read(Tool::Codex, &prompt_lines, 7);
+        assert!(screen.menu.is_none() && !screen.busy);
+        assert_eq!(screen.asking.as_ref().unwrap().back, Back::Escape);
+
+        // 无选项的纯自由输入问题。
+        let freeform = "Question 1/1 (1 unanswered)\n\
+             What should the API endpoint be named?\n\
+             \n\
+             Type your answer\n\
+             \n\
+             enter to submit answer | esc to interrupt\n";
+        let screen = read(Tool::Codex, &lines(freeform), 3);
+        assert!(screen.menu.is_none() && !screen.busy);
+        let asking = screen.asking.unwrap();
+        assert!(asking.title.contains("API endpoint"));
+        assert_eq!(asking.back, Back::Cancel);
+
+        // 行内 `Type your own answer` 被选中后同样进入 asking。
+        let inline = "Question 1/1\n\
+             Which database do you prefer?\n\
+             \n\
+             \x20 1. SQLite\n\
+             \x20 2. Postgres\n\
+             › 3. Type your own answer\n\
+             \n\
+             enter to submit answer | esc to interrupt\n";
+        let screen = at(Tool::Codex, inline);
+        assert!(screen.menu.is_none() && !screen.busy);
+        assert_eq!(screen.asking.as_ref().unwrap().back, Back::Move(true));
     }
 
     #[test]
@@ -793,5 +1225,132 @@ mod tests {
         assert_eq!(menu.choices[0].note, "current · 512K");
         assert_eq!(menu.levels, ["low", "medium", "high", "xhigh"]);
         assert_eq!((menu.selected, menu.level), (0, 2));
+    }
+
+    #[test]
+    fn claude_auto_mode_notice_confirm_is_detected() {
+        let text = concat!(
+            "  Stop hook failed\n",
+            "  └ cmdlet error\n\n",
+            "● 档案确认：广州华智正式 WMS 的 DBX 连接名是 广州华智正式WMS (172.16.50.23:1433, 库 estsh_mes_esdata, SQL Server)。按铁律先列出 DBX 连接全量核对名称，再执行只读查询。\n",
+            "  Calling dbx · waiting for auto mode check… (ctrl+o to expand)\n",
+            "────────────────────────────────────────────────────────────────────────────\n",
+            "We're changing auto mode to no longer charge for classifier requests in Claude Code.\n\n",
+            "However, this session isn't eligible because your requests go through ai-gw.estsh.com, which isn't compatible with this update.\n\n",
+            "Auto mode works for now, and its classifier requests will end by February 16, 2027. After that, in sessions like this one, actions that need a check ask you first or don't run.\n\n",
+            "To fix it and access the new version of auto mode, ask your gateway to implement: https://code.claude.com/docs/en/auto-mode-classifier-billing\n",
+            "enter to continue · esc to cancel\n",
+        );
+        let screen = read(Tool::Claude, &lines(text), 0);
+        assert!(screen.menu.is_none());
+        assert!(!screen.busy && !screen.ready);
+        let confirm = screen.confirm.expect("confirm should be detected");
+        assert_eq!(
+            confirm.title,
+            "We're changing auto mode to no longer charge for classifier requests in Claude Code."
+        );
+        assert!(confirm.detail.contains("ai-gw.estsh.com"));
+        assert!(
+            confirm
+                .detail
+                .contains("https://code.claude.com/docs/en/auto-mode-classifier-billing")
+        );
+        assert!(!confirm.detail.contains("Calling dbx"));
+        assert!(!confirm.detail.contains("档案确认"));
+        assert!(confirm.cancelable);
+    }
+
+    #[test]
+    fn confirm_variants_and_false_positive_guards() {
+        let press_enter = read(
+            Tool::Codex,
+            &lines(
+                "────────────\n\
+                 Rate limit updated.\n\n\
+                 Press enter to continue\n",
+            ),
+            0,
+        );
+        let confirm = press_enter.confirm.expect("codex press enter");
+        assert_eq!(confirm.title, "Rate limit updated.");
+        assert_eq!(confirm.detail, "");
+        assert!(!confirm.cancelable);
+
+        let boxed = read(
+            Tool::Claude,
+            &lines(
+                "╭───────────────────────────────────╮\n\
+                 │ Session migration notice          │\n\
+                 │                                   │\n\
+                 │ Your config will be upgraded.     │\n\
+                 │                                   │\n\
+                 │ Enter to confirm · Esc to cancel  │\n\
+                 ╰───────────────────────────────────╯\n",
+            ),
+            0,
+        );
+        let confirm = boxed.confirm.expect("boxed confirm");
+        assert_eq!(confirm.title, "Session migration notice");
+        assert_eq!(confirm.detail, "Your config will be upgraded.");
+        assert!(confirm.cancelable);
+
+        let agy_confirm = agy(
+            "{rule}\n\
+             Account status updated.\n\n\
+             Please review before continuing.\n\n\
+             enter Continue · esc Cancel\n\
+                              Gemini 4 Neon · high\n",
+        );
+        assert!(agy_confirm.menu.is_none() && !agy_confirm.busy && !agy_confirm.ready);
+        let confirm = agy_confirm.confirm.expect("agy confirm");
+        assert_eq!(confirm.title, "Account status updated.");
+        assert_eq!(confirm.detail, "Please review before continuing.");
+        assert!(confirm.cancelable);
+
+        let boxed_plain = read(
+            Tool::Claude,
+            &lines(
+                "╭───────────────────────────╮\n\
+                 │ Do you trust this folder? │\n\
+                 │                           │\n\
+                 │ ❯ Yes, proceed            │\n\
+                 │   No, exit                │\n\
+                 │ ───────────────────────── │\n\
+                 │ Enter to confirm          │\n\
+                 ╰───────────────────────────╯\n",
+            ),
+            0,
+        );
+        assert!(boxed_plain.confirm.is_none());
+        let menu = boxed_plain.menu.expect("boxed plain menu");
+        assert_eq!(menu.choices.len(), 2);
+        assert_eq!(menu.choices[0].label, "Yes, proceed");
+
+        for (tool, text) in [
+            (
+                Tool::Claude,
+                "Some output\nEnter to continue is shown at the bottom.\n",
+            ),
+            (Tool::Claude, "● Enter to continue\n"),
+            (
+                Tool::Claude,
+                "────────\n❯ \n────────\n  ? for shortcuts\n",
+            ),
+            (
+                Tool::Claude,
+                "Enter to continue\n✻ Thinking… (3s · esc to interrupt)\n",
+            ),
+            (
+                Tool::Agy,
+                "{rule}\n>\n{rule}\nesc to cancel                     Gemini 4 Neon · high\n",
+            ),
+            (
+                Tool::Agy,
+                "Choose:\n\n  > A\n    B\n\n  ↑/↓ Navigate · enter Continue\n          Gemini 4 Neon · high\n",
+            ),
+        ] {
+            let screen = read(tool, &lines(&text.replace("{rule}", RULE_LINE)), 0);
+            assert_eq!(screen.confirm, None, "{text}");
+        }
     }
 }

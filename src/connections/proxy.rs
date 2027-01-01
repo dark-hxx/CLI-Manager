@@ -627,6 +627,11 @@ mod tests {
         assert_eq!(env["NO_PROXY"], "localhost,127.0.0.1,::1,test.local");
         saved.strip_proxy_credentials();
         assert!(!serde_json::to_string(&saved)?.contains("\"sealed\""));
+        let mut legacy = endpoint.clone();
+        legacy.sealed = platform::protect(&format!("FarDock proxy v1\n{raw}"))?;
+        assert_eq!(legacy.full_url()?, raw);
+        legacy.url = "http://localhost:1081".into();
+        assert!(legacy.full_url().is_err());
         let mut tampered = endpoint;
         tampered.url = "http://localhost:1081".into();
         assert!(tampered.full_url().is_err());

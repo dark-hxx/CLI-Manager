@@ -256,6 +256,9 @@ pub enum Panel {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct PanelWidths {
+    // Old builds also stored preview widths in right_width. Only accept the
+    // expanded range after an intentional drag in the adaptive layout.
+    pub merged_resized: bool,
     pub files: u16,
     pub git: u16,
     pub stats: u16,
@@ -266,6 +269,7 @@ pub(crate) struct PanelWidths {
 impl Default for PanelWidths {
     fn default() -> Self {
         Self {
+            merged_resized: false,
             files: 220,
             git: 196,
             stats: 203,
@@ -295,7 +299,8 @@ impl PanelWidths {
 }
 
 pub(crate) const SIDEBAR_MIN: u16 = 168;
-pub(crate) const SIDEBAR_MAX: u16 = 500;
+// Persistence guard only. The live drag range follows the viewport.
+pub(crate) const SIDEBAR_MAX: u16 = 2048;
 
 // Missing values restore the original left sidebar, right tools and top tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,14 +417,27 @@ pub(crate) use crate::platform::paths::default_data_dir;
 
 fn storage_root(custom: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(dir) = custom {
-        ensure!(dir.is_absolute(), "FARDOCK_HOME: expected an absolute path");
+        ensure!(
+            dir.is_absolute(),
+            "CLI_MANAGER_HOME: expected an absolute path"
+        );
         return Ok(dir);
     }
     default_data_dir()
 }
 
+fn storage_override_with(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    get("CLI_MANAGER_HOME")
+        .or_else(|| get("FARDOCK_HOME"))
+        .map(PathBuf::from)
+}
+
+pub(crate) fn storage_override() -> Option<PathBuf> {
+    storage_override_with(|key| std::env::var_os(key))
+}
+
 pub(crate) fn data_dir() -> Result<PathBuf> {
-    storage_root(std::env::var_os("FARDOCK_HOME").map(PathBuf::from))
+    storage_root(storage_override())
 }
 
 pub fn config_file() -> Result<PathBuf> {
@@ -429,6 +447,13 @@ pub fn config_file() -> Result<PathBuf> {
 #[test]
 fn storage_override_must_be_absolute_and_wins_over_default() -> Result<()> {
     let root = std::env::current_dir()?.join("应用 测试");
+    let legacy =
+        storage_override_with(|key| (key == "FARDOCK_HOME").then(|| root.clone().into_os_string()));
+    assert_eq!(storage_root(legacy)?, root);
+    let both = storage_override_with(|key| Some(root.join(key).into_os_string()));
+    assert_eq!(storage_root(both)?, root.join("CLI_MANAGER_HOME"));
+    let invalid = storage_override_with(|key| Some(key.into()));
+    assert!(storage_root(invalid).is_err());
     assert_eq!(storage_root(None)?, default_data_dir()?);
     assert_eq!(storage_root(Some(root.clone()))?, root);
     assert!(storage_root(Some("relative".into())).is_err());
@@ -515,10 +540,16 @@ impl Settings {
         state.left_width = state.left_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         // Old workspaces shared one width up to 820, often widened to read code.
         // Do not carry an oversized preview into the new navigation pane.
-        if state.right_width > 500 {
-            state.right_width = 300;
+        if state.panel_widths.merged_resized {
+            state.right_width = state
+                .right_width
+                .clamp(PanelWidths::default().files, SIDEBAR_MAX);
+        } else {
+            if state.right_width > 500 {
+                state.right_width = 300;
+            }
+            state.right_width = state.right_width.max(300);
         }
-        state.right_width = state.right_width.max(300);
         state.history_width = state.history_width.clamp(240, 540);
         state.appearance.prune_retired_shortcuts();
         state.appearance.adopt_default_theme();
@@ -1037,6 +1068,11 @@ mod tests {
                 name: "Build".into(),
                 command: "cargo check".into(),
                 description: String::new(),
+                category: String::new(),
+                pinned: false,
+                tags: Vec::new(),
+                use_count: 0,
+                last_used_at: None,
             });
         }
         settings.remove(first);

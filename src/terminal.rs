@@ -326,7 +326,7 @@ impl Session {
                 &args,
                 &mut plan.target,
                 &mut plan.snapshot,
-                place.is_some(),
+                place.as_ref(),
             )?;
         }
         if let (Tool::Claude, Some(place), Some(target)) = (tool, &place, &mut plan.target) {
@@ -420,7 +420,12 @@ impl Session {
     fn wsl_place(path: &Path, tool: Tool, runtime: &Runtime) -> Result<Option<crate::wsl::Place>> {
         let place = (cfg!(windows)
             && (tool == Tool::Wsl || runtime.wsl && Tool::CLIS.contains(&tool)))
-        .then(|| crate::wsl::Place::of(path).context("Project directory unavailable in WSL"))
+        .then(|| {
+            crate::wsl::Place::for_launch(path).context(runtime.lang.t(
+                "无法定位 WSL 项目目录，请检查发行版和盘符挂载。",
+                "WSL project directory unavailable. Check the distribution and drive mounts.",
+            ))
+        })
         .transpose()?;
         if let Some(place) = place.as_ref().filter(|p| p.distro.is_some()) {
             let found = place.has_directory().context(runtime.lang.t(
@@ -1113,7 +1118,7 @@ mod tests {
                 Tool::CustomShell(7),
                 None,
                 args,
-                r#"{"FARDOCK_PREFERENCE_TEST":"custom-ok"}"#,
+                r#"{"CLI_MANAGER_PREFERENCE_TEST":"custom-ok"}"#,
                 Runtime {
                     wsl: false,
                     cmd_init: false,
@@ -1131,7 +1136,7 @@ mod tests {
         assert!(spawn("", None).is_err());
         assert!(spawn("--help", Some(cmd.clone())).is_err());
         let (session, _) = spawn("", Some(cmd))?;
-        assert!(session.input(b"@echo off\recho %FARDOCK_PREFERENCE_TEST%\r".to_vec()));
+        assert!(session.input(b"@echo off\recho %CLI_MANAGER_PREFERENCE_TEST%\r".to_vec()));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !session.text().contains("custom-ok") && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(40));
@@ -1324,7 +1329,7 @@ mod tests {
             Tool::Cmd,
             None,
             "",
-            r#"{"FARDOCK_TEST_MODE":"test-local"}"#,
+            r#"{"CLI_MANAGER_TEST_MODE":"test-local"}"#,
             runtime(),
         )?;
         let (b, _) = Session::spawn_project(tmp.path(), Tool::Cmd, None, "", "", runtime())?;
@@ -1334,9 +1339,9 @@ mod tests {
             ..Size::INITIAL
         });
         assert!(a.input(
-            b"@echo off\rset /a 2000+59\recho %FARDOCK_TEST_MODE%\recho _A_%CD%\r".to_vec()
+            b"@echo off\rset /a 2000+59\recho %CLI_MANAGER_TEST_MODE%\recho _A_%CD%\r".to_vec()
         ));
-        assert!(b.input(b"@echo off\recho %FARDOCK_TEST_MODE%\recho _B_%CD%\r".to_vec()));
+        assert!(b.input(b"@echo off\recho %CLI_MANAGER_TEST_MODE%\recho _B_%CD%\r".to_vec()));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(12);
         while !(a.text().contains("_A_") && a.text().contains("2059") && b.text().contains("_B_"))
             && std::time::Instant::now() < until

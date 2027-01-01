@@ -90,28 +90,13 @@ pub(in crate::subagents) const CLAUDE: &[(&str, &str, &str)] = &[
 ];
 
 pub(crate) fn original_command(exe: &str, source: &str, event: &str) -> String {
-    let mut arg = format!("__hook --source {source} --event {event}");
-    if source == "kimi" {
-        arg.push_str(" --owner cli-manager-local");
-    }
-    if exe.starts_with('/') {
-        format!("'{}' {arg}", exe.replace('\'', "'\\''"))
-    } else {
-        format!(
-            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"& '{}' {arg}\"",
-            exe.replace('/', "\\").replace('\'', "''")
-        )
-    }
+    platform::HookPlatform::legacy_command(exe, source, event)
 }
 
 // Regenerate the entire template before probing a quoted, stale .app path.
 // Never use config-supplied executable names as a launch destination.
 pub(crate) fn verified_command(current: &str, cmd: &str, exact: impl Fn(&str) -> bool) -> bool {
-    if exact(current)
-        || crate::settings::native::previous_hook_program(current)
-            .as_deref()
-            .is_some_and(&exact)
-    {
+    if exact(current) {
         return true;
     }
     if !current.ends_with(BUNDLE) {
@@ -127,41 +112,24 @@ pub(crate) fn verified_command(current: &str, cmd: &str, exact: impl Fn(&str) ->
     old != current && old.ends_with(BUNDLE) && exact(&old) && missing_bundle(&old, current)
 }
 
-#[cfg(windows)]
-fn missing_codex_install(command: &str, exact: impl Fn(&str) -> bool) -> bool {
-    let Some((_, tail)) = command.split_once("-Command \"& '") else {
-        return false;
-    };
-    let Some((quoted, _)) = tail.rsplit_once("' ") else {
-        return false;
-    };
-    let old = quoted.replace("''", "'");
-    let path = Path::new(&old);
-    path.file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case("cli-manager.exe"))
-        && exact(&old)
-        && crate::local_fs::missing_local_program(path)
-}
-
-pub(super) fn matches(tool: Tool, rule: &Rule, entry: &Value, exe: &Path) -> bool {
-    let Some(current) = exe.to_str() else {
-        return false;
-    };
-    let Some(command) = entry["hooks"][0]["command"].as_str() else {
-        return false;
-    };
+pub(super) fn matches_with(
+    tool: Tool,
+    rule: &Rule,
+    entry: &Value,
+    exe: &Path,
+    takeover: bool,
+) -> Option<Option<String>> {
+    let current = exe.to_str()?;
+    let command = entry["hooks"][0]["command"].as_str()?;
     let matcher = rule.group["matcher"].as_str().unwrap_or("");
     let definitions = if tool == Tool::Claude {
         CLAUDE
     } else {
         CALLBACKS
     };
-    let Some(&(_, _, callback)) = definitions
+    let &(_, _, callback) = definitions
         .iter()
-        .find(|&&(native, pattern, _)| native == rule.event && pattern == matcher)
-    else {
-        return false;
-    };
+        .find(|&&(native, pattern, _)| native == rule.event && pattern == matcher)?;
     let exact = |candidate: &str| {
         let original = original_command(candidate, tool.command(), callback);
         if *entry
@@ -190,12 +158,18 @@ pub(super) fn matches(tool: Tool, rule: &Rule, entry: &Value, exe: &Path) -> boo
         }
         *entry == template
     };
-    if verified_command(current, command, exact) {
-        return true;
+    if exact(current) {
+        return Some(None);
     }
-    #[cfg(windows)]
-    if tool == Tool::Codex && !current.starts_with('/') {
-        return missing_codex_install(command, exact);
+    let (found_platform, other) = platform::HookPlatform::extract_command_exe(command)?;
+    if !exact(&other) {
+        return None;
     }
-    false
+    if found_platform.is_missing_install(current, &other) {
+        return Some(None);
+    }
+    if takeover && found_platform.is_known_binary(&other) {
+        return Some(Some(other));
+    }
+    None
 }

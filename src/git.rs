@@ -37,6 +37,14 @@ struct Detail {
     data: Option<Result<Patch, Fault>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GitSummary {
+    pub branch: Option<String>,
+    pub dirty_files: usize,
+    pub added: u64,
+    pub removed: u64,
+}
+
 #[derive(Default)]
 pub(crate) struct GitPanel {
     snapshot: Option<Result<Snapshot, Fault>>,
@@ -157,6 +165,34 @@ impl GitPanel {
 
     fn status(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()?.as_ref().ok()
+    }
+
+    pub(crate) fn summary(&self) -> Option<GitSummary> {
+        let status = self.status()?;
+        let (mut added, mut removed) = (0u64, 0u64);
+        for item in &status.items {
+            if let reader::Item::File(change) = item
+                && let reader::LineStats::Counts {
+                    added: a,
+                    removed: r,
+                } = change.stats
+            {
+                added = added.saturating_add(a);
+                removed = removed.saturating_add(r);
+            }
+        }
+        Some(GitSummary {
+            branch: status.branch_label().map(str::to_owned),
+            dirty_files: status.marks.len(),
+            added,
+            removed,
+        })
+    }
+
+    pub(crate) fn matches_project(&self, id: u64, root: &Path) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|(owner, path)| *owner == id && path == root)
     }
 
     fn start_scan(&mut self) -> Option<Arc<AtomicBool>> {
@@ -669,13 +705,22 @@ impl Workspace {
                 .flex_none()
                 .child(text(self.git_section(detail.change.group), 12., p.sub).flex_1())
                 .when(patch.clipped, |d| {
-                    d.child(text(self.t("已截断", "Truncated"), 11., p.muted))
+                    d.child(text(
+                        self.t("仅预览部分差异", "Partial diff preview"),
+                        11.,
+                        p.muted,
+                    ))
                 })
                 .child(text(format!("+{}", patch.added), 12., p.green))
                 .child(text(format!("−{}", patch.removed), 12., p.red)),
         );
         if patch.lines.is_empty() {
-            let label = if patch.binary {
+            let label = if patch.clipped {
+                self.t(
+                    "差异超出预览限制，请用 Git 查看完整内容",
+                    "Diff exceeds preview limit. View it in Git.",
+                )
+            } else if patch.binary {
                 self.t("二进制文件不显示差异", "Binary diff not shown")
             } else {
                 self.t("没有可显示的文本差异", "No text changes to show")

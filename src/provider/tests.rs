@@ -904,7 +904,7 @@ fn v6_key_migrates_without_resealing_and_switches_only_future_launches() -> anyh
             let mut env = HashMap::new();
             let plan = launch.prepare(tool, &args, &mut env)?;
             let var = if tool == Tool::Codex {
-                "FARDOCK_PROVIDER_0000000000000001_API_KEY"
+                "CLI_MANAGER_PROVIDER_0000000000000001_API_KEY"
             } else {
                 "ANTHROPIC_API_KEY"
             };

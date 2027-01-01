@@ -236,6 +236,15 @@ impl Sources {
         let Some(place) = place else {
             return self.get(tool).map(Path::to_owned);
         };
+        if let Some(own) = self.home(tool)
+            && crate::wsl::unc(own).is_none()
+            && place.translate(own).is_some()
+        {
+            return self
+                .get(tool)
+                .filter(|path| super::native_source(tool, path, Some(own)))
+                .map(Path::to_owned);
+        }
         let distro = place.distro.as_deref()?;
         self.roots(tool)
             .into_iter()

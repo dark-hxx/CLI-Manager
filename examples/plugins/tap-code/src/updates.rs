@@ -42,11 +42,11 @@ pub(crate) struct Updates {
     pub target: Option<Source>,
 }
 
-fn default_repo<'a>(installed: Option<&str>, s: &'a Source) -> &'a str {
+fn default_repo<'a>(installed: Option<&str>, s: &'a Source, saved: bool) -> &'a str {
     if s.repository != OFFICIAL {
         return &s.repository;
     }
-    if installed.unwrap_or(&s.version).contains("-fardock.") {
+    if (installed.is_none() && !saved) || installed.unwrap_or(&s.version).contains("-fardock.") {
         FORK
     } else {
         OFFICIAL
@@ -63,7 +63,10 @@ impl Updates {
             .ok()
             .and_then(|f| io::read_to_string(f).ok())
             .filter(|s| Source::valid_repository(s))
-            .unwrap_or_else(|| default_repo(installed.as_deref(), source).to_owned());
+            .unwrap_or_else(|| {
+                let saved = Path::new(local::deployment::SETTINGS).exists();
+                default_repo(installed.as_deref(), source, saved).to_owned()
+            });
         Self {
             repo,
             previous: Switch::previous(),
@@ -102,20 +105,37 @@ impl Updates {
 
     pub fn repo(&self) -> &str {
         if self.repo.is_empty() {
-            OFFICIAL
+            FORK
         } else {
             &self.repo
         }
     }
 
-    fn choose(&mut self, repo: &str) -> Result<()> {
+    fn channel_file(repo: &str, dir: &Path) -> Result<tempfile::NamedTempFile> {
         ensure!(
             Source::valid_repository(repo),
             "请输入 owner/repo / Expected owner/repo"
         );
-        let file = tempfile::NamedTempFile::new_in(".")?;
+        let file = tempfile::NamedTempFile::new_in(dir)?;
         std::io::Write::write_all(&mut file.as_file(), repo.as_bytes())?;
-        file.persist(CHANNEL)?;
+        Ok(file)
+    }
+
+    // A version like dev-X.Y.Z cannot identify its repository on the next open.
+    // Never replace a channel the user chose during installation.
+    pub fn remember_install(&self, dir: &Path) -> Result<()> {
+        let Some(source) = &self.target else {
+            return Ok(());
+        };
+        let path = dir.join(CHANNEL);
+        if !path.try_exists()? {
+            Self::channel_file(&source.repository, dir)?.persist_noclobber(path)?;
+        }
+        Ok(())
+    }
+
+    fn choose(&mut self, repo: &str) -> Result<()> {
+        Self::channel_file(repo, Path::new("."))?.persist(CHANNEL)?;
         self.repo = repo.to_owned();
         self.clear();
         Ok(())
@@ -142,7 +162,10 @@ impl Updates {
         match result {
             Ok(list) => {
                 let label = list.first().map_or_else(
-                    || "此来源暂无 Windows x64 内核包 / No Windows x64 releases".into(),
+                    || {
+                        "此来源暂无可用的 Windows x64 内核包 / No usable Windows x64 releases"
+                            .into()
+                    },
                     |o| format!("GitHub {} · {}", o.version, self.repo()),
                 );
                 self.releases = Some(list);
@@ -394,8 +417,11 @@ impl App {
             }
             return card.action("feed.cancel", t("稍后", "Later"));
         }
-        let check_label = if u.error.is_some() {
+        let first_install = installed.is_none() && !running;
+        let check_label = if u.error.is_some() || u.releases.as_ref().is_some_and(Vec::is_empty) {
             t("重试", "Retry")
+        } else if first_install {
+            t("检测最新版本", "Check latest version")
         } else {
             t("检查更新", "Check updates")
         };
@@ -403,7 +429,12 @@ impl App {
             .confirm("component.check", check_label)
             .action("feed.settings", t("更改更新来源", "Update source"));
         if self.rows {
-            card.info(t("更新来源", "Update source"), channel, false);
+            let source = if first_install && channel != repo {
+                format!("{channel} · {repo}")
+            } else {
+                channel.to_owned()
+            };
+            card.info(t("更新来源", "Update source"), source, false);
         } else {
             card.0.body = format!("GitHub · {repo}");
         }
@@ -543,8 +574,8 @@ impl App {
             }
         } else if u.releases.is_some() {
             card.0.body.push_str(t(
-                "\n暂无 Windows x64 内核包。",
-                "\nNo Windows x64 Core available.",
+                "\n暂无可核验的 Windows x64 内核包。",
+                "\nNo verifiable Windows x64 Core package.",
             ));
         } else if let Some((_, hint)) = &u.hint
             && !hint.is_empty()
@@ -554,12 +585,96 @@ impl App {
                 t("内核报告有新版本", "Core reports an update")
             ));
         }
+        if first_install && (u.error.is_some() || u.releases.as_ref().is_some_and(Vec::is_empty)) {
+            card.0.body.push_str(t(
+                "\n可重试，或在「⋯」更改来源、手动安装。",
+                "\nRetry or use More to change source or install manually.",
+            ));
+        }
         if u.releases.is_some() || u.error.is_some() {
             card = card.action("feed.close", t("清除检查结果", "Clear results"));
         }
         card.0.body = card.0.body.trim().to_owned();
         card
     }
+}
+
+#[test]
+fn first_install_checks_before_offering_a_verified_download() -> Result<()> {
+    let mut app = App {
+        rows: true,
+        ..App::default()
+    };
+    assert_eq!(default_repo(None, &app.sources.active, false), FORK);
+    assert_eq!(default_repo(None, &app.sources.active, true), OFFICIAL);
+    assert_eq!(
+        default_repo(Some("pre-0.0.4"), &app.sources.active, false),
+        OFFICIAL
+    );
+    let has = |v: &View, id: &str| v.0.actions.iter().any(|a| a.id == id && a.confirm);
+    let card = |app: &mut App| {
+        let view = app.update_card(None, false, false);
+        app.package_controls(view, None, false)
+    };
+    let initial = card(&mut app);
+    assert!(has(&initial, "component.check") && !has(&initial, "component.install"));
+    assert!(initial.0.actions.iter().any(|a| a.label == "检测最新版本"));
+    assert!(!initial.0.body.contains(local::deployment::CURRENT));
+    let release = |v: &str, digest: &str| {
+        serde_json::json!({
+            "draft": false, "tag_name": format!("core-{v}"),
+            "assets": [{"name": format!("tap-code-kernel-{v}-windows-x64.zip"), "digest": digest}]
+        })
+    };
+    let hash = "c".repeat(64);
+    let digest = format!("sha256:{hash}");
+    let rows = serde_json::json!([
+        release("latest", &digest),
+        release("dev-1.0.11", ""),
+        release("dev-1.0.9", &digest),
+        release("dev-1.0.10", &digest)
+    ]);
+    let offers = catalog::parse(&rows, FORK, true)?;
+    assert_eq!(offers.len(), 2);
+    app.updates.finish_check(Ok(offers.clone()));
+    let ready = card(&mut app);
+    assert!(has(&ready, "component.install") && !has(&ready, "feed.select"));
+    assert!(ready.0.body.contains("dev-1.0.10"));
+    let target = app.updates.target.as_ref().unwrap();
+    assert_eq!(target.hash(), hash);
+    assert_eq!(
+        target.github_asset()?.unwrap().1,
+        "tap-code-kernel-dev-1.0.10-windows-x64.zip"
+    );
+    let dir = tempfile::tempdir()?;
+    app.updates.remember_install(dir.path())?;
+    let path = dir.path().join(CHANNEL);
+    assert_eq!(std::fs::read_to_string(&path)?, FORK);
+    std::fs::write(&path, OFFICIAL)?;
+    app.updates.remember_install(dir.path())?;
+    assert_eq!(std::fs::read_to_string(path)?, OFFICIAL);
+    for result in [Err(anyhow::anyhow!("offline")), Ok(vec![])] {
+        app.updates.finish_check(result);
+        let retry = card(&mut app);
+        assert!(
+            retry
+                .0
+                .actions
+                .iter()
+                .any(|a| a.label == "重试" && a.confirm)
+        );
+        assert!(!has(&retry, "component.install") && app.updates.target.is_none());
+        app.updates.finish_check(Ok(offers.clone()));
+        assert!(has(&card(&mut app), "component.install"));
+    }
+    app.updates.clear();
+    assert!(!has(&card(&mut app), "component.install"));
+    app.updates.repo = "demo/core".into();
+    app.updates
+        .finish_check(catalog::parse(&rows, "demo/core", true));
+    let custom = card(&mut app);
+    assert!(has(&custom, "feed.select") && !has(&custom, "component.install"));
+    Ok(())
 }
 
 #[test]
@@ -627,7 +742,9 @@ fn update_source_is_compact_but_the_picker_and_results_identify_the_repository()
     app.updates.repo = FORK.into();
     let compact = app.update_card(None, false, false);
     assert!(compact.1.controls.is_empty());
-    assert_eq!(compact.2.rows[0].value, "自维护版");
+    assert_eq!(compact.2.rows[0].value, format!("自维护版 · {FORK}"));
+    let installed = app.update_card(Some("dev-0.0.5"), false, false);
+    assert_eq!(installed.2.rows[0].value, "自维护版");
     app.updates.settings = true;
     let card = app.update_card(None, false, false);
     let crate::sdk::Control::Choice {

@@ -64,7 +64,7 @@ printf '%s' "$config" > "$FIXTURE_PROJECT/consumed"
                 std::path::Path::new("/bin"),
             ])?,
         )
-        .env("FARDOCK_HOME", tmp.path().join("workspace"))
+        .env("CLI_MANAGER_HOME", tmp.path().join("workspace"))
         .env("FIXTURE_PROJECT", &project)
         .env("FIXTURE_HOME", &home)
         .status()?;

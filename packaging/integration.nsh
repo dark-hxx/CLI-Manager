@@ -59,8 +59,6 @@ Function ${PREFIX}RequestClose
 FunctionEnd
 
 Function ${PREFIX}EnsureClosed
-  StrCpy $BusyExe "$INSTDIR\fardock.exe"
-  Call ${PREFIX}CheckBusy
   StrCpy $BusyExe "$INSTDIR\${EXE_NAME}"
   Call ${PREFIX}CheckBusy
 FunctionEnd
@@ -127,7 +125,6 @@ FunctionEnd
   StrCpy $1 '"$INSTDIR\${EXE_NAME}" --open-terminal "${ARG}\."'
   ReadRegStr $0 HKCU "${KEY}\command" ""
   ${If} $0 != $1
-  ${AndIf} $0 != '"$INSTDIR\fardock.exe" --open-terminal "${ARG}\."'
     StrCmp $0 "" 0 failed
     ; Do not repurpose an existing verb owned by another program.
     EnumRegKey $2 HKCU "${KEY}" 0
@@ -144,6 +141,17 @@ FunctionEnd
   IfErrors failed
 !macroend
 
+!macro RemoveEntry KEY ARG
+  ReadRegStr $0 HKCU "${KEY}\command" ""
+  ${If} $0 == '"$INSTDIR\${EXE_NAME}" --open-terminal "${ARG}\."'
+    DeleteRegValue HKCU "${KEY}\command" ""
+    DeleteRegKey /ifempty HKCU "${KEY}\command"
+    DeleteRegValue HKCU "${KEY}" ""
+    DeleteRegValue HKCU "${KEY}" "Icon"
+    DeleteRegKey /ifempty HKCU "${KEY}"
+  ${EndIf}
+!macroend
+
 Function RegisterIntegration
   ${If} $NoLinks != 1
   ${AndIf} $Update != 1
@@ -158,22 +166,13 @@ Function RegisterIntegration
   ${EndIf}
   !insertmacro ExplorerEntry "${VERB}\shell\${INSTALL_ID}" "%1"
   !insertmacro ExplorerEntry "${VERB}\Background\shell\${INSTALL_ID}" "%V"
+  !insertmacro RemoveEntry "${VERB}\shell\${LEGACY_INSTALL_ID}" "%1"
+  !insertmacro RemoveEntry "${VERB}\Background\shell\${LEGACY_INSTALL_ID}" "%V"
   System::Call 'shell32::SHChangeNotify(i 0x08000000,i 0,p 0,p 0)'
   Return
   failed:
   MessageBox MB_ICONEXCLAMATION|MB_OK "$(IntegrationError)" /SD IDOK
 FunctionEnd
-
-!macro RemoveEntry KEY ARG
-  ReadRegStr $0 HKCU "${KEY}\command" ""
-  ${If} $0 == '"$INSTDIR\${EXE_NAME}" --open-terminal "${ARG}\."'
-    DeleteRegValue HKCU "${KEY}\command" ""
-    DeleteRegKey /ifempty HKCU "${KEY}\command"
-    DeleteRegValue HKCU "${KEY}" ""
-    DeleteRegValue HKCU "${KEY}" "Icon"
-    DeleteRegKey /ifempty HKCU "${KEY}"
-  ${EndIf}
-!macroend
 
 Function un.RemoveIntegration
   StrCmp $Update 1 done
@@ -193,6 +192,8 @@ Function un.RemoveIntegration
   Delete "$LinkPath"
   !insertmacro RemoveEntry "${VERB}\shell\${INSTALL_ID}" "%1"
   !insertmacro RemoveEntry "${VERB}\Background\shell\${INSTALL_ID}" "%V"
+  !insertmacro RemoveEntry "${VERB}\shell\${LEGACY_INSTALL_ID}" "%1"
+  !insertmacro RemoveEntry "${VERB}\Background\shell\${LEGACY_INSTALL_ID}" "%V"
   System::Call 'shell32::SHChangeNotify(i 0x08000000,i 0,p 0,p 0)'
   done:
 FunctionEnd

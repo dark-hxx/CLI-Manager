@@ -36,6 +36,14 @@ fn official_key() -> anyhow::Result<trust::Key> {
     trust::parse_key(env!("MARKET_OFFICIAL_KEY"))
 }
 
+/// 社区目录的签名公钥。没有配置时只有官方目录。
+fn community_key() -> anyhow::Result<Option<trust::Key>> {
+    let text = env!("MARKET_COMMUNITY_KEY");
+    (!text.is_empty())
+        .then(|| trust::parse_key(text))
+        .transpose()
+}
+
 pub(crate) use registry::Preview;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -144,7 +144,9 @@ pub(super) fn history(place: &Place, branch: Option<&str>, stop: &AtomicBool) ->
     let labels = parse_refs(&refs, branch, &mut data)?;
     parse_worktrees(&trees, &mut data)?;
     if let Some(log) = log {
-        parse_log(&log, labels, &mut data)?;
+        parse_log(&log, labels, super::COMMIT_LIMIT, &mut data)?;
+        // 远程只取最近一页，还有更早的提交时按“不完整”提示，不能翻页。
+        data.clipped |= std::mem::take(&mut data.more);
     }
     Ok(data)
 }

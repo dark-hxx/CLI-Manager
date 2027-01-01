@@ -1,7 +1,7 @@
 //! 预览和背景随终端标签独立存在，关闭预览后不保留对话副本。
 mod answers;
 mod background;
-mod markdown;
+pub(crate) mod markdown;
 use crate::{model::Tool, style::*, workspace::Workspace};
 use answers::Panel;
 pub(crate) use background::Backdrop;

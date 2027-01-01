@@ -1,7 +1,7 @@
 //! 会话工作台与来源设置分离；正文仅按需读取，不随偏好保存。
 mod adapters;
 #[cfg(any(windows, target_os = "macos"))]
-pub(crate) use adapters::codex_goal_row;
+pub(crate) use adapters::{antigravity_title, codex_goal_row, codex_thread_name};
 mod cache;
 pub(crate) mod context_composition;
 pub(crate) mod naming;

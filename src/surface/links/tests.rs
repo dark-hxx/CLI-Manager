@@ -259,6 +259,7 @@ fn output_from_another_machine_only_links_to_the_web() {
 #[cfg(windows)]
 #[test]
 fn wsl_output_opens_files_in_the_session_distribution() {
+    crate::wsl::mounts::fixture();
     use crate::wsl::Place;
     let cwd = Path::new(r"\\wsl.localhost\Debian\srv\app");
     let place = Place::of(cwd).unwrap();

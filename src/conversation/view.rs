@@ -12,27 +12,36 @@ use crate::{
         log::{Body, Progress},
         models::{self, ladder},
         picture::without,
-        screen::Menu,
+        screen::{Back, Menu},
         step::Action,
     },
     files::FileDrag,
-    settings::mix,
+    settings::{ChatWidth, MAX_CUSTOM_WIDTH, MIN_CUSTOM_WIDTH, ProcessDensity, mix},
     style::*,
     workspace::Workspace,
 };
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Canvas, Context, Div, ExternalPaths,
-    FollowMode, FontWeight, Stateful, TimedTransformation, Transformation, canvas, div, list,
-    point, prelude::*, px, relative, rgb, rgba,
+    Animation, AnimationExt, AnyElement, BoxShadow, Canvas, Context, CursorStyle, Div,
+    ExternalPaths, FollowMode, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Stateful,
+    TimedTransformation, Transformation, canvas, div, list, point, prelude::*, px, relative, rgb,
+    rgba,
 };
 use std::{ops::Range, sync::Arc, time::Duration};
 
-/// 内容栏最窄与最宽。窗口更宽时占大部分宽度，不在两侧留下大片空白。
-const COLUMN: f32 = 860.;
-const WIDE: f32 = 1560.;
-const SHARE: f32 = 0.86;
+/// 对话区左缘拖动自定义宽度的会话内状态。
+#[derive(Clone, Copy)]
+pub(crate) struct WidthDrag {
+    id: u64,
+    start_x: f32,
+    start_width: f32,
+    area_width: f32,
+    moved: bool,
+}
+
 /// 两侧留白，右侧的提问刻度也落在里面。
 const SIDE: f32 = 26.;
+/// 左缘自定义宽度竖线手柄的高度。
+const HANDLE_HEIGHT: f32 = 120.;
 /// 列表右侧滚动条的宽度。下方的卡片同样让出，左右边缘才对得齐。
 pub(super) const TRACK: f32 = 8.;
 /// 中断键的颜色，不跟主题。
@@ -169,7 +178,7 @@ impl Workspace {
             .child(div().flex_1())
             .child(self.chat_switch(id, p, cx));
         let rows = snapshot.map_or(0, |s| s.rows.len());
-        let body = if rows == 0 && view.screen.menu.is_some() {
+        let body = if rows == 0 && view.screen.waiting_user() {
             // 位置要留给选择卡片。
             col()
         } else if rows == 0 {
@@ -210,7 +219,11 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
+                    .child(super::selection::clear_registry_canvas(
+                        view.selection_registry.clone(),
+                    ))
                     .child(body)
+                    .children(self.chat_width_handle(id, view, p, cx))
                     .children(self.chat_rail(id, view, p, cx))
                     .children(self.chat_jump(id, view, p, cx)),
             )
@@ -222,6 +235,8 @@ impl Workspace {
                     .pr(px(TRACK))
                     .children(self.chat_pending(id, view, p, cx))
                     .children(self.chat_menu(id, view, p, cx))
+                    .children(self.chat_confirm(id, view, p, cx))
+                    .children(self.chat_asking(id, view, p, cx))
                     .child(self.chat_composer(id, view, p, cx)),
             )
     }
@@ -259,13 +274,7 @@ impl Workspace {
             .filter(|path| self.chat_attach(id, path))
             .count();
         if added < count {
-            self.show(
-                self.t(
-                    "部分路径无法引用，已跳过",
-                    "Some paths cannot be referenced and were skipped",
-                ),
-                cx,
-            );
+            self.show(self.chat_attachment_issue(id), cx);
         }
         cx.notify();
     }
@@ -277,7 +286,7 @@ impl Workspace {
         let stuck = !lost
             && !view.screen.ready
             && !view.working
-            && view.screen.menu.is_none()
+            && !view.screen.waiting_user()
             && self
                 .tab(id)
                 .and_then(|tab| tab.session())
@@ -290,10 +299,10 @@ impl Workspace {
             && !view.failed
             && view.source.is_none()
             && !self.chat_linking(id)
-            && self
-                .tab(id)
-                .and_then(|tab| tab.session())
-                .is_some_and(|session| session.wsl.is_some());
+            && self.tab(id).is_some_and(|tab| {
+                tab.session().is_some_and(|session| session.wsl.is_some())
+                    && self.agent_root(id, tab.tool).is_none()
+            });
         let title = if view.failed {
             self.t("无法读取会话记录", "Cannot read the session log")
         } else if lost {
@@ -370,7 +379,7 @@ impl Workspace {
                 text(hint, 12.5, p.sub)
                     .max_w(px(420.))
                     .text_center()
-                    .line_height(px(20.)),
+                    .line_height(gpui::rems(20. / 16.)),
             )
             .when(stuck, |el| {
                 el.child(self.chat_link(id, self.t("切到终端", "Open terminal"), p, cx))
@@ -471,7 +480,7 @@ impl Workspace {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(breadth(view)))
+                    .max_w(px(self.chat_breadth(view)))
                     .mx_auto()
                     .px(px(SIDE))
                     .when(index == 0, |el| el.pt(px(16.)))
@@ -533,7 +542,7 @@ impl Workspace {
         let text = view.composer.caption(&text, self.picture_word());
         Some(
             // 工作时下缘浮着状态胶囊，长句不能被它盖住。
-            column(view)
+            self.chat_column(view)
                 .items_end()
                 .gap(px(8.))
                 .pb(px(if view.working { 44. } else { self.pet_room(id) }))
@@ -557,6 +566,7 @@ impl Workspace {
             .unwrap_or(menu.selected);
         let mono = self.prefs.appearance.mono_font().to_owned();
         let finish = menu.choices[picked].checked.is_some();
+        let write_in = menu.choices[picked].write_in.is_some();
         let (multiple, live) = (menu.multiple(), !menu.levels.is_empty());
         let slider = self.chat_menu_slider(id, view, menu, picked, p, cx);
         let ladder = slider.is_some().then(|| ladder(menu)).flatten();
@@ -567,6 +577,7 @@ impl Workspace {
         let options = rest.map(|(index, choice)| {
             let on = index == picked;
             let boxed = choice.checked.is_some();
+            let manual = choice.write_in.is_some();
             row()
                 .id(("chat-choice", index))
                 .w_full()
@@ -607,12 +618,32 @@ impl Workspace {
                         .child(text(choice.label.clone(), 13., p.text).whitespace_normal())
                         .when(!choice.note.is_empty(), |el| {
                             el.child(text(choice.note.clone(), 12., p.muted).whitespace_normal())
+                        })
+                        .when(on && manual, |el| {
+                            el.child(div().w_full().mt(px(6.)).child(self.chat_answer_field(
+                                id,
+                                view,
+                                self.t(
+                                    "输入回答内容，回车提交…",
+                                    "Type your answer, Enter to submit…",
+                                ),
+                                p,
+                                cx,
+                            )))
                         }),
                 )
+                .when(manual, |el| {
+                    el.child(icon(PEN, 12., if on { p.accent } else { p.muted }).mt(px(3.)))
+                })
                 .on_click(cx.listener(move |ui, e: &gpui::ClickEvent, window, cx| {
                     window.focus(&ui.focus, cx);
-                    // 单击选中，双击直接回答，避免误点批准。勾选与调强度可以反悔，单击就生效。
-                    if boxed || sliding || e.click_count() >= 2 {
+                    // 手动填写项点选后直接在选项内展开输入框，不因双击空提交。
+                    if manual {
+                        if let Some(view) = ui.chat_mut(id) {
+                            view.pick = Some(index);
+                            cx.notify();
+                        }
+                    } else if boxed || sliding || e.click_count() >= 2 {
                         ui.chat_choose(id, index, cx);
                     } else if live {
                         ui.chat_pick(id, index, Choosing::Point, cx);
@@ -665,7 +696,7 @@ impl Workspace {
                         .rounded(px(8.))
                         .bg(rgb(mix(p.bg, p.text, 6)))
                         .font_family(mono)
-                        .line_height(px(18.))
+                        .line_height(gpui::rems(18. / 16.))
                         .whitespace_normal(),
                 )
             })
@@ -693,8 +724,13 @@ impl Workspace {
                         el.child(
                             p.primary(("chat-answer", id))
                                 .child(self.t("提交回答", "Submit"))
+                                .when(write_in && view.answer.query.trim().is_empty(), |el| {
+                                    el.opacity(0.6)
+                                })
                                 .on_click(cx.listener(move |ui, _, _, cx| {
-                                    if finish {
+                                    if write_in {
+                                        ui.chat_submit_answer(id, cx);
+                                    } else if finish {
                                         ui.chat_finish(id, cx);
                                     } else {
                                         ui.chat_choose(id, picked, cx);
@@ -708,6 +744,11 @@ impl Workspace {
                                 self.t(
                                     "松手即生效 · 也可用 ←→ 与回车 · Esc 取消",
                                     "Release to apply · or ←→ and Enter · Esc cancel",
+                                )
+                            } else if write_in {
+                                self.t(
+                                    "直接输入回答 · 回车提交 · ↑↓ 切换选项 · Esc 清空/取消",
+                                    "Type answer · Enter submit · ↑↓ switch · Esc clear/cancel",
                                 )
                             } else if multiple {
                                 self.t(
@@ -734,7 +775,273 @@ impl Workspace {
                     )
                     .child(self.chat_link(id, self.t("在终端里答", "Answer in terminal"), p, cx)),
             );
-        Some(column(view).pb(px(self.pet_room(id))).child(card))
+        Some(
+            self.chat_column(view)
+                .pb(px(self.pet_room(id)))
+                .child(card),
+        )
+    }
+
+    /// 提问卡片里的单行输入框（支持光标、选区与输入法）。
+    fn chat_answer_field(
+        &self,
+        id: u64,
+        view: &View,
+        hint: &str,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let active = self.chat_target() == Some(id)
+            && self.find.is_none()
+            && self.menu.is_none()
+            && self.viewing.is_none()
+            && self.tree_edit.is_none();
+        let mut input = self.line_input(&view.answer, hint);
+        input.active = active;
+        row()
+            .id(("chat-answer-input", id))
+            .w_full()
+            .min_w_0()
+            .h(px(32.))
+            .px(px(10.))
+            .bg(rgb(p.bg))
+            .border_1()
+            .border_color(rgb(if active { p.accent } else { p.line }))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .cursor_text()
+            .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .child(self.text_input(input, p, cx))
+    }
+
+    /// CLI 在终端里停在需要按键确认或继续的提示。
+    fn chat_confirm(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Option<Div> {
+        let confirm = view.screen.confirm.as_ref().filter(|_| view.alive)?;
+        let hint_lower = confirm.hint.to_ascii_lowercase();
+        let continue_label = if hint_lower.contains("retry") {
+            self.t("重试", "Retry")
+        } else if hint_lower.contains("confirm") || hint_lower.contains("accept") {
+            self.t("确认", "Confirm")
+        } else {
+            self.t("继续", "Continue")
+        };
+        let cancel_label = if hint_lower.contains("skip") {
+            self.t("跳过", "Skip")
+        } else if hint_lower.contains("back") || hint_lower.contains("return") {
+            self.t("返回", "Back")
+        } else {
+            self.t("取消", "Cancel")
+        };
+        let card = col()
+            .w_full()
+            .min_w_0()
+            .p(px(14.))
+            .gap(px(10.))
+            .rounded(px(13.))
+            .border_1()
+            .border_color(rgb(mix(p.line, p.accent, 45)))
+            .bg(rgb(p.panel))
+            .shadow_sm()
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(icon("ShieldAlert", 15., p.accent))
+                            .child(
+                                text(
+                                    format!(
+                                        "{} {}",
+                                        self.chat_tool(id),
+                                        self.t("需要你确认", "needs your confirmation")
+                                    ),
+                                    13.,
+                                    p.text,
+                                )
+                                .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(p.badge(self.t("需确认", "Action needed"))),
+            )
+            .when(!confirm.title.is_empty(), |el| {
+                el.child(
+                    text(confirm.title.clone(), 13., p.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_normal(),
+                )
+            })
+            .when(!confirm.detail.is_empty(), |el| {
+                el.child(
+                    text(confirm.detail.clone(), 12.5, p.sub)
+                        .id(("chat-confirm-detail", id))
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(rgb(mix(p.bg, p.text, 6)))
+                        .line_height(gpui::rems(19. / 16.))
+                        .whitespace_normal(),
+                )
+            })
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        p.primary(("chat-confirm-continue", id))
+                            .child(continue_label)
+                            .on_click(cx.listener(move |ui, _, window, cx| {
+                                window.focus(&ui.focus, cx);
+                                ui.chat_confirm_continue(id, cx);
+                            })),
+                    )
+                    .when(confirm.cancelable, |el| {
+                        el.child(
+                            p.button(("chat-confirm-cancel", id), "")
+                                .child(cancel_label)
+                                .on_click(cx.listener(move |ui, _, window, cx| {
+                                    window.focus(&ui.focus, cx);
+                                    ui.chat_confirm_cancel(id, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        text(
+                            if confirm.cancelable {
+                                self.t(
+                                    "回车继续 · Esc 取消",
+                                    "Enter to continue · Esc to cancel",
+                                )
+                            } else {
+                                self.t("回车继续", "Enter to continue")
+                            },
+                            11.,
+                            p.muted,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
+                    .child(self.chat_link(id, self.t("在终端里看", "View in terminal"), p, cx)),
+            );
+        Some(
+            self.chat_column(view)
+                .pb(px(self.pet_room(id)))
+                .child(card),
+        )
+    }
+
+    /// CLI 在终端里等待用户手动输入回答。
+    fn chat_asking(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Option<Div> {
+        let asking = view.screen.asking.as_ref().filter(|_| view.alive)?;
+        let mono = self.prefs.appearance.mono_font().to_owned();
+        let can_back = asking.back != Back::Cancel;
+        let card = col()
+            .w_full()
+            .min_w_0()
+            .p(px(14.))
+            .gap(px(10.))
+            .rounded(px(13.))
+            .border_1()
+            .border_color(rgb(mix(p.line, p.accent, 45)))
+            .bg(rgb(p.panel))
+            .shadow_sm()
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        row().gap(px(8.)).child(icon(PEN, 14., p.accent)).child(
+                            text(
+                                format!(
+                                    "{} {}",
+                                    self.chat_tool(id),
+                                    self.t("正在等你输入", "is waiting for your answer")
+                                ),
+                                13.,
+                                p.text,
+                            )
+                            .font_weight(FontWeight::SEMIBOLD),
+                        ),
+                    )
+                    .child(p.badge(self.t("需填写", "Input needed"))),
+            )
+            .when(!asking.context.is_empty(), |el| {
+                el.child(
+                    text(asking.context.clone(), 12., p.text)
+                        .id(("chat-asking-context", id))
+                        .max_h(px(170.))
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(rgb(mix(p.bg, p.text, 6)))
+                        .font_family(mono)
+                        .line_height(gpui::rems(18. / 16.))
+                        .whitespace_normal(),
+                )
+            })
+            .when(!asking.title.is_empty(), |el| {
+                el.child(
+                    text(asking.title.clone(), 13., p.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_normal(),
+                )
+            })
+            .child(self.chat_answer_field(
+                id,
+                view,
+                self.t(
+                    "输入回答内容，回车提交…",
+                    "Type your answer, Enter to submit…",
+                ),
+                p,
+                cx,
+            ))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        p.primary(("chat-asking-submit", id))
+                            .child(self.t("提交回答", "Submit"))
+                            .when(view.answer.query.trim().is_empty(), |el| el.opacity(0.6))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                ui.chat_submit_answer(id, cx);
+                            })),
+                    )
+                    .when(can_back, |el| {
+                        el.child(
+                            p.button(("chat-asking-back", id), "")
+                                .child(self.t("返回选项", "Back to options"))
+                                .on_click(cx.listener(move |ui, _, window, cx| {
+                                    window.focus(&ui.focus, cx);
+                                    ui.chat_asking_back(id, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        text(
+                            if can_back {
+                                self.t(
+                                    "回车提交 · Esc 清空/返回选项",
+                                    "Enter submit · Esc clear/back",
+                                )
+                            } else {
+                                self.t(
+                                    "回车提交 · Esc 清空/取消",
+                                    "Enter submit · Esc clear/cancel",
+                                )
+                            },
+                            11.,
+                            p.muted,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
+                    .child(self.chat_link(id, self.t("在终端里答", "Answer in terminal"), p, cx)),
+            );
+        Some(self.chat_column(view).pb(px(self.pet_room(id))).child(card))
     }
 
     /// 模型面板里的思考强度。
@@ -800,7 +1107,7 @@ impl Workspace {
 
     fn chat_composer(&self, id: u64, view: &View, p: Theme, cx: &Context<Self>) -> Div {
         if !view.alive {
-            return column(view).pb(px(12.)).child(
+            return self.chat_column(view).pb(px(12.)).child(
                 row()
                     .w_full()
                     .gap(px(10.))
@@ -884,15 +1191,18 @@ impl Workspace {
             .when(!ready, |el| el.opacity(0.4).cursor_default())
             .on_click(cx.listener(move |ui, _, _, cx| ui.chat_submit(id, false, cx)))
         };
-        let hint = if view.screen.menu.is_some() {
-            self.t("先回答上面的问题", "Answer the question above first")
-                .to_owned()
-        } else if view.screen.asking {
+        let hint = if view.card_input_active() {
             self.t(
-                "写下你的回答，回车提交，Esc 返回选项",
-                "Write your answer. Enter to submit, Esc to go back",
+                "请在上方卡片中输入回答",
+                "Write your answer in the card above",
             )
             .to_owned()
+        } else if view.screen.menu.is_some() {
+            self.t("先回答上面的问题", "Answer the question above first")
+                .to_owned()
+        } else if view.screen.is_confirming() {
+            self.t("请先确认上面的提示", "Confirm the prompt above first")
+                .to_owned()
         } else {
             self.t(
                 "下一步要做什么…（回车发送 · Shift+回车换行 · @ 引用文件）",
@@ -900,7 +1210,24 @@ impl Workspace {
             )
             .to_owned()
         };
+        let conv = self.chat_options();
         let lit = mix(p.panel, p.text, 8);
+        let mode_tint = |raw: &str| {
+            let lower = raw.to_ascii_lowercase();
+            if lower.contains("bypass") {
+                if p.light_surface() {
+                    0xb45309
+                } else {
+                    0xe5a93c
+                }
+            } else if lower.contains("plan") {
+                p.blue
+            } else if lower.contains("accept") || lower.contains("auto") {
+                p.accent
+            } else {
+                p.muted
+            }
+        };
         let bar = row()
             .w_full()
             .min_w_0()
@@ -927,40 +1254,75 @@ impl Workspace {
                     )
                     .children(view.adding.then(|| self.chat_add_menu(id, p, cx))),
             )
-            .when_some(view.screen.mode.as_deref().map(mode_name), |el, mode| {
+            .when(conv.quick_template_button, |el| {
+                el.child(
+                    row()
+                        .id(("chat-templates", id))
+                        .p(px(4.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(lit)))
+                        .child(icon("BookOpen", 15., p.muted))
+                        .tooltip(p.tip(self.t("提示词模板", "Prompt templates")))
+                        .on_click(cx.listener(move |ui, _, window, cx| {
+                            window.focus(&ui.focus, cx);
+                            ui.focus_tab(id, cx);
+                            ui.open_quick_templates(cx);
+                        })),
+                )
+            })
+            .when_some(view.screen.mode.as_deref(), |el, raw| {
+                let mode = mode_name(raw);
+                let tint = mode_tint(raw);
+                let tip = if conv.compact_mode_badge {
+                    format!(
+                        "{mode} · {}",
+                        self.t(
+                            "点击切换审批模式（Shift+Tab）",
+                            "Click to cycle permission mode (Shift+Tab)",
+                        )
+                    )
+                } else {
+                    self.t(
+                        "切换审批模式（Shift+Tab）",
+                        "Cycle permission mode (Shift+Tab)",
+                    )
+                    .to_owned()
+                };
                 el.child(
                     row()
                         .id(("chat-mode", id))
                         .h(px(26.))
                         .min_w_0()
-                        .px(px(8.))
+                        .px(px(if conv.compact_mode_badge { 6. } else { 8. }))
                         .gap(px(4.))
                         .rounded_full()
                         .cursor_pointer()
                         .hover(move |s| s.bg(rgb(lit)))
-                        .child(icon("ShieldCheck", 13., p.muted))
-                        .child(
-                            text(mode, 12., p.sub)
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::MEDIUM),
-                        )
-                        .tooltip(p.tip(self.t(
-                            "切换审批模式（Shift+Tab）",
-                            "Cycle permission mode (Shift+Tab)",
-                        )))
+                        .child(icon("ShieldCheck", 13., tint))
+                        .when(!conv.compact_mode_badge, |el| {
+                            el.child(
+                                text(mode, 12., p.sub)
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::MEDIUM),
+                            )
+                        })
+                        .tooltip(p.tip(tip))
                         .on_click(cx.listener(move |ui, _, _, cx| {
                             ui.chat_press(id, "shift-tab", cx);
                         })),
                 )
             })
             .child(div().flex_1())
-            .children(self.chat_context(id, view, p))
+            .children((!self.chat_footer_shows_context()).then(|| self.chat_context(id, view, p)).flatten())
             .children(self.chat_engine_chips(id, view, p, cx))
             .children(self.chat_other_way(id, view, p, cx))
             .child(send);
         let focused = self.active() == Some(id);
-        column(view).pb(px(14.)).child(
+        let footer = self.chat_footer(id, view, p, cx);
+        let bottom_pad = if footer.is_some() { 12. } else { 14. };
+        self.chat_column(view).pb(px(bottom_pad)).child(
             div()
                 .relative()
                 .w_full()
@@ -994,7 +1356,8 @@ impl Workspace {
                                 .children(self.chat_card(id, view, p, cx))
                                 .child(bar),
                         ),
-                ),
+                )
+                .children(footer),
         )
     }
 
@@ -1049,6 +1412,9 @@ impl Workspace {
     /// 卡片顶上一条：正在执行的那一步与已用时间。
     /// 输入框顶上的一行：正在跑的步骤，或刚做完的那一步。
     fn chat_running(&self, id: u64, view: &View, p: Theme) -> Option<Stateful<Div>> {
+        if self.chat_options().density == ProcessDensity::Concise {
+            return None;
+        }
         let snapshot = view.snapshot.as_ref().filter(|snapshot| {
             view.working && view.pending.is_none() && snapshot.progress == Progress::Working
         })?;
@@ -1142,6 +1508,20 @@ impl Workspace {
                 .on_click(cx.listener(move |ui, _, _, cx| {
                     if let Some(view) = ui.chat_mut(id) {
                         view.adding = false;
+                        if view.screen.is_confirming() {
+                            ui.show(
+                                ui.t("请先确认上面的提示", "Confirm the prompt above first"),
+                                cx,
+                            );
+                            return;
+                        }
+                        if view.screen.is_asking() {
+                            ui.show(
+                                ui.t("请先回答上面的问题", "Answer the question above first"),
+                                cx,
+                            );
+                            return;
+                        }
                     }
                     ui.chat_deliver(id, command.to_owned(), Way::Queue, cx);
                 }))
@@ -1208,6 +1588,241 @@ impl Workspace {
         })
         .detach();
     }
+    fn chat_breadth(&self, view: &View) -> f32 {
+        let conv = self.chat_options();
+        conv.width.resolve(view.width.get(), conv.custom_width)
+    }
+
+    fn chat_column(&self, view: &View) -> Div {
+        col()
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .max_w(px(self.chat_breadth(view)))
+            .mx_auto()
+            .px(px(SIDE))
+    }
+
+    /// 鼠标悬浮在对话栏最左侧边缘时显示 120px 中间到两端渐变竖线，拖动可自定义宽窄。
+    fn chat_width_handle(
+        &self,
+        id: u64,
+        view: &View,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let pane = view.width.get();
+        if pane <= 0. {
+            return None;
+        }
+        let area_w = (pane - TRACK).max(0.);
+        let col_w = self.chat_breadth(view).min(area_w);
+        let content_left = ((area_w - col_w) * 0.5).max(0.) + SIDE;
+        let line_x = (content_left - 12.).max(6.);
+        let strip_left = (line_x - 10.).max(0.);
+        let dragging = self
+            .preferences
+            .chat_width_drag
+            .is_some_and(|drag| drag.id == id);
+        let visible = view.width_handle_hovered || dragging;
+        let mid_alpha = if dragging { 0xf0 } else { 0xb8 };
+        let line_w = if dragging { 3. } else { 2.5 };
+        let offset_x = (line_x - strip_left - line_w * 0.5).max(0.);
+        let (_, bounds_h) = view.width_handle_bounds.get();
+        let line_top = handle_top(view.width_handle_y, bounds_h);
+        let bounds_slot = view.width_handle_bounds.clone();
+        let fade = |from: u32, to: u32| {
+            gpui::linear_gradient(
+                180.,
+                gpui::linear_color_stop(rgba((p.accent << 8) | from), 0.),
+                gpui::linear_color_stop(rgba((p.accent << 8) | to), 1.),
+            )
+        };
+        let pill = dragging.then(|| {
+            text(format!("{}px", self.chat_options().custom_width), 11., p.text)
+                .absolute()
+                .top(px(49.))
+                .left(px(line_w + 8.))
+                .whitespace_nowrap()
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(p.line))
+                .bg(rgb(p.panel))
+                .shadow_sm()
+        });
+        Some(
+            div()
+                .id(("chat-width-handle", id))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(strip_left))
+                .w(px(22.))
+                .cursor(CursorStyle::ResizeLeftRight)
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            bounds_slot.set((
+                                f32::from(bounds.origin.y),
+                                f32::from(bounds.size.height),
+                            ));
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .when(visible, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(line_top))
+                            .left(px(offset_x))
+                            .w(px(line_w))
+                            .h(px(HANDLE_HEIGHT))
+                            .child(
+                                col()
+                                    .relative()
+                                    .size_full()
+                                    .child(
+                                        col()
+                                            .size_full()
+                                            .rounded_full()
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(HANDLE_HEIGHT * 0.5))
+                                                    .bg(fade(0x00, mid_alpha)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(HANDLE_HEIGHT * 0.5))
+                                                    .bg(fade(mid_alpha, 0x00)),
+                                            ),
+                                    )
+                                    .children(pill),
+                            ),
+                    )
+                })
+                .on_hover(cx.listener(move |ui, over: &bool, window, cx| {
+                    let dragging_this = ui
+                        .preferences
+                        .chat_width_drag
+                        .is_some_and(|drag| drag.id == id);
+                    let pos_y = f32::from(window.mouse_position().y);
+                    if let Some(view) = ui.chat_mut(id) {
+                        let next_y = if *over {
+                            Some(pos_y - view.width_handle_bounds.get().0)
+                        } else if dragging_this {
+                            view.width_handle_y
+                        } else {
+                            None
+                        };
+                        if view.width_handle_hovered != *over || view.width_handle_y != next_y {
+                            view.width_handle_hovered = *over;
+                            view.width_handle_y = next_y;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_move(cx.listener(move |ui, e: &MouseMoveEvent, _, cx| {
+                    if let Some(view) = ui.chat_mut(id)
+                        && view.width_handle_hovered
+                    {
+                        let local_y = f32::from(e.position.y) - view.width_handle_bounds.get().0;
+                        if view
+                            .width_handle_y
+                            .is_none_or(|prev| (prev - local_y).abs() >= 1.)
+                        {
+                            view.width_handle_y = Some(local_y);
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |ui, e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.focus(&ui.focus, cx);
+                        ui.focus_tab(id, cx);
+                        if let Some(view) = ui.chat_mut(id) {
+                            let top = view.width_handle_bounds.get().0;
+                            view.width_handle_y = Some(f32::from(e.position.y) - top);
+                        }
+                        ui.preferences.chat_width_drag = Some(WidthDrag {
+                            id,
+                            start_x: f32::from(e.position.x),
+                            start_width: col_w,
+                            area_width: area_w,
+                            moved: false,
+                        });
+                        cx.notify();
+                    }),
+                ),
+        )
+    }
+
+    pub(crate) fn resize_chat_width(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(mut drag) = self.preferences.chat_width_drag else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.finish_chat_width_resize(cx);
+            return;
+        }
+        let mut y_changed = false;
+        if let Some(view) = self.chat_mut(drag.id) {
+            let local_y = f32::from(e.position.y) - view.width_handle_bounds.get().0;
+            if view
+                .width_handle_y
+                .is_none_or(|prev| (prev - local_y).abs() >= 1.)
+            {
+                view.width_handle_y = Some(local_y);
+                y_changed = true;
+            }
+        }
+        let dx = f32::from(e.position.x) - drag.start_x;
+        if !drag.moved && dx.abs() <= 2. {
+            if y_changed {
+                cx.notify();
+            }
+            return;
+        }
+        drag.moved = true;
+        self.preferences.chat_width_drag = Some(drag);
+        let next = drag_width(drag.start_width, dx, drag.area_width);
+        let changed = {
+            let conv = self.prefs.appearance.conversation_mut();
+            let prev = (conv.width, conv.custom_width);
+            conv.width = ChatWidth::Custom;
+            conv.custom_width = next;
+            (conv.width, conv.custom_width) != prev
+        };
+        if changed {
+            self.remeasure_chats();
+        }
+        if changed || y_changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_chat_width_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.preferences.chat_width_drag.take() {
+            if let Some(view) = self.chat_mut(drag.id)
+                && !view.width_handle_hovered
+            {
+                view.width_handle_y = None;
+            }
+            if drag.moved {
+                self.save();
+            }
+            cx.notify();
+        }
+    }
 }
 
 /// 例：`950`、`31K`、`1.2M`。
@@ -1230,13 +1845,11 @@ pub(super) fn ticking(id: (&'static str, u64), since: i64, p: Theme) -> impl Int
     )
 }
 
-/// 内容栏的最大宽度。第一帧还没量到时按最窄。
-fn breadth(view: &View) -> f32 {
-    spread(view.width.get())
-}
-
-fn spread(pane: f32) -> f32 {
-    (pane * SHARE).clamp(COLUMN, WIDE)
+/// 居中对齐时左缘向右移 `dx`，等价于总宽缩窄 `2 * dx`。
+fn drag_width(start_width: f32, dx: f32, area_width: f32) -> u16 {
+    let min_w = f32::from(MIN_CUSTOM_WIDTH);
+    let max_w = area_width.clamp(min_w, f32::from(MAX_CUSTOM_WIDTH));
+    (start_width - 2. * dx).clamp(min_w, max_w).round() as u16
 }
 
 /// 状态行写的是「accept edits on」，只留名称。
@@ -1265,14 +1878,12 @@ fn frame(focused: bool, p: Theme) -> Vec<BoxShadow> {
     }
 }
 
-fn column(view: &View) -> Div {
-    col()
-        .flex_none()
-        .w_full()
-        .min_w_0()
-        .max_w(px(breadth(view)))
-        .mx_auto()
-        .px(px(SIDE))
+fn handle_top(local_y: Option<f32>, height: f32) -> f32 {
+    let max_top = (height - HANDLE_HEIGHT).max(0.);
+    match local_y {
+        Some(y) => (y - HANDLE_HEIGHT * 0.5).clamp(0., max_top),
+        None => max_top * 0.5,
+    }
 }
 
 #[cfg(test)]
@@ -1281,10 +1892,41 @@ mod tests {
 
     #[test]
     fn the_column_grows_with_the_window_up_to_a_limit() {
-        assert_eq!(spread(0.), COLUMN);
-        assert_eq!(spread(933.), COLUMN);
-        let full = spread(1674.);
+        assert_eq!(ChatWidth::Narrow.resolve(0., 1160), 820.);
+        assert_eq!(ChatWidth::Narrow.resolve(933., 1160), 820.);
+        assert_eq!(ChatWidth::Narrow.resolve(3800., 1160), 980.);
+
+        assert_eq!(ChatWidth::Standard.resolve(0., 1160), 860.);
+        assert_eq!(ChatWidth::Standard.resolve(933., 1160), 860.);
+        let full = ChatWidth::Standard.resolve(1674., 1160);
         assert!(full > 1400. && full < 1674.);
-        assert_eq!(spread(3800.), WIDE);
+        assert_eq!(ChatWidth::Standard.resolve(3800., 1160), 1560.);
+
+        assert_eq!(ChatWidth::Wide.resolve(0., 1160), 1560.);
+        assert_eq!(ChatWidth::Wide.resolve(1200., 1160), 1200.);
+        assert_eq!(ChatWidth::Wide.resolve(2400., 1160), 2400.);
+
+        assert_eq!(ChatWidth::Custom.resolve(2400., 1100), 1100.);
+        assert_eq!(
+            ChatWidth::Custom.resolve(2400., 200),
+            f32::from(MIN_CUSTOM_WIDTH)
+        );
+    }
+
+    #[test]
+    fn dragging_left_edge_resizes_symmetrically_within_bounds() {
+        assert_eq!(drag_width(980., -60., 1400.), 1100);
+        assert_eq!(drag_width(980., 50., 1400.), 880);
+        assert_eq!(drag_width(980., -500., 1400.), 1400);
+        assert_eq!(drag_width(980., 400., 1400.), MIN_CUSTOM_WIDTH);
+    }
+
+    #[test]
+    fn handle_top_centers_around_cursor_within_pane_bounds() {
+        assert_eq!(handle_top(None, 600.), 240.);
+        assert_eq!(handle_top(Some(250.), 600.), 190.);
+        assert_eq!(handle_top(Some(10.), 600.), 0.);
+        assert_eq!(handle_top(Some(580.), 600.), 480.);
+        assert_eq!(handle_top(Some(40.), 80.), 0.);
     }
 }

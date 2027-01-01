@@ -1,7 +1,7 @@
 //! 增量续读已核对归属的主会话记录。只在后台线程使用，每次只处理新写完的整行。
 use super::timeline::{self, Round, Row};
 use crate::{
-    cli::log::{Body, Item, Log, Progress, Task, Told, Usage},
+    cli::log::{Body, Item, Log, Progress, Speed, Task, Told, Usage},
     model::Tool,
     remote::{LogDelta, RemoteLogBuffer, RemoteLogCursor},
     subagents::Source,
@@ -53,6 +53,8 @@ pub(super) struct Snapshot {
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) usage: Option<Usage>,
+    pub(super) speed: Option<Speed>,
+    pub(super) last_turn_ms: Option<u64>,
     pub(super) sent: usize,
     pub(super) limited: bool,
     /// 记录还没读完，下一轮马上接着读。
@@ -142,7 +144,7 @@ impl Feed {
 
     /// 没有变化时返回 None。会话身份每次都由来源重新核对，不能只信上次的路径。
     pub(super) fn poll(&mut self, current: impl Fn() -> bool) -> io::Result<Option<Snapshot>> {
-        let (tool, parent, mut file) = match &self.source {
+        let (tool, parent, mut file, wsl) = match &self.source {
             LogSource::Remote { tool, buffer } => {
                 let (tool, buffer) = (*tool, buffer.clone());
                 let delta = buffer
@@ -177,11 +179,18 @@ impl Feed {
                 self.log.trim();
                 return Ok(Some(self.snapshot(more)));
             }
-            LogSource::Local(s) => (s.tool, s.parent.clone(), s.open_log()?),
+            LogSource::Local(s) => {
+                let wsl = crate::wsl::unc(&s.file).is_some();
+                (s.tool, s.parent.clone(), s.open_log()?, wsl)
+            }
         };
         let meta = file.metadata()?;
         let stamp = (meta.len(), meta.modified()?);
-        let identity = crate::files::text_buffer::identity(&file)?.0;
+        let identity = if wsl {
+            (0, 0)
+        } else {
+            crate::files::text_buffer::identity(&file)?.0
+        };
         if self.file != Some(identity) || stamp.0 < self.offset {
             self.restart(identity, stamp.0);
         } else if self.stamp == Some(stamp) {
@@ -254,6 +263,8 @@ impl Feed {
             model: self.log.model.clone(),
             effort: self.log.effort.clone(),
             usage: self.log.usage,
+            speed: self.log.speed,
+            last_turn_ms: self.log.last_turn_ms,
             sent: self.log.sent,
             limited: self.log.limited,
             more,

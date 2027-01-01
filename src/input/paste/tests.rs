@@ -39,6 +39,7 @@ fn paste_prefers_files_then_bitmap_and_never_falls_back_to_unrelated_text() {
 
 #[test]
 fn attachment_paths_are_quoted_per_terminal() {
+    crate::wsl::mounts::fixture();
     let paths = [
         PathBuf::from(r"C:\图 片\a'b.png"),
         PathBuf::from(r"D:\b.png"),
@@ -218,7 +219,7 @@ check_for_update_on_startup = false
 [model_providers.synthetic]
 name = "Local test"
 base_url = "http://127.0.0.1:9/v1"
-env_key = "FARDOCK_PASTE_TEST"
+env_key = "CLI_MANAGER_PASTE_TEST"
 requires_openai_auth = false
 wire_api = "responses"
 [features]
@@ -245,7 +246,7 @@ trust_level = "trusted"
         Tool::Codex,
         None,
         "",
-        r#"{"FARDOCK_PASTE_TEST":"qa-only"}"#,
+        r#"{"CLI_MANAGER_PASTE_TEST":"qa-only"}"#,
         runtime,
     )?;
     let until = Instant::now() + Duration::from_secs(30);
@@ -274,7 +275,7 @@ trust_level = "trusted"
         assert!(session.input(keys::paste(&input, session.mode())));
     }
     wait("[Image #4]");
-    assert!(!session.text().contains("fardock-clipboard-"));
+    assert!(!session.text().contains("cli-manager-clipboard-"));
     for _ in 0..3 {
         session.input(vec![3]);
         std::thread::sleep(Duration::from_millis(120));
@@ -285,6 +286,7 @@ trust_level = "trusted"
 #[cfg(windows)]
 #[test]
 fn image_paths_follow_the_session_into_its_distribution() {
+    crate::wsl::mounts::fixture();
     let place = crate::wsl::Place {
         distro: Some("Debian".into()),
         dir: "/srv/app".into(),

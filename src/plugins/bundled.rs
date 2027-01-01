@@ -62,6 +62,10 @@ pub(super) fn genuine_bytes(raw: &[u8]) -> bool {
     MANIFESTS.iter().any(|(known, _)| known == raw)
 }
 
+pub(crate) fn includes(id: &str) -> bool {
+    BUNDLES.iter().any(|bundle| bundle.id == id)
+}
+
 /// 对话模式曾是附带插件，现在是主程序自己的功能。
 const RETIRED: &str = "cli-manager.conversation";
 

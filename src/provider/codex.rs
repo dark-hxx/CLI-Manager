@@ -209,7 +209,7 @@ pub(super) fn project(
     native["base_url"] = json!(endpoint);
     native["wire_api"] = json!(super::native_protocol(Tool::Codex));
     if native["env_key"].is_null() {
-        native["env_key"] = json!(format!("FARDOCK_PROVIDER_{provider_id:016X}_API_KEY"));
+        native["env_key"] = json!(format!("CLI_MANAGER_PROVIDER_{provider_id:016X}_API_KEY"));
     }
     // 即使已有 env_key，原生 TUI 在此值为 true 时仍会先要求登录 ChatGPT。
     native["requires_openai_auth"] = json!(false);

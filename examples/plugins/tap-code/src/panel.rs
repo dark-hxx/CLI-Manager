@@ -10,25 +10,31 @@ impl App {
         self.detected = None;
         self.base = Some(c.base.clone());
         let issue = err.downcast_ref::<ConnectionIssue>();
+        let offline = matches!(issue, Some(ConnectionIssue::Refused))
+            && c.base.starts_with("http://127.0.0.1:")
+            && local::discover().is_none();
         let title = match issue {
             Some(ConnectionIssue::Unauthorized) => self.t("需要重新授权", "Authorization required"),
             Some(ConnectionIssue::Timeout) => self.t("内核响应超时", "Core timed out"),
-            Some(ConnectionIssue::Refused)
-                if c.base.starts_with("http://127.0.0.1:") && local::discover().is_none() =>
-            {
-                self.t("本机内核未在此端口运行", "No local Core on this port")
-            }
+            _ if offline => self.t("本机内核未在此端口运行", "No local Core on this port"),
             _ => self.t("无法连接 Tap Code", "Cannot connect to Tap Code"),
         };
-        let body = format!(
-            "{}\n{}\n{}",
-            c.base,
-            clean(&err.to_string(), 162),
-            self.t(
-                "已保留项目绑定，无需清除配置。",
-                "Bindings retained. No reset needed."
+        let body = if offline {
+            format!("{}\n{}", c.base, self.t(
+                "核对监听网卡并启动内核。已保留项目绑定，无需清除配置。",
+                "Check the adapter and start Core. Project bindings are retained; no reset needed."
+            ))
+        } else {
+            format!(
+                "{}\n{}\n{}",
+                c.base,
+                clean(&err.to_string(), 162),
+                self.t(
+                    "已保留项目绑定，无需清除配置。",
+                    "Bindings retained. No reset needed."
+                )
             )
-        );
+        };
         View::new(title, body)
             .action("home", self.t("重试连接", "Retry"))
             .action("detect", self.t("重新检测", "Detect Core"))
@@ -63,16 +69,16 @@ impl App {
                     "{}\n{}",
                     core.base,
                     self.t(
-                        "确认后将创建有效期为 7 天的 FarDock 设备，允许查看和操作此内核的所有项目和会话。可在 Tap Code 撤销授权。",
-                        "Creates a 7-day FarDock device with access to read and control all projects and sessions on this Core. Revoke it in Tap Code.",
+                        "确认后将创建有效期为 7 天的 CLI-Manager 设备，允许查看和操作此内核的所有项目和会话。可在 Tap Code 撤销授权。",
+                        "Creates a 7-day CLI-Manager device with access to read and control all projects and sessions on this Core. Revoke it in Tap Code.",
                     )
                 ),
             )
             .confirm(
                 "authorize",
                 self.t(
-                    "授权 FarDock 访问整个内核（7 天）",
-                    "Grant FarDock access to the entire Core for 7 days",
+                    "授权 CLI-Manager 访问整个内核（7 天）",
+                    "Grant CLI-Manager access to the entire Core for 7 days",
                 ),
             )
         } else {
@@ -104,7 +110,7 @@ impl App {
             View::new(
                 self.t("使用设备令牌连接", "Connect with a device token"),
                 format!(
-                    "{base}\n{}\ntap-code token create --label FarDock --days 7 --plain\n{}",
+                    "{base}\n{}\ntap-code token create --label CLI-Manager --days 7 --plain\n{}",
                     self.t(
                         "在内核主机用官方工具创建设备令牌，或运行：",
                         "Create a device token on the Core host, or run:"

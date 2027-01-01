@@ -71,6 +71,19 @@ impl MarketSource {
         })
     }
 
+    /// The official marketplace entered by hand is still the official one, community included.
+    pub(crate) fn settled(self) -> Self {
+        match Self::official() {
+            Ok(official)
+                if self.key.is_none()
+                    && official.repository.eq_ignore_ascii_case(&self.repository) =>
+            {
+                official
+            }
+            _ => self,
+        }
+    }
+
     pub(super) fn verify(bytes: &[u8], key: &Key) -> Result<Self> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -96,7 +109,7 @@ impl MarketSource {
     fn parse_default(bytes: &[u8]) -> Result<Self> {
         let cfg: Defaults = serde_json::from_slice(bytes)?;
         ensure!(
-            cfg.provider == "github" && cfg.channel == "plugin-store-v2",
+            cfg.provider == "github" && cfg.channel == "plugin-store-v3",
             "Unsupported market protocol"
         );
         Ok(Self {
@@ -133,10 +146,6 @@ impl MarketSource {
         .context("官方市场配置校验失败 / Invalid marketplace.json")
     }
 
-    pub(super) fn releases(&self) -> String {
-        format!("https://github.com/{}/releases/download/", self.repository)
-    }
-
     pub(super) fn signer(&self, store: &Store) -> Result<(Key, Origin)> {
         ensure!(
             repository(&self.repository)? == self.repository,
@@ -169,10 +178,11 @@ impl Store {
             let choice: Option<MarketSource> = serde_json::from_slice(&read(&path)?)?;
             if let Some(choice) = choice {
                 ensure!(choice.custom, "Invalid override");
-                return MarketSource::custom(
+                return Ok(MarketSource::custom(
                     &choice.repository,
                     choice.key.as_deref().unwrap_or_default(),
-                );
+                )?
+                .settled());
             }
         }
         MarketSource::official()

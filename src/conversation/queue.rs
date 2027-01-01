@@ -42,7 +42,7 @@ impl View {
         // CLI 工作时大多不接受命令，插队会丢，一律等本轮结束。
         let jump = way == Way::Jump && !command(&text);
         // 正在回答提问时不排队，否则它会一直等下去。
-        let asking = self.screen.asking && !self.sending;
+        let asking = self.screen.is_asking() && !self.sending;
         // 停下的排队不挡新消息：先发这一条，之后的照常接着发。
         let waiting = !self.paused && !self.queue.is_empty() && !jump;
         let wait = self.booting || self.sending || waiting || (self.working && !jump);
@@ -71,7 +71,7 @@ impl View {
             && !self.booting
             && !self.paused
             && !self.sending
-            && self.screen.menu.is_none();
+            && !self.screen.waiting_user();
         let over = !busy
             && self.pending.is_none()
             && self.idle_since.is_none_or(|at| at.elapsed() >= SETTLED);
@@ -125,12 +125,36 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn chat_send_template(
+        &mut self,
+        id: u64,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.chat_shown(id) || !self.chat_open(id, cx) {
+            return false;
+        }
+        let clean: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        let clean = clean.trim().to_owned();
+        if clean.is_empty() {
+            return false;
+        }
+        let way = self.chat_way(id);
+        self.chat_deliver(id, clean, way, cx);
+        true
+    }
+
     /// 排队中的一条：立即发出、移回输入框或取消。
     fn chat_queued(&mut self, id: u64, item: u64, act: Act, cx: &mut Context<Self>) {
         let Some(view) = self.chat_mut(id) else {
             return;
         };
-        if act == Act::Send && (view.booting || view.sending || view.screen.menu.is_some()) {
+        if act == Act::Send && (view.booting || view.sending || view.screen.waiting_user()) {
             return;
         }
         let Some(index) = view.queue.iter().position(|q| q.id == item) else {
@@ -157,8 +181,7 @@ impl Workspace {
     ) -> Option<Stateful<Div>> {
         if !view.working
             || view.composer.blank()
-            || view.screen.asking
-            || view.screen.menu.is_some()
+            || view.screen.waiting_user()
             || !self.chat_jumps(id)
         {
             return None;
@@ -415,5 +438,46 @@ mod tests {
         view.working = false;
         assert!(view.enqueue("好".into(), Way::Queue).is_some());
         assert!(view.enqueue("好".into(), Way::Jump).is_some());
+    }
+
+    #[test]
+    fn queued_messages_wait_while_answering_a_prompt() {
+        let mut view = working();
+        assert!(view.enqueue("下一轮再发".into(), Way::Queue).is_none());
+        view.working = false;
+        view.idle_since = Instant::now().checked_sub(SETTLED);
+        view.screen.asking = Some(crate::cli::screen::Asking {
+            context: String::new(),
+            title: "用哪个？".into(),
+            back: crate::cli::screen::Back::Escape,
+        });
+        // 等待手动填写回答时，排队中的普通消息绝不能抢发进回答框。
+        assert!(view.next_queued(false).is_none());
+        // 用户此刻提交的回答则必须立刻发出，不进队列。
+        assert_eq!(
+            view.enqueue("MySQL".into(), Way::Queue).as_deref(),
+            Some("MySQL")
+        );
+        assert_eq!(waiting(&view), ["下一轮再发"]);
+        // 回答结束后才继续发排队的普通消息。
+        view.screen.asking = None;
+        assert_eq!(view.next_queued(false).unwrap().text, "下一轮再发");
+    }
+
+    #[test]
+    fn queued_messages_wait_while_confirming_a_prompt() {
+        let mut view = working();
+        assert!(view.enqueue("确认后再发".into(), Way::Queue).is_none());
+        view.working = false;
+        view.idle_since = Instant::now().checked_sub(SETTLED);
+        view.screen.confirm = Some(crate::cli::screen::Confirm {
+            title: "Notice".into(),
+            detail: String::new(),
+            hint: "enter to continue · esc to cancel".into(),
+            cancelable: true,
+        });
+        assert!(view.next_queued(false).is_none());
+        view.screen.confirm = None;
+        assert_eq!(view.next_queued(false).unwrap().text, "确认后再发");
     }
 }

@@ -2,15 +2,15 @@
 use super::{
     Fold, View,
     feed::Snapshot,
-    timeline::{self, Row, Shape},
+    markdown::{self, Block},
+    timeline::{self, Shape},
 };
 use crate::{
     cli::{
         log::{Body, Item, Tone},
-        picture::without,
+        picture::{Picture, without},
     },
-    files::markdown_blocks::Block,
-    settings::mix,
+    settings::{ChatWidth, ProcessDensity, mix},
     style::*,
     workspace::Workspace,
 };
@@ -49,6 +49,36 @@ fn head(text: &str) -> Option<String> {
     (out.len() < text.trim_end().len()).then(|| out + "…")
 }
 
+pub(super) fn prompt_parts(
+    view: &View,
+    item: &Item,
+    picture_word: &str,
+) -> (String, Vec<Picture>, bool, bool, bool) {
+    let Body::Prompt {
+        text: raw,
+        pictures,
+        inserted,
+    } = &item.body
+    else {
+        return (String::new(), Vec::new(), false, false, true);
+    };
+    // 图片的内容晚一行才写进记录，在那之前先用输入框里的那份。
+    let mut pictures = pictures.clone();
+    for ours in view.composer.pictures(raw) {
+        if !pictures.iter().any(|known| known.mention == ours.mention) {
+            pictures.push(ours);
+        }
+    }
+    let body = without(raw, &pictures);
+    let body = view.composer.readable(&body, picture_word);
+    let short = head(&body);
+    let long = short.is_some();
+    let open = view.folded(Fold::Prompt, item.id, false);
+    let shown = short.filter(|_| !open).unwrap_or(body);
+    let empty = shown.is_empty() && !*inserted;
+    (shown, pictures, long, open, empty)
+}
+
 /// 你的消息：右下角收成小尾巴，底色是文字色的淡层，不抢主题色。
 pub(super) fn bubble(p: Theme) -> Div {
     col()
@@ -62,8 +92,8 @@ pub(super) fn bubble(p: Theme) -> Div {
         .border_1()
         .border_color(rgb(p.line))
         .bg(rgb(mix(p.bg, p.text, 7)))
-        .text_size(px(BODY))
-        .line_height(px(23.))
+        .text_size(gpui::rems(BODY / 16.))
+        .line_height(gpui::rems(23. / 16.))
         .text_color(rgb(p.text))
         .whitespace_normal()
 }
@@ -102,12 +132,14 @@ impl Workspace {
         let key = item.id;
         match &item.body {
             Body::Prompt { .. } => self.chat_prompt(id, view, index, item, p, cx),
-            Body::Reply { blocks, .. } => self.chat_markdown(id, key, blocks, p, cx),
+            Body::Reply { blocks, .. } => self.chat_markdown(id, view, index, key, blocks, p, cx),
             Body::Thought { text: body, ms } => {
-                if !self.chat_options().thinking {
+                let density = self.chat_options().density;
+                if !density.shows_thinking() {
                     return div();
                 }
-                let open = !body.is_empty() && view.folded(Fold::Thought, key, false);
+                let open = !body.is_empty()
+                    && view.folded(Fold::Thought, key, density == ProcessDensity::Detailed);
                 let label = match ms {
                     Some(ms) => format!(
                         "{} {}",
@@ -142,9 +174,23 @@ impl Workspace {
                     )
                     .when(open, |el| {
                         el.child(
-                            text(body.clone(), 12.5, p.muted)
-                                .line_height(px(20.))
-                                .whitespace_normal(),
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_size(gpui::rems(12.5 / 16.))
+                                .line_height(gpui::rems(20. / 16.))
+                                .text_color(rgb(p.muted))
+                                .whitespace_normal()
+                                .child(markdown::plain_selectable(
+                                    id,
+                                    view,
+                                    index,
+                                    key,
+                                    0,
+                                    body.clone(),
+                                    p,
+                                    cx,
+                                )),
                         )
                     })
             }
@@ -169,17 +215,31 @@ impl Workspace {
                                     .border_color(rgb(p.line))
                                     .child(icon("SquareTerminal", 12., p.muted))
                                     .child(
-                                        text(body.clone(), 12., p.sub)
+                                        div()
                                             .min_w_0()
+                                            .text_size(gpui::rems(12. / 16.))
+                                            .text_color(rgb(p.sub))
                                             .truncate()
-                                            .font_family(mono.clone()),
+                                            .font_family(mono.clone())
+                                            .child(markdown::plain_selectable(
+                                                id,
+                                                view,
+                                                index,
+                                                key,
+                                                0,
+                                                body.clone(),
+                                                p,
+                                                cx,
+                                            )),
                                     ),
                             ),
                         )
                     })
                     .when(!output.is_empty(), |el| {
                         el.child(
-                            text(output.clone(), 12., p.sub)
+                            div()
+                                .w_full()
+                                .min_w_0()
                                 .px(px(11.))
                                 .py(px(9.))
                                 .rounded(px(9.))
@@ -187,12 +247,24 @@ impl Workspace {
                                 .border_color(rgb(p.line))
                                 .bg(rgb(mix(p.bg, p.text, 3)))
                                 .font_family(mono)
-                                .line_height(px(18.))
-                                .whitespace_normal(),
+                                .text_size(gpui::rems(12. / 16.))
+                                .line_height(gpui::rems(18. / 16.))
+                                .text_color(rgb(p.sub))
+                                .whitespace_normal()
+                                .child(markdown::plain_selectable(
+                                    id,
+                                    view,
+                                    index,
+                                    key,
+                                    1,
+                                    output.clone(),
+                                    p,
+                                    cx,
+                                )),
                         )
                     })
             }
-            Body::Mark(tone, body) => self.chat_mark(*tone, body, p),
+            Body::Mark(tone, body) => self.chat_mark(id, view, index, key, *tone, body, p, cx),
         }
     }
 
@@ -207,30 +279,18 @@ impl Workspace {
     ) -> Div {
         let Body::Prompt {
             text: raw,
-            pictures,
             inserted,
+            ..
         } = &item.body
         else {
             return div();
         };
         let key = item.id;
-        // 图片的内容晚一行才写进记录，在那之前先用输入框里的那份。
-        let mut pictures = pictures.clone();
-        for ours in view.composer.pictures(raw) {
-            if !pictures.iter().any(|known| known.mention == ours.mention) {
-                pictures.push(ours);
-            }
-        }
-        let body = without(raw, &pictures);
-        let body = view.composer.readable(&body, self.picture_word());
-        let short = head(&body);
-        let long = short.is_some();
-        let open = view.folded(Fold::Prompt, key, false);
-        let shown = short.filter(|_| !open).unwrap_or(body);
+        let (shown, pictures, long, open, empty) =
+            prompt_parts(view, item, self.picture_word());
         let group = format!("chat-prompt-{key}");
         let (copy, again) = (raw.clone(), raw.clone());
         let gallery = self.chat_gallery("chat-image", key, &pictures, p, cx);
-        let empty = shown.is_empty() && !*inserted;
         col()
             .group(group.clone())
             .w_full()
@@ -248,7 +308,11 @@ impl Workspace {
                                 p.muted,
                             ))
                         })
-                        .when(!shown.is_empty(), |el| el.child(shown))
+                        .when(!shown.is_empty(), |el| {
+                            el.child(markdown::plain_selectable(
+                                id, view, index, key, 0, shown, p, cx,
+                            ))
+                        })
                         .when(long, |el| {
                             el.child(
                                 text(
@@ -306,78 +370,20 @@ impl Workspace {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn chat_markdown(
         &self,
         id: u64,
+        view: &View,
+        row_ix: usize,
         key: u64,
         blocks: &[Block],
         p: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        // 正文用正常文字色，代码与表头的底色取自当前主题。
-        let look = Theme {
-            sub: p.text,
-            rail: mix(p.bg, p.text, 4),
-            hover: mix(p.bg, p.text, 9),
-            ..p
-        };
-        let body = blocks.iter().enumerate().map(|(index, block)| {
-            let part = block
-                .render_compact(index, BODY, look, cx)
-                .line_height(px(25.));
-            let Some(code) = block.code().map(str::to_owned) else {
-                return part.into_any_element();
-            };
-            // 代码块自带顶栏：语言名与复制。
-            col()
-                .w_full()
-                .min_w_0()
-                .my(px(6.))
-                .rounded(px(11.))
-                .border_1()
-                .border_color(rgb(p.line))
-                .bg(rgb(look.rail))
-                .overflow_hidden()
-                .child(
-                    row()
-                        .h(px(30.))
-                        .pl(px(12.))
-                        .pr(px(6.))
-                        .border_b_1()
-                        .border_color(rgb(p.line))
-                        .child(
-                            text(
-                                if block.language().is_empty() {
-                                    "text"
-                                } else {
-                                    block.language()
-                                },
-                                11.,
-                                p.muted,
-                            )
-                            .flex_1()
-                            .min_w_0()
-                            .truncate(),
-                        )
-                        .child(
-                            action(("chat-code-copy", index), COPY, self.t("复制", "Copy"), p)
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                                    ui.show(ui.t("代码已复制", "Code copied"), cx);
-                                })),
-                        ),
-                )
-                .child(part.line_height(px(21.)).text_size(px(13.)).px(px(4.)))
-                .into_any_element()
-        });
-        // 链接与表格的编号只在一条回复里唯一。
-        div().w_full().min_w_0().child(
-            col()
-                .id(("chat-md", (id << 32 | key) as usize))
-                .w_full()
-                .min_w_0()
-                .children(body),
-        )
+        div().w_full().min_w_0().child(markdown::render_blocks(
+            self, id, view, row_ix, key, blocks, p, cx,
+        ))
     }
 
     /// 一轮：模型与用时、收起的过程、答复、成果，以及回复下方的操作。
@@ -407,36 +413,8 @@ impl Workspace {
         else {
             return div();
         };
-        let open = view.folded(Fold::Turn, key, false);
-        let summary = timeline::summary(items, process.clone());
+        let density = self.chat_options().density;
         let spent = timeline::spent(items, &process, reply);
-        let actions = self.chat_actions(&summary);
-        let worked = match spent {
-            Some(ms) => format!(
-                "{} {}",
-                self.t("工作了", "worked for"),
-                timeline::duration(ms)
-            ),
-            None => self.t("本轮过程", "steps").into(),
-        };
-        let tools = timeline::tools_spent(items, process.clone());
-        let split = spent.filter(|_| tools >= 1000).map(|ms| {
-            format!(
-                "{} {} · {} {}",
-                self.t("模型", "Model"),
-                timeline::duration(ms - tools),
-                self.t("工具", "Tools"),
-                timeline::duration(tools)
-            )
-        });
-        let inner = |row: Row| match row.shape {
-            Shape::Steps(range) => self.chat_steps(id, view, index, range, false, p, cx),
-            Shape::One(at) => match snapshot.item(at) {
-                Some(item) => self.chat_item(id, view, index, item, false, p, cx),
-                None => div(),
-            },
-            Shape::Turn { .. } => div(),
-        };
         let copy = raw.clone();
         let home = snapshot
             .rounds
@@ -448,75 +426,35 @@ impl Workspace {
             .w_full()
             .min_w_0()
             .gap(px(8.))
-            .when(!process.is_empty(), |el| {
-                el.child(
-                    row()
-                        .id(("chat-turn", key as usize))
-                        .w_full()
-                        .min_w_0()
-                        .h(px(24.))
-                        .gap(px(7.))
-                        .cursor_pointer()
-                        .child(icon(if open { DOWN } else { CHEVRON }, 12., p.muted))
-                        .when_some(by.as_deref(), |el, by| {
-                            el.child(
-                                text(by.to_owned(), 12., p.sub)
-                                    .flex_none()
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                        })
-                        .child(text(worked, 12., p.sub).flex_none())
-                        .when(!open && !actions.is_empty(), |el| {
-                            el.child(
-                                text(actions, 11., p.muted)
-                                    .min_w_0()
-                                    .truncate()
-                                    .px(px(8.))
-                                    .py(px(1.))
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .bg(rgb(mix(p.bg, p.text, 3))),
-                            )
-                        })
-                        .children(super::steps::changes(summary.added, summary.removed, p))
-                        .when(summary.failed > 0, |el| {
-                            el.child(
-                                text(
-                                    format!("{} {}", summary.failed, self.t("失败", "failed")),
-                                    11.,
-                                    p.red,
-                                )
-                                .flex_none(),
-                            )
-                        })
-                        .when_some(split.filter(|_| open), |el, split| {
-                            el.child(text(split, 11., p.muted).min_w_0().truncate())
-                        })
-                        .child(div().flex_1().min_w(px(12.)).h(px(1.)).bg(rgb(p.line)))
-                        .on_click(cx.listener(move |ui, _, _, cx| {
-                            ui.chat_fold(id, index, Fold::Turn, key, !open);
-                            cx.notify();
-                        })),
-                )
-            })
-            .map(|el| {
-                if open {
-                    el.children(
-                        timeline::split(items, process.clone())
+            .children(
+                timeline::parts(items, process.clone())
+                    .into_iter()
+                    .flat_map(|part| match part {
+                        timeline::Part::Inserted(at) => snapshot
+                            .item(at)
+                            .map(|item| {
+                                self.chat_item(id, view, index, item, false, p, cx)
+                                    .into_any_element()
+                            })
                             .into_iter()
-                            .map(inner),
-                    )
-                } else {
-                    el.children(
-                        items[process.clone()]
-                            .iter()
-                            .filter(|item| timeline::notable(item))
-                            .map(|item| self.chat_item(id, view, index, item, false, p, cx)),
-                    )
-                }
-            })
-            .child(self.chat_markdown(id, answer.id, blocks, p, cx))
+                            .collect(),
+                        timeline::Part::Process(seg) => self.chat_turn_segment(
+                            id,
+                            view,
+                            snapshot,
+                            index,
+                            key,
+                            &process,
+                            seg,
+                            reply,
+                            by.as_deref(),
+                            density,
+                            p,
+                            cx,
+                        ),
+                    }),
+            )
+            .child(self.chat_markdown(id, view, index, answer.id, blocks, p, cx))
             .children(self.chat_outcome(id, view, index, key, items, process, p, cx))
             .child(
                 row()
@@ -567,6 +505,128 @@ impl Workspace {
             )
     }
 
+    /// 收起或展开的一段工作过程；轮内含中途插话时，前后各段单独收放与计时。
+    #[allow(clippy::too_many_arguments)]
+    fn chat_turn_segment(
+        &self,
+        id: u64,
+        view: &View,
+        snapshot: &Snapshot,
+        index: usize,
+        reply_key: u64,
+        process: &Range<usize>,
+        seg: Range<usize>,
+        reply: usize,
+        by: Option<&str>,
+        density: ProcessDensity,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let items = &snapshot.items;
+        let seg_key = timeline::segment_key(items, &seg, process.end, reply_key);
+        let open = view.folded(Fold::Turn, seg_key, density == ProcessDensity::Detailed);
+        let summary = timeline::summary(items, seg.clone());
+        let seg_spent = timeline::segment_spent(items, process, &seg, reply);
+        let actions = self.chat_actions(&summary);
+        let worked = match seg_spent {
+            Some(ms) => format!(
+                "{} {}",
+                self.t("工作了", "worked for"),
+                timeline::duration(ms)
+            ),
+            None => self.t("本轮过程", "steps").into(),
+        };
+        let tools = timeline::tools_spent(items, seg.clone());
+        let split = seg_spent.filter(|_| tools >= 1000).map(|ms| {
+            format!(
+                "{} {} · {} {}",
+                self.t("模型", "Model"),
+                timeline::duration(ms.saturating_sub(tools)),
+                self.t("工具", "Tools"),
+                timeline::duration(tools)
+            )
+        });
+        let header = row()
+            .id(("chat-turn", seg_key as usize))
+            .w_full()
+            .min_w_0()
+            .h(px(24.))
+            .gap(px(7.))
+            .cursor_pointer()
+            .child(icon(if open { DOWN } else { CHEVRON }, 12., p.muted))
+            .when_some(by, |el, by| {
+                el.child(
+                    text(by.to_owned(), 12., p.sub)
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM),
+                )
+            })
+            .child(text(worked, 12., p.sub).flex_none())
+            .when(!open && !actions.is_empty(), |el| {
+                el.child(
+                    text(actions, 11., p.muted)
+                        .min_w_0()
+                        .truncate()
+                        .px(px(8.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .bg(rgb(mix(p.bg, p.text, 3))),
+                )
+            })
+            .children(super::steps::changes(summary.added, summary.removed, p))
+            .when(summary.failed > 0, |el| {
+                el.child(
+                    text(
+                        format!("{} {}", summary.failed, self.t("失败", "failed")),
+                        11.,
+                        p.red,
+                    )
+                    .flex_none(),
+                )
+            })
+            .when_some(split.filter(|_| open), |el, split| {
+                el.child(text(split, 11., p.muted).min_w_0().truncate())
+            })
+            .child(div().flex_1().min_w(px(12.)).h(px(1.)).bg(rgb(p.line)))
+            .on_click(cx.listener(move |ui, _, _, cx| {
+                ui.chat_fold(id, index, Fold::Turn, seg_key, !open);
+                cx.notify();
+            }));
+        let mut nodes = vec![header.into_any_element()];
+        if open {
+            nodes.extend(timeline::split(items, seg).into_iter().map(|row| {
+                match row.shape {
+                    Shape::Steps(range) => self.chat_steps(id, view, index, range, false, p, cx),
+                    Shape::One(at) => match snapshot.item(at) {
+                        Some(item) => self.chat_item(id, view, index, item, false, p, cx),
+                        None => div(),
+                    },
+                    Shape::Turn { .. } => div(),
+                }
+                .into_any_element()
+            }));
+        } else {
+            nodes.extend(
+                items
+                    .get(seg)
+                    .into_iter()
+                    .flatten()
+                    .filter(|item| {
+                        timeline::notable(item)
+                            && (density != ProcessDensity::Concise
+                                || !matches!(item.body, Body::Mark(Tone::Notice, _)))
+                    })
+                    .map(|item| {
+                        self.chat_item(id, view, index, item, false, p, cx)
+                            .into_any_element()
+                    }),
+            );
+        }
+        nodes
+    }
+
     /// 改过文件或跑过测试的一轮，在答复下面写结论，点开看每一项。
     #[allow(clippy::too_many_arguments)]
     fn chat_outcome(
@@ -580,11 +640,16 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
+        let options = self.chat_options();
+        let density = options.density;
         let outcome = timeline::outcome(items, process);
         if outcome.files.is_empty() && outcome.tests.is_empty() {
             return None;
         }
         let failed = outcome.tests.iter().any(|(_, ok)| !ok);
+        if density == ProcessDensity::Concise && !failed {
+            return None;
+        }
         let (glyph, ink, title) = if outcome.tests.is_empty() {
             (
                 "FileCode",
@@ -615,7 +680,7 @@ impl Workspace {
             .files
             .iter()
             .fold((0, 0), |(a, r), (_, x, y)| (a + x, r + y));
-        let open = view.folded(Fold::Outcome, key, false);
+        let open = view.folded(Fold::Outcome, key, density == ProcessDensity::Detailed);
         let root = view.source.as_ref().map(|source| source.cwd.clone());
         let mono = self.prefs.appearance.mono_font().to_owned();
         let line = |glyph: &'static str, ink: u32| {
@@ -660,10 +725,15 @@ impl Workspace {
                 )
                 .children(super::steps::changes(*added, *removed, p))
         });
+        let outcome_width = match options.width {
+            ChatWidth::Narrow => 580.,
+            ChatWidth::Custom if options.custom_width < 1100 => 580.,
+            _ => 720.,
+        };
         Some(
             col()
                 .w_full()
-                .max_w(px(580.))
+                .max_w(px(outcome_width))
                 .min_w_0()
                 .rounded(px(10.))
                 .border_1()
@@ -712,7 +782,18 @@ impl Workspace {
         )
     }
 
-    fn chat_mark(&self, tone: Tone, body: &str, p: Theme) -> Div {
+    #[allow(clippy::too_many_arguments)]
+    fn chat_mark(
+        &self,
+        id: u64,
+        view: &View,
+        index: usize,
+        key: u64,
+        tone: Tone,
+        body: &str,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
         let line = || div().flex_1().h(px(1.)).bg(rgb(p.line));
         let divider = |label: String| {
             row()
@@ -755,11 +836,23 @@ impl Workspace {
             }))
             .child(icon(glyph, 13., ink).mt(px(3.)))
             .child(
-                text(body.to_owned(), 12.5, if error { p.red } else { p.sub })
+                div()
                     .flex_1()
                     .min_w_0()
-                    .line_height(px(19.))
-                    .whitespace_normal(),
+                    .text_size(gpui::rems(12.5 / 16.))
+                    .line_height(gpui::rems(19. / 16.))
+                    .text_color(rgb(if error { p.red } else { p.sub }))
+                    .whitespace_normal()
+                    .child(markdown::plain_selectable(
+                        id,
+                        view,
+                        index,
+                        key,
+                        0,
+                        body.to_owned(),
+                        p,
+                        cx,
+                    )),
             )
     }
 
@@ -791,6 +884,9 @@ impl Workspace {
         el.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |ui, _, window, cx| {
+                if ui.chat_clear_selection(id) {
+                    cx.notify();
+                }
                 window.focus(&ui.focus, cx);
                 ui.focus_tab(id, cx);
             }),

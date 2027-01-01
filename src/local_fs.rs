@@ -197,8 +197,22 @@ fn safe_root(path: &Path) -> bool {
     })
 }
 
+/// Check leaf existence/type without rejecting directory junctions on `%TEMP%` ancestors.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn local_temp_leaf_metadata(path: &Path) -> Option<fs::Metadata> {
+    if !local_path(path) {
+        return None;
+    }
+    #[cfg(windows)]
+    if !local_drive(path) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    (!is_link(&meta)).then_some(meta)
+}
+
 #[cfg(windows)]
-fn local_drive(path: &Path) -> bool {
+pub(crate) fn local_drive(path: &Path) -> bool {
     use std::path::Prefix;
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     let Some(Component::Prefix(prefix)) = path.components().next() else {
@@ -492,11 +506,10 @@ pub(crate) fn lock_cli_publish_directory(path: &Path) -> Result<Vec<File>, Confi
 pub(crate) fn inspect_cli_config(path: &Path) -> Result<Option<Vec<u8>>, ConfigIssue> {
     let _parents = lock_root(&lock_anchor(path)?)?;
     // 托管 profile 包含合并后的两份供应商文档和 CLI 保存的状态，不是待编辑的 Hook 文件。
-    let limit = if path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.starts_with("fardock-p-") && s.ends_with(".config.toml"))
-    {
+    let limit = if path.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+        (s.starts_with("cli-manager-p-") || s.starts_with("fardock-p-"))
+            && s.ends_with(".config.toml")
+    }) {
         CODEX_PROFILE_LIMIT
     } else {
         MAX_BYTES

@@ -3,7 +3,12 @@ mod app_memory;
 mod appearance;
 mod controls;
 mod conversation;
+mod conversation_preview;
 mod general;
+pub(crate) use general::{
+    DEFAULT_COMPONENT_DOWNLOAD_TIMEOUT, MAX_COMPONENT_DOWNLOAD_TIMEOUT,
+    MIN_COMPONENT_DOWNLOAD_TIMEOUT,
+};
 mod info_settings;
 mod integration;
 mod legacy;
@@ -17,6 +22,7 @@ mod sidebar;
 use sidebar::CompositionFocus;
 pub(crate) use sidebar::SideView;
 mod status_bar;
+pub(crate) use status_bar::compact_tokens;
 pub(crate) mod statusline;
 pub(crate) use palettes::{mix, ratio as contrast_ratio};
 mod shortcuts;
@@ -29,7 +35,9 @@ use crate::{
     workspace::{Page, Workspace},
 };
 pub use appearance::{Appearance, Preferences};
-pub(crate) use conversation::Conversation;
+pub(crate) use conversation::{
+    ChatWidth, Conversation, FooterItem, MAX_CUSTOM_WIDTH, MIN_CUSTOM_WIDTH, ProcessDensity,
+};
 use gpui::{Div, FontWeight, Keystroke, div, prelude::*, px, rgb};
 pub(crate) use integration::notification_tab;
 pub(crate) use integration::{Event, HookEditor, HookModule, HookStatus};
@@ -588,13 +596,7 @@ impl Workspace {
             Section::Themes => return self.theme_store(p, area.into(), cx),
             Section::Plugins => return self.plugin_settings(p, area.into(), cx),
             Section::Terminal => return self.terminal_settings(p, area.into(), cx),
-            Section::Conversation => (
-                self.t(
-                    "用对话方式使用终端里的 CLI，在这里设置默认视图、显示内容与发送方式。",
-                    "Use the CLIs in your terminals as a conversation. Set the default view, display and sending here.",
-                ),
-                body.child(self.conversation_settings(p, cx)),
-            ),
+            Section::Conversation => return self.conversation_page(p, area.into(), cx),
             Section::Shortcuts => return self.shortcuts_page(p, cx),
             Section::Workspace => (
                 self.t(

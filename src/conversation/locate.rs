@@ -17,22 +17,22 @@ const APART: i64 = 1_000;
 const NEAR: i64 = 15_000;
 const CANDIDATES: usize = 12;
 
-pub(super) struct Clue {
-    pub(super) tool: Tool,
-    pub(super) root: PathBuf,
-    pub(super) cwd: PathBuf,
+pub(crate) struct Clue {
+    pub(crate) tool: Tool,
+    pub(crate) root: PathBuf,
+    pub(crate) cwd: PathBuf,
     /// 终端启动的毫秒时间，更早的提问不算证据。
-    pub(super) since: i64,
-    pub(super) process: Option<u32>,
+    pub(crate) since: i64,
+    pub(crate) process: Option<u32>,
     /// 终端上出现过的提问，新的在前。
-    pub(super) prompts: Vec<String>,
+    pub(crate) prompts: Vec<String>,
     /// 最近一次从对话视图发出的内容与时刻。
-    pub(super) asked: Option<(String, i64)>,
+    pub(crate) asked: Option<(String, i64)>,
     /// 其他终端已经对应上的会话。
-    pub(super) taken: Vec<String>,
-    pub(super) current: Option<String>,
+    pub(crate) taken: Vec<String>,
+    pub(crate) current: Option<String>,
     /// 已经离开的会话。有的话 `since` 是离开的时刻，两边出自同一时钟，不留误差。
-    pub(super) left: Vec<String>,
+    pub(crate) left: Vec<String>,
 }
 
 impl Clue {
@@ -41,7 +41,7 @@ impl Clue {
     }
 }
 
-pub(super) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
+pub(crate) fn find(clue: &Clue, running: impl Fn() -> bool) -> Option<Source> {
     let evidence = cli::adapter(clue.tool)?.evidence();
     // 登记要等新会话建好才更新，在那之前还写着原来的编号。
     if evidence == Evidence::Registry

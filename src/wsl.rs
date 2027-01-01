@@ -5,11 +5,13 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+pub(crate) mod mounts;
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -79,28 +81,12 @@ pub(crate) fn metadata(path: &Path) -> Option<std::fs::Metadata> {
         .filter(|meta| !crate::files::is_link(meta))
 }
 
-/// `D:\a b` → `/mnt/d/a b`。拒绝相对盘符路径（`D:a`）。
+/// Convert a drive path only when its mount was observed in the default distribution.
 pub(crate) fn drive_to_linux(path: &Path) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let text = path.to_str()?;
-    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
-    let bytes = text.as_bytes();
-    if bytes.len() < 3
-        || !bytes[0].is_ascii_alphabetic()
-        || bytes[1] != b':'
-        || !matches!(bytes[2], b'\\' | b'/')
-    {
-        return None;
-    }
-    let drive = (bytes[0] as char).to_ascii_lowercase();
-    let tail = clean(&text[3..]);
-    let dir = format!("/mnt/{drive}{}", tail.trim_end_matches('/'));
-    valid_linux(&dir).then_some(dir)
+    mounts::linux(None, path)
 }
 
-/// `/mnt/d/a` → `D:\a`。`/mnt/data` 是普通 Linux 目录，不换算。
+/// 仅识别旧 Hook 命令中的历史路径，不用于实际会话换算。`/mnt/d/a` → `D:\a`。`/mnt/data` 是普通 Linux 目录，不换算。
 pub(crate) fn linux_to_drive(path: &str) -> Option<PathBuf> {
     let rest = path.strip_prefix("/mnt/")?;
     let (drive, tail) = rest.split_once('/').unwrap_or((rest, ""));
@@ -172,11 +158,15 @@ pub(crate) fn linux_input(path: &Path) -> bool {
 /// 返回 None 表示这不是 WSL 路径。
 pub(crate) fn project_folder(path: &Path) -> Option<io::Result<PathBuf>> {
     let place = if linux_input(path) {
-        if let Some(local) = linux_to_drive(path.to_str()?) {
+        let distro = default_distro();
+        if let Some(name) = &distro {
+            mounts::refresh(name);
+        }
+        if let Some(local) = mounts::windows(distro.as_deref(), path.to_str()?) {
             return Some(Ok(local));
         }
         Place {
-            distro: default_distro(),
+            distro,
             dir: path.to_str()?.to_owned(),
         }
     } else {
@@ -198,7 +188,7 @@ const LIST: &str =
 pub(crate) fn children(dir: &Path) -> io::Result<(Vec<(bool, String)>, bool)> {
     const LIMIT: usize = 1024 * 1024;
     let (distro, dir) = unc(dir).ok_or(io::ErrorKind::InvalidInput)?;
-    let args = ["/bin/sh", "-c", LIST, "fardock", &dir];
+    let args = ["/bin/sh", "-c", LIST, "cli-manager", &dir];
     listed(run(Some(&distro), &args, b"", LIMIT, TIMEOUT)?, LIMIT)
 }
 
@@ -236,15 +226,32 @@ pub(crate) struct Found {
 
 // 与本机枚举相同的跳过规则。9P 上逐项列目录既慢又可能漏项，因此在发行版内查找。
 const FIND: &str = r#"[ -d "$1" ] || exit 44
-exec find "$1" -mindepth 1 -maxdepth "$2" -type d \( -name '.*' -o -name node_modules -o -name subagents -o -name tool-results \) -prune -o -type f -name '*.jsonl' -printf '%T@/%s/%P\0'"#;
+exec find "$1" -mindepth 1 -maxdepth "$2" -type d \( -name '.*' -o -name node_modules -o -name subagents -o -name tool-results \) -prune -o -type f -name "${3:-*.jsonl}" -printf '%T@/%s/%P\0'"#;
 
 /// 发行版目录下的 `.jsonl` 普通文件，按修改时间倒序。第二项表示结果可能不完整。
 /// 目录尚不存在时返回空列表，不算错误。
 pub(crate) fn find_records(root: &Path, depth: usize) -> io::Result<(Vec<Found>, bool)> {
+    find_named_records(root, depth, "*.jsonl")
+}
+
+/// 发行版目录下按文件名通配符筛选的普通文件，按修改时间倒序。
+pub(crate) fn find_named_records(
+    root: &Path,
+    depth: usize,
+    pattern: &str,
+) -> io::Result<(Vec<Found>, bool)> {
+    if pattern.is_empty()
+        || pattern.contains(['/', '\\'])
+        || pattern.contains("..")
+        || pattern.chars().any(char::is_control)
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     const LIMIT: usize = 4 * 1024 * 1024;
     let (distro, dir) = unc(root).ok_or(io::ErrorKind::InvalidInput)?;
+    mounts::refresh(&distro);
     let depth = depth.to_string();
-    let args = ["/bin/sh", "-c", FIND, "fardock", &dir, &depth];
+    let args = ["/bin/sh", "-c", FIND, "cli-manager", &dir, &depth, pattern];
     let out = run(Some(&distro), &args, b"", LIMIT, Duration::from_secs(20))?;
     records(root, out, LIMIT)
 }
@@ -301,7 +308,30 @@ fn record(root: &Path, line: &str) -> Option<Found> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileFingerprint {
+    pub device: u64,
+    pub inode: u64,
+    pub links: u64,
+    pub size: u64,
+    pub modified_seconds: i64,
+    pub digest: [u8; 20],
+}
+
 impl Place {
+    pub(crate) fn for_launch(path: &Path) -> Option<Self> {
+        let (name, dir) = match unc(path) {
+            Some((name, dir)) => (name, Some(dir)),
+            None => (default_distro()?, None),
+        };
+        mounts::refresh(&name);
+        let dir = dir.or_else(|| mounts::linux(Some(&name), path))?;
+        Some(Self {
+            distro: Some(name),
+            dir,
+        })
+    }
+
     pub(crate) fn of(path: &Path) -> Option<Self> {
         if let Some((distro, dir)) = unc(path) {
             return Some(Self {
@@ -317,7 +347,8 @@ impl Place {
 
     /// 终端输出中的 Linux 绝对路径 → 宿主可打开的路径。
     pub(crate) fn host_path(&self, path: &str) -> Option<PathBuf> {
-        linux_to_drive(path).or_else(|| to_unc(self.distro.as_deref()?, path))
+        mounts::windows(self.distro.as_deref(), path)
+            .or_else(|| to_unc(self.distro.as_deref()?, path))
     }
 
     /// 把宿主路径换成此发行版可见的路径。其他发行版的文件在这里不可见，返回 None。
@@ -329,7 +360,7 @@ impl Place {
                 .or_else(default_distro)
                 .is_some_and(|own| own.eq_ignore_ascii_case(&distro))
                 .then_some(dir),
-            None => drive_to_linux(path),
+            None => mounts::linux(self.distro.as_deref(), path),
         }
     }
 
@@ -342,7 +373,7 @@ impl Place {
     }
 
     fn physical(&self) -> io::Result<PathBuf> {
-        let args = ["/bin/sh", "-c", PHYSICAL, "fardock", &self.dir];
+        let args = ["/bin/sh", "-c", PHYSICAL, "cli-manager", &self.dir];
         // 首次调用可能要先启动发行版。
         let out = run(
             self.distro.as_deref(),
@@ -363,7 +394,7 @@ impl Place {
     /// 读取普通文件；不存在返回 None，链接目标由发行版解析。
     pub(crate) fn read(&self, path: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
         let out = self.run(
-            &["/bin/sh", "-c", READ, "fardock", path],
+            &["/bin/sh", "-c", READ, "cli-manager", path],
             b"",
             limit.saturating_add(1),
         )?;
@@ -383,7 +414,7 @@ impl Place {
         let before = old.map_or_else(|| "-".to_owned(), sum);
         let after = sum(new);
         let out = self.run(
-            &["/bin/sh", "-c", REPLACE, "fardock", path, &before, &after],
+            &["/bin/sh", "-c", REPLACE, "cli-manager", path, &before, &after],
             new,
             64,
         )?;
@@ -391,6 +422,157 @@ impl Place {
             Some(0) => Ok(()),
             Some(45) => Err(io::ErrorKind::AlreadyExists.into()),
             _ => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+
+    /// 文件指纹在发行版内采集；拒绝链接、硬链接和读期间变化。
+    pub(crate) fn fingerprint(&self, path: &str) -> io::Result<Option<FileFingerprint>> {
+        if !valid_linux(path) || path.contains(['\\', ':']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let output = self.run(&["/bin/sh", "-c", FINGERPRINT, "fardock", path], b"", 256)?;
+        if output.code == Some(44) {
+            return Ok(None);
+        }
+        if output.code != Some(0) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let text = std::str::from_utf8(&output.bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+        parse_fingerprint(text).map(Some)
+    }
+
+    pub(crate) fn path_exists(&self, path: &str) -> io::Result<bool> {
+        if !valid_linux(path) || path.contains(['\\', ':']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let output = self.run(
+            &[
+                "/bin/sh",
+                "-c",
+                "[ -e \"$1\" ] || [ -L \"$1\" ]",
+                "fardock",
+                path,
+            ],
+            b"",
+            1,
+        )?;
+        match output.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+
+    /// 目录身份用于确认历史根目录没有被替换。
+    pub(crate) fn directory_identity(&self, path: &str) -> io::Result<(u64, u64)> {
+        if !valid_linux(path) || path.contains(['\\', ':']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let output = self.run(
+            &["/bin/sh", "-c", DIRECTORY_IDENTITY, "fardock", path],
+            b"",
+            128,
+        )?;
+        if output.code != Some(0) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let text = std::str::from_utf8(&output.bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+        let mut fields = text.split_whitespace();
+        let device = fields
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let inode = fields
+            .next()
+            .and_then(|s| s.parse().ok())
+            .ok_or(io::ErrorKind::InvalidData)?;
+        if fields.next().is_some() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok((device, inode))
+    }
+
+    /// 仅在原文件指纹仍匹配时，发行版内原子改名并删除；改名后的再次校验失败会尝试原位回滚。
+    pub(crate) fn remove_file_if_unchanged(
+        &self,
+        path: &str,
+        expected: &FileFingerprint,
+    ) -> io::Result<()> {
+        let quarantine = format!("{path}.fardock-delete-{}", uuid::Uuid::new_v4());
+        let output = self.run(
+            &[
+                "/bin/sh",
+                "-c",
+                REMOVE_IF_UNCHANGED,
+                "fardock",
+                path,
+                &quarantine,
+                &expected.device.to_string(),
+                &expected.inode.to_string(),
+                &expected.links.to_string(),
+                &expected.size.to_string(),
+                &expected.modified_seconds.to_string(),
+                &hex(&expected.digest),
+            ],
+            b"",
+            64,
+        )?;
+        if output.code == Some(0) {
+            Ok(())
+        } else {
+            Err(if output.code == Some(45) {
+                io::ErrorKind::AlreadyExists
+            } else {
+                io::ErrorKind::PermissionDenied
+            }
+            .into())
+        }
+    }
+
+    /// 不覆盖已有路径；在原目录写入并校验暂存文件，再用无 clobber 改名提交。
+    /// 流式恢复本机备份，避免把可能很大的会话文件整体读进内存。
+    pub(crate) fn create_file_from_reader<R>(
+        &self,
+        path: &str,
+        reader: R,
+        size: u64,
+        modified_seconds: i64,
+        digest: &[u8; 20],
+    ) -> io::Result<()>
+    where
+        R: Read + Send + 'static,
+    {
+        if !valid_linux(path) || path.contains(['\\', ':']) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let size = size.to_string();
+        let modified = modified_seconds.to_string();
+        let expected = hex(digest);
+        let output = run_reader(
+            self.distro.as_deref(),
+            &[
+                "/bin/sh",
+                "-c",
+                CREATE_IF_ABSENT,
+                "fardock",
+                path,
+                &size,
+                &modified,
+                &expected,
+            ],
+            reader,
+            64,
+            TIMEOUT,
+        )?;
+        if output.code == Some(0) {
+            Ok(())
+        } else {
+            Err(if output.code == Some(45) {
+                io::ErrorKind::AlreadyExists
+            } else {
+                io::ErrorKind::PermissionDenied
+            }
+            .into())
         }
     }
 
@@ -413,6 +595,102 @@ impl Place {
 const READ: &str = r#"[ -e "$1" ] || exit 44
 [ -f "$1" ] || exit 1
 exec cat -- "$1""#;
+
+const FINGERPRINT: &str = r#"set -eu
+p=$1
+[ -f "$p" ] && [ ! -L "$p" ] || exit 44
+[ "$(realpath -e -- "$p")" = "$p" ] || exit 1
+before=$(stat -c '%d %i %h %s %Y' -- "$p") || exit 1
+[ "$(stat -c '%h' -- "$p")" = 1 ] || exit 1
+digest=$(sha1sum < "$p" | cut -d ' ' -f 1) || exit 1
+after=$(stat -c '%d %i %h %s %Y' -- "$p") || exit 1
+[ "$before" = "$after" ] || exit 45
+printf '%s %s\n' "$after" "$digest""#;
+
+const DIRECTORY_IDENTITY: &str = r#"set -eu
+p=$1
+[ -d "$p" ] && [ ! -L "$p" ] || exit 1
+[ "$(realpath -e -- "$p")" = "$p" ] || exit 1
+stat -c '%d %i' -- "$p""#;
+
+const REMOVE_IF_UNCHANGED: &str = r#"set -eu
+src=$1; moved=$2; expected="$3 $4 $5 $6 $7"; expected_digest=$8
+parent=$(dirname -- "$src"); name=$(basename -- "$src"); quarantine=$(basename -- "$moved")
+cd -- "$parent" || exit 1
+[ "$(pwd -P)" = "$parent" ] || exit 1
+[ -f "$name" ] && [ ! -L "$name" ] || exit 44
+stamp() { stat -c '%d %i %h %s %Y' -- "$1"; }
+valid() { [ "$(stamp "$1")" = "$expected" ] && [ "$(sha1sum < "$1" | cut -d ' ' -f 1)" = "$expected_digest" ]; }
+valid "$name" || exit 45
+[ ! -e "$quarantine" ] && [ ! -L "$quarantine" ] || exit 45
+mv -n -- "$name" "$quarantine" || exit 1
+[ ! -e "$name" ] && [ -f "$quarantine" ] || exit 45
+if valid "$quarantine" && rm -- "$quarantine"; then exit 0; fi
+if [ ! -e "$name" ] && [ ! -L "$name" ]; then mv -n -- "$quarantine" "$name" || exit 1; fi
+exit 45"#;
+
+const CREATE_IF_ABSENT: &str = r#"set -eu
+umask 077
+target=$1; size=$2; modified=$3; digest=$4
+parent=$(dirname -- "$target"); name=$(basename -- "$target")
+cd -- "$parent" || exit 1
+[ "$(pwd -P)" = "$parent" ] || exit 1
+[ ! -e "$name" ] && [ ! -L "$name" ] || exit 45
+t=$(mktemp .fardock-restore.XXXXXX) || exit 1
+trap 'rm -f -- "$t"' EXIT
+cat > "$t" || exit 1
+[ "$(wc -c < "$t")" = "$size" ] || exit 1
+[ "$(sha1sum < "$t" | cut -d ' ' -f 1)" = "$digest" ] || exit 1
+touch -m -d "@$modified" -- "$t" || exit 1
+mv -n -- "$t" "$name" || exit 1
+[ ! -e "$t" ] || exit 45
+[ -f "$name" ] && [ ! -L "$name" ] && [ "$(wc -c < "$name")" = "$size" ] && [ "$(sha1sum < "$name" | cut -d ' ' -f 1)" = "$digest" ]"#;
+
+fn parse_fingerprint(text: &str) -> io::Result<FileFingerprint> {
+    let mut fields = text.split_whitespace();
+    let device = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let inode = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let links = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let size = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let modified_seconds = fields
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let digest = fields.next().ok_or(io::ErrorKind::InvalidData)?;
+    if fields.next().is_some() || digest.len() != 40 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = [0u8; 20];
+    let (pairs, _) = digest.as_bytes().as_chunks::<2>();
+    for (index, pair) in pairs.iter().enumerate() {
+        let pair = std::str::from_utf8(pair).map_err(|_| io::ErrorKind::InvalidData)?;
+        bytes[index] = u8::from_str_radix(pair, 16).map_err(|_| io::ErrorKind::InvalidData)?;
+    }
+    Ok(FileFingerprint {
+        device,
+        inode,
+        links,
+        size,
+        modified_seconds,
+        digest: bytes,
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 const REPLACE: &str = r#"umask 077
 hash() { sha256sum | cut -d ' ' -f 1; }
@@ -469,7 +747,34 @@ pub(crate) fn run(
     collect(cmd, input, limit, timeout)
 }
 
-fn collect(mut cmd: Command, input: &[u8], limit: usize, timeout: Duration) -> io::Result<Output> {
+fn run_reader<R>(
+    distro: Option<&str>,
+    args: &[&str],
+    reader: R,
+    limit: usize,
+    timeout: Duration,
+) -> io::Result<Output>
+where
+    R: Read + Send + 'static,
+{
+    let mut cmd = command(distro).ok_or(io::ErrorKind::NotFound)?;
+    cmd.arg("--exec").args(args);
+    collect_reader(cmd, reader, limit, timeout)
+}
+
+fn collect(cmd: Command, input: &[u8], limit: usize, timeout: Duration) -> io::Result<Output> {
+    collect_reader(cmd, io::Cursor::new(input.to_vec()), limit, timeout)
+}
+
+fn collect_reader<R>(
+    mut cmd: Command,
+    mut reader: R,
+    limit: usize,
+    timeout: Duration,
+) -> io::Result<Output>
+where
+    R: Read + Send + 'static,
+{
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -479,10 +784,9 @@ fn collect(mut cmd: Command, input: &[u8], limit: usize, timeout: Duration) -> i
         let _ = child.kill();
         return Err(io::ErrorKind::BrokenPipe.into());
     };
-    let data = input.to_vec();
     // 写入和读取分开，避免两端管道同时写满。提前退出的子进程由退出码报告。
     std::thread::spawn(move || {
-        let _ = stdin.write_all(&data);
+        let _ = io::copy(&mut reader, &mut stdin);
     });
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -600,21 +904,21 @@ pub(crate) fn quote(arg: &str) -> String {
 // 配置文件可能改写供应商、代理变量或切换目录；进入 CLI 前恢复本次启动的值。
 const LOGIN: &str = r#"i=$1 n=$2
 shift 2
-for k in $n; do eval "export FARDOCK_KEEP_$k=\"\${$k-}\""; done
-export FARDOCK_KEEP_DIR="$PWD"
+for k in $n; do eval "export CLI_MANAGER_KEEP_$k=\"\${$k-}\""; done
+export CLI_MANAGER_KEEP_DIR="$PWD"
 s=${SHELL:-$(getent passwd "$(id -u)" 2>/dev/null | cut -d : -f 7)}
 [ -x "$s" ] || s=/bin/sh
 case ${s##*/} in
-bash|zsh|ksh) exec "$s" -lic 'exec /bin/sh -c "$0" fardock "$@"' "$i" "$n" "$@" ;;
-fish) exec "$s" -lic 'exec /bin/sh -c $argv[1] fardock $argv[2..-1]' -- "$i" "$n" "$@" ;;
-*) exec /bin/sh -c "$i" fardock "$n" "$@" ;;
+bash|zsh|ksh) exec "$s" -lic 'exec /bin/sh -c "$0" cli-manager "$@"' "$i" "$n" "$@" ;;
+fish) exec "$s" -lic 'exec /bin/sh -c $argv[1] cli-manager $argv[2..-1]' -- "$i" "$n" "$@" ;;
+*) exec /bin/sh -c "$i" cli-manager "$n" "$@" ;;
 esac"#;
 
 const ENTER: &str = r#"n=$1
 shift
-for k in $n; do eval "export $k=\"\$FARDOCK_KEEP_$k\"; unset FARDOCK_KEEP_$k"; done
-cd -- "$FARDOCK_KEEP_DIR" || exit 1
-unset FARDOCK_KEEP_DIR
+for k in $n; do eval "export $k=\"\$CLI_MANAGER_KEEP_$k\"; unset CLI_MANAGER_KEEP_$k"; done
+cd -- "$CLI_MANAGER_KEEP_DIR" || exit 1
+unset CLI_MANAGER_KEEP_DIR
 PATH="$PATH:$HOME/.local/bin"
 command -v -- "$1" >/dev/null 2>&1 || {
   printf '%s\n' "WSL 发行版内未找到 $1，请先在其中安装 / $1 is not installed in this WSL distribution" >&2
@@ -639,7 +943,7 @@ pub(crate) fn login_command(names: &[String], program: &str, args: &[String]) ->
         "/bin/sh",
         "-c",
         LOGIN,
-        "fardock",
+        "cli-manager",
         ENTER,
         &names.join(" "),
         program,

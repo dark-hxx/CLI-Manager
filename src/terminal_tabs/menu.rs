@@ -43,6 +43,8 @@ enum Action {
     TerminatePlugin,
     Park,
     Rename,
+    ToggleAutoTitle,
+    ResetAutoTitle,
     Others,
     Left,
     Right,
@@ -125,7 +127,7 @@ fn targets(ids: &[u64], target: u64, action: Action) -> Vec<u64> {
 }
 
 impl Workspace {
-    pub(super) fn open_strip_menu(
+    pub(crate) fn open_strip_menu(
         &mut self,
         id: u64,
         top: bool,
@@ -380,6 +382,33 @@ impl Workspace {
             Entry::new(Duplicate, t("复制会话", "Duplicate session"), COPY)
                 .enabled(available && !tab.is_plugin()),
         ];
+        if !composite && !tab.is_plugin() {
+            let mut at = 2;
+            if tab.title.is_some() && self.prefs.appearance.terminal.auto_tab_title {
+                entries.insert(
+                    at,
+                    Entry::new(
+                        ResetAutoTitle,
+                        t("恢复自动重命名", "Restore auto-rename"),
+                        REFRESH,
+                    ),
+                );
+                at += 1;
+            }
+            let auto_on = self.prefs.appearance.terminal.auto_tab_title;
+            entries.insert(
+                at,
+                Entry::new(
+                    ToggleAutoTitle,
+                    if auto_on {
+                        t("关闭自动重命名", "Disable auto-rename")
+                    } else {
+                        t("开启自动重命名", "Enable auto-rename")
+                    },
+                    if auto_on { CHECK } else { "Sparkles" },
+                ),
+            );
+        }
         if !composite && tab.is_plugin() && tab.live() {
             entries.insert(
                 1,
@@ -744,6 +773,16 @@ impl Workspace {
                     self.rename_group = Some(group);
                 } else {
                     self.rename_tab(id, title, cx);
+                }
+            }
+            ToggleAutoTitle => {
+                let next = !self.prefs.appearance.terminal.auto_tab_title;
+                self.edit_style(cx, |s| s.auto_tab_title = next);
+            }
+            ResetAutoTitle => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.title = None;
+                    cx.notify();
                 }
             }
             Separate => {

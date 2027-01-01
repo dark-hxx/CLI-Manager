@@ -9,8 +9,8 @@ use std::{
 use zeroize::Zeroizing;
 
 const LIMIT: usize = 8 * 1024 * 1024;
-const HEADER: &str = "CLI-Manager local backup v1\n";
 const LEGACY_HEADER: &str = "FarDock local backup v1\n";
+const HEADER: &str = "CLI-Manager local backup v1\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Issue {
@@ -57,7 +57,7 @@ pub(super) fn create(dir: PathBuf, prefs: &Settings) -> Result<PathBuf, Issue> {
     }
     let now = jiff::Zoned::now();
     let file = dir.join(format!(
-        "CLI-Manager-{}.fardock",
+        "CLI-Manager-{}.climanager",
         now.strftime("%Y%m%d-%H%M%S-%6f")
     ));
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
@@ -69,10 +69,9 @@ pub(super) fn create(dir: PathBuf, prefs: &Settings) -> Result<PathBuf, Issue> {
 }
 
 pub(super) fn read(file: &Path) -> Result<Settings, Issue> {
-    if !file
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("fardock"))
-    {
+    if !file.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("climanager") || ext.eq_ignore_ascii_case("fardock")
+    }) {
         return Err(Issue::Format);
     }
     let info = metadata(file)?;
@@ -89,13 +88,15 @@ pub(super) fn read(file: &Path) -> Result<Settings, Issue> {
     if bytes.len() > LIMIT {
         return Err(Issue::TooLarge);
     }
-    let (encrypted, header) = if let Some(encrypted) = bytes.strip_prefix(HEADER.as_bytes()) {
-        (encrypted, HEADER)
-    } else if let Some(encrypted) = bytes.strip_prefix(LEGACY_HEADER.as_bytes()) {
-        (encrypted, LEGACY_HEADER)
-    } else {
-        return Err(Issue::Format);
-    };
+    // Both the outer marker and decrypted header must identify the same format.
+    let (header, encrypted) = [HEADER, LEGACY_HEADER]
+        .into_iter()
+        .find_map(|header| {
+            bytes
+                .strip_prefix(header.as_bytes())
+                .map(|data| (header, data))
+        })
+        .ok_or(Issue::Format)?;
     if encrypted.is_empty() {
         return Err(Issue::Format);
     }
@@ -183,7 +184,7 @@ mod tests {
         let mut legacy = serde_json::to_value(Settings::default()).unwrap();
         legacy["version"] = serde_json::json!(6);
         let old = format!("{HEADER}{legacy}");
-        let file = root.path().join("previous.fardock");
+        let file = root.path().join("previous.climanager");
         let mut data = HEADER.as_bytes().to_vec();
         data.extend(platform::protect(&old).unwrap());
         fs::write(&file, data).unwrap();
@@ -193,12 +194,20 @@ mod tests {
             crate::model::VERSION
         );
         restored.validate().unwrap();
+        let old_name = root.path().join("old.fardock");
+        fs::copy(&file, &old_name).unwrap();
+        read(&old_name).unwrap();
+        let encrypted = platform::protect(&format!("{LEGACY_HEADER}{legacy}")).unwrap();
+        fs::write(&old_name, [LEGACY_HEADER.as_bytes(), &encrypted].concat()).unwrap();
+        read(&old_name).unwrap().validate().unwrap();
+        fs::write(&old_name, [HEADER.as_bytes(), &encrypted].concat()).unwrap();
+        assert_eq!(read(&old_name).unwrap_err(), Issue::Format);
     }
 
     #[test]
     fn import_rejects_invalid_files_and_inconsistent_settings() {
         let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("test.fardock");
+        let file = root.path().join("test.climanager");
         assert!(read(&file).is_err());
         fs::write(&file, b"{}").unwrap();
         assert_eq!(read(&file).unwrap_err(), Issue::Format);

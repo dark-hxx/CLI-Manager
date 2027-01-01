@@ -484,6 +484,47 @@ fn claude_pictures_come_from_the_rows_after_the_prompt() {
 }
 
 #[test]
+fn claude_queued_command_handles_text_pictures_image_only_and_peer_origins() {
+    let queued = |origin: &str, prompt: Value, ids: Value| {
+        json!({
+            "type":"attachment","sessionId":ID,"timestamp":"2026-12-28T01:00:05Z",
+            "attachment":{
+                "type":"queued_command","commandMode":"prompt",
+                "origin":{"kind":origin},
+                "prompt":prompt,
+                "imagePasteIds":ids
+            }
+        })
+    };
+    let log = log(
+        Tool::Claude,
+        &[
+            queued("human", json!("纯文字插话"), json!([])),
+            queued(
+                "human",
+                json!([
+                    {"type":"text","text":"[Image #2] 图文插话"},
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUFB"}}
+                ]),
+                json!([2]),
+            ),
+            queued(
+                "human",
+                json!([
+                    {"type":"image","source":{"type":"base64","media_type":"image/png","data":"QkJC"}}
+                ]),
+                json!([3]),
+            ),
+            queued("peer", json!("子代理汇报"), json!([])),
+        ],
+    );
+    assert_eq!(outline(&log), ["+纯文字插话", "+[Image #2] 图文插话", "+"]);
+    assert_eq!(shown(&log, 1), "图文插话");
+    assert_eq!(pictures(&log, 1).len(), 1);
+    assert_eq!(pictures(&log, 2).len(), 1);
+}
+
+#[test]
 fn a_picture_read_by_a_tool_stays_with_its_step() {
     let log = log(
         Tool::Claude,
@@ -601,4 +642,69 @@ fn claude_reports_what_the_model_and_effort_really_are() {
         // 只是换设置，不算一轮。
         assert_eq!((log.progress, log.active), (Progress::Idle, None));
     }
+}
+
+#[test]
+fn claude_speed_excludes_tool_wait_and_deduplicates_same_message() {
+    let log = log(
+        Tool::Claude,
+        &[
+            // t = 0s: 用户提问
+            json!({"type":"user","sessionId":ID,"timestamp":"2026-12-28T01:00:00.000Z",
+                "message":{"role":"user","content":"查一下代码"}}),
+            // t = 2s: 同一个 message id 第一次落盘（80 output_tokens）
+            json!({"type":"assistant","sessionId":ID,"timestamp":"2026-12-28T01:00:02.000Z",
+                "message":{"id":"m1","role":"assistant","model":"claude-opus-5-6","stop_reason":"tool_use",
+                    "usage":{"input_tokens":1000,"output_tokens":80},
+                    "content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"a.rs"}}]}}),
+            // t = 3s: 同一个 message id 第二次落盘（累计 100 output_tokens -> 增量 20）
+            json!({"type":"assistant","sessionId":ID,"timestamp":"2026-12-28T01:00:03.000Z",
+                "message":{"id":"m1","role":"assistant","model":"claude-opus-5-6","stop_reason":"tool_use",
+                    "usage":{"input_tokens":1000,"output_tokens":100},
+                    "content":[{"type":"text","text":"读取中"}]}}),
+            // t = 13s: 工具执行了 10 秒才返回（这段 10s 不应算入生成耗时）
+            json!({"type":"user","sessionId":ID,"timestamp":"2026-12-28T01:00:13.000Z",
+                "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}),
+            // t = 18s: 最终回复耗时 5s，输出 400 tokens
+            json!({"type":"assistant","sessionId":ID,"timestamp":"2026-12-28T01:00:18.000Z",
+                "message":{"id":"m2","role":"assistant","model":"claude-opus-5-6","stop_reason":"end_turn",
+                    "usage":{"input_tokens":1200,"output_tokens":400},
+                    "content":[{"type":"text","text":"完成了"}]}}),
+        ],
+    );
+    // 累计 output = 100 + 400 = 500，模型生成耗时 = 3000ms + 5000ms = 8000ms -> 62.5 tok/s
+    let speed = log.speed.expect("speed should be recorded");
+    assert_eq!((speed.tokens, speed.ms), (500, 8000));
+    assert!((speed.tps().unwrap() - 62.5).abs() < 0.01);
+    assert_eq!(log.last_turn_ms, Some(18_000));
+}
+
+#[test]
+fn codex_speed_uses_total_output_deltas_and_ignores_duplicates() {
+    let log = log(
+        Tool::Codex,
+        &[
+            json!({"type":"session_meta","timestamp":"2026-12-28T01:00:00.000Z","payload":{"id":ID}}),
+            json!({"type":"response_item","timestamp":"2026-12-28T01:00:00.000Z",
+                "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}),
+            // 首次 token_count：输出 200，耗时 2s -> 100 tok/s
+            json!({"type":"event_msg","timestamp":"2026-12-28T01:00:02.000Z",
+                "payload":{"type":"token_count","info":{"model_context_window":200000,
+                    "last_token_usage":{"total_tokens":1200,"output_tokens":200},
+                    "total_token_usage":{"input_tokens":1000,"output_tokens":200}}}}),
+            // 重复推送相同 total_token_usage：不应重复累加
+            json!({"type":"event_msg","timestamp":"2026-12-28T01:00:03.000Z",
+                "payload":{"type":"token_count","info":{"model_context_window":200000,
+                    "last_token_usage":{"total_tokens":1200,"output_tokens":200},
+                    "total_token_usage":{"input_tokens":1000,"output_tokens":200}}}}),
+            // 新增量 200（total 升到 400），耗时 2s（从 2s 到 4s）-> 累计 400 / 4s = 100 tok/s
+            json!({"type":"event_msg","timestamp":"2026-12-28T01:00:04.000Z",
+                "payload":{"type":"token_count","info":{"model_context_window":200000,
+                    "last_token_usage":{"total_tokens":1600,"output_tokens":200},
+                    "total_token_usage":{"input_tokens":1200,"output_tokens":400}}}}),
+        ],
+    );
+    let speed = log.speed.expect("codex speed should be recorded");
+    assert_eq!((speed.tokens, speed.ms), (400, 4000));
+    assert!((speed.tps().unwrap() - 100.0).abs() < 0.01);
 }

@@ -15,15 +15,23 @@ ManifestDPIAware true
 
 !ifdef DEV
   !define APP "CLI-Manager Dev"
-  !define INSTALL_ID "FarDock Dev"
+  !define DISPLAY_NAME "${APP} (GPUI)"
+  !define INSTALL_ID "CLI-Manager-GPUI-Dev"
+  !define LEGACY_INSTALL_ID "FarDock Dev"
 !else
   !define APP "CLI-Manager"
-  !define INSTALL_ID "FarDock"
+  !define DISPLAY_NAME "${APP} (GPUI)"
+  !define INSTALL_ID "CLI-Manager-GPUI"
+  !define LEGACY_INSTALL_ID "FarDock"
 !endif
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTALL_ID}"
+!define LEGACY_REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${LEGACY_INSTALL_ID}"
 !define EXE_NAME "cli-manager.exe"
-!define MARKER ".fardock-install-data"
+!define MARKER ".cli-manager-install-data"
+!define LEGACY_MARKER ".fardock-install-data"
 Var ExistingDir
+Var LegacyDir
+Var LegacyFound
 !define LINK_DIR "$SMPROGRAMS\${APP} (GPUI)"
 !define LINK "${LINK_DIR}\${APP}.lnk"
 !define DESK "$DESKTOP\${APP} (GPUI).lnk"
@@ -75,6 +83,8 @@ LangString Unsupported ${LANG_ENGLISH} "This package requires 64-bit Windows."
 LangString Unsupported ${LANG_SIMPCHINESE} "此安装包需要 64 位 Windows。"
 LangString Conflict ${LANG_ENGLISH} "Unsafe or unrelated installation folder, data folder or shortcut. Use an empty, local folder without links."
 LangString Conflict ${LANG_SIMPCHINESE} "安装目录、数据目录或快捷方式不安全或不属于当前安装。请使用不含链接的本地空目录。"
+LangString MultipleInstalls ${LANG_ENGLISH} "Separate ${DISPLAY_NAME} and legacy ${LEGACY_INSTALL_ID} installations were found at:$\r$\n$ExistingDir$\r$\n$LegacyDir$\r$\nFor safety, setup made no changes. Resolve the duplicate installations first."
+LangString MultipleInstalls ${LANG_SIMPCHINESE} "检测到 ${DISPLAY_NAME} 与旧 ${LEGACY_INSTALL_ID} 安装登记指向不同目录：$\r$\n$ExistingDir$\r$\n$LegacyDir$\r$\n为避免覆盖或误删数据，安装器未作任何修改。请先确认要保留的安装。"
 LangString OtherFile ${LANG_ENGLISH} "The selected folder contains an unrelated item: $2. Choose a separate ${APP} (GPUI) folder. Installers can stay in it."
 LangString OtherFile ${LANG_SIMPCHINESE} "所选目录中还有其他文件或文件夹：$2。请选择 ${APP} (GPUI) 专用目录，安装包可以留在里面。"
 LangString Busy ${LANG_ENGLISH} "Cannot replace ${APP}. Close the running application and try again."
@@ -132,21 +142,59 @@ Function ${PREFIX}CheckDataOwner
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\data") i.r0'
   IntOp $0 $0 & 0x410
   IntCmp $0 16 +1 invalid invalid
-  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\data\${MARKER}") i.r0'
-  IntOp $0 $0 & 0x410
-  IntCmp $0 0 +1 invalid invalid
-  ; OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT: bind the read to the marker itself.
-  System::Call 'kernel32::CreateFileW(w "$INSTDIR\data\${MARKER}", i 0x80000000, i 0, p 0, i 3, i 0x200000, p 0) p.r1'
-  StrCmp $1 -1 invalid
+  StrCpy $3 0
+  ; New installs use the CLI-Manager marker. The FarDock marker is accepted
+  ; only as a read-only migration source; its bytes are verified before use.
+  IfFileExists "$INSTDIR\data\${MARKER}" current_marker
+  Goto legacy_marker
+  current_marker:
+  StrCpy $0 "$INSTDIR\data\${MARKER}"
+  StrCpy $1 "${INSTALL_ID}"
+  Call ${PREFIX}CheckOwnerMarker
+  IfErrors current_marker_alt
+  StrCpy $3 1
+  Goto legacy_marker
+  current_marker_alt:
   ClearErrors
-  FileSeek $1 0 END $2
-  FileSeek $1 0 SET
-  FileRead $1 $0
-  FileClose $1
+  StrCpy $0 "$INSTDIR\data\${MARKER}"
+  StrCpy $1 "${APP}"
+  Call ${PREFIX}CheckOwnerMarker
   IfErrors invalid
-  StrLen $1 "${INSTALL_ID}"
-  StrCmp $2 $1 0 invalid
-  StrCmpS $0 "${INSTALL_ID}" 0 invalid
+  StrCpy $3 1
+  legacy_marker:
+  IfFileExists "$INSTDIR\data\${LEGACY_MARKER}" legacy_present
+  Goto marker_done
+  legacy_present:
+  StrCpy $0 "$INSTDIR\data\${LEGACY_MARKER}"
+  StrCpy $1 "${LEGACY_INSTALL_ID}"
+  Call ${PREFIX}CheckOwnerMarker
+  IfErrors invalid
+  StrCpy $3 1
+  marker_done:
+  StrCmp $3 1 0 invalid
+  ClearErrors
+  Return
+  invalid:
+  SetErrors
+FunctionEnd
+
+; $0 is the marker path and $1 is its exact expected owner text.
+Function ${PREFIX}CheckOwnerMarker
+  System::Call 'kernel32::GetFileAttributesW(w r0) i.r2'
+  IntOp $2 $2 & 0x410
+  IntCmp $2 0 +1 invalid invalid
+  ; OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT: read the marker itself.
+  System::Call 'kernel32::CreateFileW(w r0, i 0x80000000, i 0, p 0, i 3, i 0x200000, p 0) p.r2'
+  StrCmp $2 -1 invalid
+  ClearErrors
+  FileSeek $2 0 END $4
+  FileSeek $2 0 SET
+  FileRead $2 $5
+  FileClose $2
+  IfErrors invalid
+  StrLen $6 "$1"
+  StrCmp $4 $6 0 invalid
+  StrCmpS $5 "$1" 0 invalid
   ClearErrors
   Return
   invalid:
@@ -157,12 +205,11 @@ FunctionEnd
 !insertmacro DirectoryChecks "un."
 
 ; $2 is the entry name. Keep the running installer (even if renamed) and
-; versioned FarDock packages. None of these files are installed or removed.
+; versioned CLI-Manager packages. None of these files are installed or removed.
 Function CheckSetupFile
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\$2") i.r0'
   IntOp $0 $0 & 0x410
   IntCmp $0 0 +1 reject reject
-  StrCmp $2 "fardock.exe" reject
   StrCmp $2 "${EXE_NAME}" reject
   StrCmp $2 "uninstall.exe" reject
   StrCmp $2 "THIRD-PARTY-NOTICES.txt" reject
@@ -176,8 +223,6 @@ Function CheckSetupFile
   StrCpy $3 $0 "" -2
   StrCmp $3 ".0" 0 reject
   StrCpy $0 $0 -2
-  StrCmp $2 "FarDock_$0_x64-setup.exe" accept
-  StrCmp $2 "FarDock_$0_x64-dev-setup.exe" accept
   StrCmp $2 "CLI-Manager_$0_x64-setup.exe" accept
   StrCmp $2 "CLI-Manager_$0_x64-dev-setup.exe" accept
   reject:
@@ -189,7 +234,7 @@ FunctionEnd
 
 ; A fresh install can reuse a retained data folder, not an unrelated project.
 ; Before removing the marker, the same check protects any undeleted children.
-!macro CheckContents DIR ALLOWED ALLOW_SETUP FAILURE
+!macro CheckContents DIR ALLOWED ALLOWED2 ALLOW_SETUP FAILURE
   ClearErrors
   FindFirst $1 $2 "${DIR}\*.*"
   IfErrors ${FAILURE}
@@ -198,6 +243,7 @@ FunctionEnd
     StrCmp $2 "." contents_next
     StrCmp $2 ".." contents_next
     StrCmpS $2 "${ALLOWED}" contents_next
+    StrCmpS $2 "${ALLOWED2}" contents_next
     !if ${ALLOW_SETUP} == 1
       Call CheckSetupFile
       IfErrors 0 contents_next
@@ -232,7 +278,22 @@ Section
   Call CheckInstallationPath
   IfErrors conflict
   ReadRegStr $0 HKCU "${REGKEY}" "InstallLocation"
-  StrCmp $ExistingDir $0 0 conflict
+  ; Only reconcile the legacy key when this run is actually upgrading its
+  ; location. Verify both current and legacy registrations before mutating.
+  ${If} $LegacyFound == 1
+  ${AndIf} $ExistingDir == $LegacyDir
+    ReadRegStr $1 HKCU "${LEGACY_REGKEY}" "InstallLocation"
+    StrCmp $ExistingDir $1 0 conflict
+    ${If} $0 != ""
+      StrCmp $ExistingDir $0 0 conflict
+    ${EndIf}
+  ${Else}
+    StrCmp $ExistingDir $0 0 conflict
+    ${If} $ExistingDir == ""
+      ReadRegStr $1 HKCU "${LEGACY_REGKEY}" "InstallLocation"
+      StrCmp $1 "" 0 conflict
+    ${EndIf}
+  ${EndIf}
   StrCmp $ExistingDir "" +2
   StrCmp $ExistingDir $INSTDIR 0 conflict
   ClearErrors
@@ -241,11 +302,10 @@ Section
   Call CheckInstallationPath
   IfErrors conflict
   StrCmp $ExistingDir "" 0 upgrade
-  !insertmacro CheckContents "$INSTDIR" "data" 1 conflict
+  !insertmacro CheckContents "$INSTDIR" "data" "" 1 conflict
   Goto data
   upgrade:
   ; Upgrades must not redirect writes through a replaced program or shortcut.
-  !insertmacro CheckPayload "$INSTDIR\fardock.exe"
   !insertmacro CheckPayload "$INSTDIR\${EXE_NAME}"
   !insertmacro CheckPayload "$INSTDIR\uninstall.exe"
   !insertmacro CheckPayload "$INSTDIR\THIRD-PARTY-NOTICES.txt"
@@ -253,6 +313,10 @@ Section
   ; Older installers did not own this name. Never replace a pre-existing user file.
   IfFileExists "$INSTDIR\marketplace.json" 0 data
   ReadRegDWORD $0 HKCU "${REGKEY}" "MarketPayload"
+  ${If} $0 != 1
+  ${AndIf} $LegacyFound == 1
+    ReadRegDWORD $0 HKCU "${LEGACY_REGKEY}" "MarketPayload"
+  ${EndIf}
   StrCmp $0 1 0 conflict
   data:
   ClearErrors
@@ -309,7 +373,7 @@ Section
   Goto conflict
   market_ready:
   WriteRegDWORD HKCU "${REGKEY}" "MarketPayload" 1
-  WriteRegStr HKCU "${REGKEY}" "DisplayName" "${APP}"
+  WriteRegStr HKCU "${REGKEY}" "DisplayName" "${DISPLAY_NAME}"
   WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\${EXE_NAME}"
@@ -317,6 +381,12 @@ Section
   WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
   IfErrors conflict
+  ; Re-register as CLI-Manager only after a same-folder legacy migration.
+  ; A separate legacy install and its registration must remain untouched.
+  ${If} $LegacyFound == 1
+  ${AndIf} $INSTDIR == $LegacyDir
+    DeleteRegKey HKCU "${LEGACY_REGKEY}"
+  ${EndIf}
   Call RegisterIntegration
   ${If} $Passive == 1
   ${OrIf} ${Silent}
@@ -350,6 +420,7 @@ Function un.RemoveDataTree
     StrCmp $3 "." next
     StrCmp $3 " " next
     StrCmp "$0\$2" "$INSTDIR\data\${MARKER}" next
+    StrCmp "$0\$2" "$INSTDIR\data\${LEGACY_MARKER}" next
     StrLen $3 "$0\$2"
     IntCmp $3 1000 next +1 next
     System::Call 'kernel32::GetFileAttributesW(w "$0\$2") i.r3'
@@ -381,8 +452,9 @@ Function un.FinishDataRemoval
   IfErrors retained
   Call un.CheckDataOwner
   IfErrors retained
-  !insertmacro CheckContents "$INSTDIR\data" "${MARKER}" 0 retained
+  !insertmacro CheckContents "$INSTDIR\data" "${MARKER}" "${LEGACY_MARKER}" 0 retained
   Delete "$INSTDIR\data\${MARKER}"
+  Delete "$INSTDIR\data\${LEGACY_MARKER}"
   RMDir "$INSTDIR\data"
   IfErrors retained
   Return
@@ -392,7 +464,15 @@ FunctionEnd
 
 Section "Uninstall"
   SetRegView 64
+  StrCpy $LegacyFound 0
   ReadRegStr $ExistingDir HKCU "${REGKEY}" "InstallLocation"
+  ${If} $ExistingDir != "$INSTDIR"
+    ReadRegStr $0 HKCU "${LEGACY_REGKEY}" "InstallLocation"
+    ${If} $0 == "$INSTDIR"
+      StrCpy $ExistingDir $0
+      StrCpy $LegacyFound 1
+    ${EndIf}
+  ${EndIf}
   StrCmp $ExistingDir "$INSTDIR" 0 conflict
   Call un.CheckInstallationPath
   IfErrors conflict
@@ -422,6 +502,10 @@ Section "Uninstall"
   IfErrors conflict
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   ReadRegDWORD $0 HKCU "${REGKEY}" "MarketPayload"
+  ${If} $0 != 1
+  ${AndIf} $LegacyFound == 1
+    ReadRegDWORD $0 HKCU "${LEGACY_REGKEY}" "MarketPayload"
+  ${EndIf}
   StrCmp $0 1 0 market_kept
   System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\marketplace.json") i.r0'
   IntOp $0 $0 & 0x410
@@ -430,7 +514,14 @@ Section "Uninstall"
   market_kept:
   Delete "$INSTDIR\uninstall.exe"
   Call un.RemoveIntegration
-  DeleteRegKey HKCU "${REGKEY}"
+  ReadRegStr $0 HKCU "${REGKEY}" "InstallLocation"
+  ${If} $0 == "$INSTDIR"
+    DeleteRegKey HKCU "${REGKEY}"
+  ${EndIf}
+  ReadRegStr $0 HKCU "${LEGACY_REGKEY}" "InstallLocation"
+  ${If} $0 == "$INSTDIR"
+    DeleteRegKey HKCU "${LEGACY_REGKEY}"
+  ${EndIf}
   ; Unknown files outside data always remain.
   RMDir "$INSTDIR"
   SetAutoClose true

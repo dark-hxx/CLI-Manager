@@ -6,7 +6,7 @@ use super::{
     log::{Log, Progress, Tone, Usage, task_id},
     models::{Model, model_label},
     picture::{self, Picture},
-    screen::{self, Engine, Screen, re},
+    screen::{self, Asking, Back, Engine, Screen, WriteIn, re},
     step::{self, Diff, Patch, Step, describe},
     text::{clean, millis, plain, readable, string, tagged, tail},
 };
@@ -43,6 +43,16 @@ static MODEL: LazyLock<Regex> = LazyLock::new(|| {
 static EFFORT: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Set effort level to (\w+)\b"));
 static MODE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?i)^[⏵⏸]+\s*((?:manual mode|accept edits|plan mode|auto mode|bypass permissions) on)\b")
+});
+/// AskUserQuestion 与审批菜单里的行内手动填写项。
+static FREEFORM: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"(?i)^(?:type something(?:\s+else)?(?:\.{1,3}|…)?|type here to tell claude\b.*|tell claude what to do (?:differently|instead)\.?|type your (?:own )?answer(?:\.{1,3}|…)?|write-in(?:\.{1,3}|…)?|other(?:\.{1,3}|…)?|自定义输入|手动输入|手动填写|自己填写|输入其他内容)$",
+    )
+});
+/// 独立的手动输入提示行（没有编号选项时）。
+static ANSWER_BOX: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"(?i)^(?:type here to tell claude\b.*|your answer:?|type your answer(?:\s*\([^)]*\))?\.?)$")
 });
 
 pub(super) struct Claude;
@@ -92,7 +102,52 @@ impl Cli for Claude {
     }
 
     fn screen(&self, lines: &[String], cursor: usize) -> Screen {
-        let frame = screen::frame(lines, cursor);
+        let mut frame = screen::frame(lines, cursor);
+        if let Some(menu) = &mut frame.menu {
+            for choice in &mut menu.choices {
+                if FREEFORM.is_match(choice.label.trim()) {
+                    choice.write_in = Some(WriteIn::Inline);
+                    choice.checked = None;
+                }
+            }
+            if menu
+                .choices
+                .get(menu.selected)
+                .is_some_and(|choice| choice.write_in == Some(WriteIn::Inline))
+            {
+                let menu = frame.menu.take().expect("menu checked");
+                frame.asking = Some(Asking {
+                    context: menu.context,
+                    title: menu.title,
+                    back: Back::Move(menu.selected > 0),
+                });
+            }
+        } else if !frame.empty(&INPUT, &FOOTER) {
+            if !frame
+                .shown
+                .iter()
+                .take(4)
+                .any(|s| screen::INPUT_FOOTER.is_match(s) || screen::is_busy(s))
+                && frame.shown.iter().take(3).any(|s| screen::HINT.is_match(s))
+                && let Some(anchor) = lines.iter().rposition(|line| {
+                    let text = screen::unbox(line).1;
+                    !screen::OPTION.is_match(text) && ANSWER_BOX.is_match(text)
+                })
+            {
+                let (context, title, has_options) = screen::asking_prompt(lines, anchor);
+                frame.asking = Some(Asking {
+                    context,
+                    title,
+                    back: if has_options {
+                        Back::Escape
+                    } else {
+                        Back::Cancel
+                    },
+                });
+            } else {
+                frame.confirm = screen::confirm(lines);
+            }
+        }
         let ready = frame.empty(&INPUT, &FOOTER);
         let mode = frame
             .shown
@@ -397,12 +452,12 @@ fn record(log: &mut Log, session: &str, row: &Value) {
             let text = readable(&a["prompt"]);
             let mut pictures = step::pictures(&a["prompt"]);
             number(&mut pictures, &a["imagePasteIds"], &text);
+            let human = a["origin"]["kind"].as_str().is_none_or(|k| k == "human");
             match (string(&a["commandMode"]), typed(&text)) {
                 ("task-notification", Typed::Task(text)) => log.mark(at, Tone::Task, &text),
-                ("prompt", Typed::Prompt(text))
-                    if a["origin"]["kind"].as_str().is_none_or(|k| k == "human") =>
-                {
-                    log.prompt(at, &text, pictures, true)
+                ("prompt", Typed::Prompt(text)) if human => log.prompt(at, &text, pictures, true),
+                ("prompt", Typed::Hidden) if human && !pictures.is_empty() => {
+                    log.prompt(at, "", pictures, true)
                 }
                 _ => {}
             }
@@ -568,6 +623,9 @@ fn reply(log: &mut Log, at: Option<i64>, row: &Value) {
     .sum();
     if used > 0 {
         log.usage = Some(Usage { used, window: None });
+    }
+    if let Some(out) = message["usage"]["output_tokens"].as_u64() {
+        log.note_output(at, message["id"].as_str(), out);
     }
     if let Some(effort) = ["effort", "perTurnEffort"]
         .iter()

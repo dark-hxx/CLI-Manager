@@ -43,7 +43,7 @@ use std::io::Write;
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 #[test]
-fn desktop_trusts_published_manifest_without_local_keys() -> Result<()> {
+fn the_former_official_key_matches_what_was_published() -> Result<()> {
     // Public Tap Code 0.10.0 Windows manifest, preserved byte-for-byte across checkouts.
     let proof: serde_json::Value = serde_json::from_str(include_str!("tests/official.json"))?;
     let mut raw = STANDARD.decode(proof["payload"].as_str().unwrap())?;
@@ -52,10 +52,11 @@ fn desktop_trusts_published_manifest_without_local_keys() -> Result<()> {
         dir.path().join(SIGNATURE),
         serde_json::to_vec(&json!({"signature": proof["signature"]}))?,
     )?;
-    let key = crate::plugins::official_key()?;
+    // The key it was signed with has since been replaced; only the constant remembers it.
+    let key = crate::plugins::trust::parse_key(crate::plugins::trust::RETIRED_OFFICIAL)?;
     let trust = Trust {
         official: Some(&key),
-        local: None,
+        ..Default::default()
     };
     assert_eq!(
         check_signature(dir.path(), &raw, Kind::Native, trust)?,
@@ -72,8 +73,9 @@ fn unpack(path: &Path, dir: &Path, official: Option<&Key>) -> Result<Manifest> {
         dir,
         Trust {
             official,
-            local: None,
+            ..Default::default()
         },
+        None,
     )
     .map(|v| v.0)
 }
@@ -83,7 +85,7 @@ fn verify(dir: &Path, official: Option<&Key>) -> Result<Manifest> {
         dir,
         Trust {
             official,
-            local: None,
+            ..Default::default()
         },
     )
     .map(|v| v.0)

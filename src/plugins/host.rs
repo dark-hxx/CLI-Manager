@@ -24,6 +24,7 @@ pub(crate) struct Host {
     pub(super) store: Store,
     pub(super) source: super::MarketSource,
     pub(super) policy: super::store::Policy,
+    pub(super) community: super::store::Policy,
     pub(super) signer_policies: HashMap<super::trust::Key, super::store::Policy>,
     pub(super) registry: Registry,
     running: HashMap<String, Process>,
@@ -34,10 +35,12 @@ pub(crate) struct Host {
 
 impl Host {
     pub fn open() -> Result<Self> {
-        Self::load(Store::new(
-            &crate::model::data_dir()?,
-            Some(super::official_key()?),
-        ))
+        let mut store = Store::new(&crate::model::data_dir()?, Some(super::official_key()?));
+        store.community = super::community_key()?;
+        store.retired = super::trust::parse_key(super::trust::RETIRED_OFFICIAL)
+            .ok()
+            .filter(|key| store.trusted.as_ref() != Some(key));
+        Self::load(store)
     }
     pub(super) fn load(mut store: Store) -> Result<Self> {
         store.local = store.load_trust()?;
@@ -46,6 +49,7 @@ impl Host {
             registry: store.load()?,
             source: store.selected_source().unwrap_or_default(),
             policy: store.read_policy(None),
+            community: store.community_policy(),
             signer_policies: store.signer_policies(),
             store,
             running: HashMap::new(),
@@ -59,18 +63,25 @@ impl Host {
         origin: super::trust::Origin,
         policy: super::store::Policy,
     ) {
-        if let super::trust::Origin::User(key) = origin {
-            self.signer_policies.insert(key, policy);
-        } else {
-            self.policy = policy;
+        match origin {
+            super::trust::Origin::User(key) => {
+                self.signer_policies.insert(key, policy);
+            }
+            super::trust::Origin::Community => self.community = policy,
+            _ => self.policy = policy,
         }
-        self.running.retain(|id, _| {
-            self.registry.find(id).is_ok_and(|r| {
-                super::store::for_signer(&self.policy, &self.signer_policies, r.origin)
-                    .allow(&r.manifest)
-                    .is_ok()
+        let withdrawn: Vec<_> = self
+            .running
+            .keys()
+            .filter(|id| {
+                !self
+                    .registry
+                    .find(id)
+                    .is_ok_and(|r| self.policy_for(r.origin).allow(&r.manifest).is_ok())
             })
-        });
+            .cloned()
+            .collect();
+        self.running.retain(|id, _| !withdrawn.contains(id));
         self.sampler = None;
         self.usage.clear();
     }
@@ -588,6 +599,13 @@ impl Host {
                                 let storage = self.store.storage(id)?;
                                 super::runtime::component::run(&exe, &storage, action, reply)
                             })();
+                            if let Err(err) = &outcome
+                                && let Some(progress) = &exchange.progress
+                            {
+                                progress.set_outcome(super::exchange::OpOutcome::Failed(
+                                    err.to_string(),
+                                ));
+                            }
                             process.invoke(
                                 "componentResult",
                                 serde_json::json!({"error":outcome.err().map(|e|e.to_string())}),

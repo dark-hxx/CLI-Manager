@@ -208,19 +208,10 @@ fn quote(path: &Path, shell: Tool) -> Result<String, Issue> {
     let posix = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     match shell {
         Tool::Codex => Ok(raw.to_owned()),
-        Tool::Wsl => {
-            let bytes = raw.as_bytes();
-            if bytes.len() < 3
-                || !bytes[0].is_ascii_alphabetic()
-                || bytes[1] != b':'
-                || !matches!(bytes[2], b'/' | b'\\')
-            {
-                return Err(Issue::Path);
-            }
-            let drive = (bytes[0] as char).to_ascii_lowercase();
-            let tail = raw[3..].trim_start_matches(['/', '\\']).replace('\\', "/");
-            Ok(posix(format!("/mnt/{drive}/{tail}").trim_end_matches('/')))
-        }
+        Tool::Wsl => crate::wsl::drive_to_linux(path)
+            .as_deref()
+            .map(posix)
+            .ok_or(Issue::Path),
         Tool::Cmd if raw.contains(['%', '!']) => Err(Issue::Path),
         Tool::Cmd => Ok(format!("\"{raw}\"")),
         Tool::GitBash | Tool::Zsh | Tool::Bash | Tool::Sh => Ok(posix(raw)),
@@ -271,7 +262,7 @@ impl Workspace {
                 .filter(|path| self.chat_attach(id, path))
                 .count();
             if added < paths.len() {
-                self.show(Issue::Path.message(self.lang()), cx);
+                self.show(self.chat_attachment_issue(id), cx);
             }
             cx.notify();
             return;
@@ -299,12 +290,19 @@ impl Workspace {
                 };
                 tab.paste.busy = false;
                 match result {
-                    Ok(mut batch) => {
-                        let paths: Vec<_> = batch.paths.iter().map(|p| p.to_path_buf()).collect();
-                        // 图片由 CLI 稍后读取，标签关闭时才清理。
-                        tab.paste.attachments.append(&mut batch.paths);
-                        if !paths.iter().all(|path| ui.chat_attach(id, path)) {
-                            ui.show(Issue::Path.message(ui.lang()), cx);
+                    Ok(batch) => {
+                        // 只延长成功插入的临时图片的生命周期，未引用的立即释放。
+                        let count = batch.paths.len();
+                        let attached: Vec<_> = batch
+                            .paths
+                            .into_iter()
+                            .filter(|path| ui.chat_attach(id, path))
+                            .collect();
+                        if attached.len() < count {
+                            ui.show(ui.chat_attachment_issue(id), cx);
+                        }
+                        if let Some(tab) = ui.tabs.iter_mut().find(|tab| tab.id == id) {
+                            tab.paste.attachments.extend(attached);
                         }
                     }
                     Err(issue) => ui.show(issue.message(ui.lang()), cx),

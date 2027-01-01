@@ -1,4 +1,5 @@
 //! 标签只显示会话标题；运行时信息放在悬浮提示中，操作按右击的标签 ID 分发。
+mod auto_title;
 mod close;
 mod hover;
 pub(crate) use hover::Hover;
@@ -123,6 +124,11 @@ impl Workspace {
     pub(crate) fn tab_title(&self, tab: &Tab) -> String {
         tab.title
             .clone()
+            .or_else(|| {
+                (self.prefs.appearance.terminal.auto_tab_title && !tab.is_plugin())
+                    .then(|| tab.auto_title.clone())
+                    .flatten()
+            })
             .or_else(|| tab.is_plugin().then(|| tab.shell_label.clone()))
             .or_else(|| self.prefs.project(tab.project).map(|p| p.name.clone()))
             .unwrap_or_else(|| self.prefs.tool_label(tab.tool).to_owned())
@@ -240,10 +246,11 @@ impl Workspace {
                     cx.listener(move |ui, inside, _, cx| ui.hover_tab(id, *inside, false, top, cx)),
                 )
             })
+            .relative()
             .flex_none()
             .h(px(28.))
             .min_w(px(92.))
-            .max_w(px(180.))
+            .max_w(px(if active { 220. } else { 196. }))
             .px(px(9.))
             .gap(px(5.))
             .rounded(px(8.))
@@ -279,7 +286,11 @@ impl Workspace {
                     .rounded_full()
                     .justify_center()
                     .when(!active, |el| {
-                        el.invisible().group_hover("terminal-tab", |s| s.visible())
+                        el.absolute()
+                            .right(px(5.))
+                            .bg(rgb(hover))
+                            .invisible()
+                            .group_hover("terminal-tab", |s| s.visible())
                     })
                     .hover(move |s| s.bg(rgb(mix(bg, fg, 20))))
                     .child(p.status(symbols::X, 13., mix(bg, fg, 65)))

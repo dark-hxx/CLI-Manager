@@ -38,7 +38,7 @@ pub(super) fn repair(bytes: &[u8], source: &[u8], exe: &Path, file: &Path) -> Re
             && let Some(key) = header(trimmed)
             && owned.contains(&key)
         {
-            let name = format!("fardock_review_{i}");
+            let name = format!("cli_manager_review_{i}");
             candidates.push((i, key, name.clone(), probe.len()));
             probe.push_str(&format!("[{name}]\n"));
         } else {

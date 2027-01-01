@@ -61,7 +61,46 @@ Function .onInit
   !insertmacro Flag "UPDATE" $Update
   !insertmacro Flag "NS" $NoLinks
   !insertmacro Flag "R" $RunAfter
+  StrCpy $LegacyFound 0
+  StrCpy $LegacyDir ""
+  ReadRegStr $LegacyDir HKCU "${LEGACY_REGKEY}" "InstallLocation"
+  ${If} $LegacyDir == ""
+    ReadRegStr $0 HKCU "${LEGACY_REGKEY}" "DisplayName"
+    ${If} $0 != ""
+      MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
+  ${If} $LegacyDir != ""
+    StrCpy $LegacyFound 1
+    ReadRegStr $0 HKCU "${LEGACY_REGKEY}" "DisplayVersion"
+    ${If} $0 == ""
+      MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
   ReadRegStr $ExistingDir HKCU "${REGKEY}" "InstallLocation"
+  ${If} $ExistingDir == ""
+    ReadRegStr $0 HKCU "${REGKEY}" "DisplayName"
+    ${If} $0 != ""
+      MessageBox MB_ICONSTOP|MB_OK "$(Conflict)" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${EndIf}
+  ${If} $ExistingDir != ""
+  ${AndIf} $LegacyFound == 1
+  ${AndIf} $ExistingDir != $LegacyDir
+    MessageBox MB_ICONSTOP|MB_OK "$(MultipleInstalls)" /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  ${If} $ExistingDir == ""
+  ${AndIf} $LegacyFound == 1
+    StrCpy $ExistingDir $LegacyDir
+  ${EndIf}
   ${If} $ExistingDir != ""
     ${If} $INSTDIR != ""
     ${AndIf} $INSTDIR != $ExistingDir
@@ -70,7 +109,14 @@ Function .onInit
       Abort
     ${EndIf}
     StrCpy $INSTDIR $ExistingDir
-    ReadRegStr $InstalledVersion HKCU "${REGKEY}" "DisplayVersion"
+    ${If} $LegacyFound == 1
+      ReadRegStr $InstalledVersion HKCU "${REGKEY}" "DisplayVersion"
+      ${If} $InstalledVersion == ""
+        ReadRegStr $InstalledVersion HKCU "${LEGACY_REGKEY}" "DisplayVersion"
+      ${EndIf}
+    ${Else}
+      ReadRegStr $InstalledVersion HKCU "${REGKEY}" "DisplayVersion"
+    ${EndIf}
     ${VersionCompare} "${VERSION}" "$InstalledVersion" $Comparison
     ${If} $Comparison == 2
       ${If} ${Silent}
@@ -171,6 +217,8 @@ Function RemovePrevious
   IfErrors failed
   StrCmp $0 0 0 failed
   ReadRegStr $1 HKCU "${REGKEY}" "InstallLocation"
+  StrCmp $1 "" 0 failed
+  ReadRegStr $1 HKCU "${LEGACY_REGKEY}" "InstallLocation"
   StrCmp $1 "" 0 failed
   ClearErrors
   Return

@@ -305,7 +305,18 @@ pub(crate) fn offline() -> Result<SocketAddrV4> {
     let image = managed_image(&root, &root.join("current").join(SERVER))
         .context("未发现受管内核 / Managed Core not found")?;
     service::image(&image)?;
-    validate_listener(configured(&read_env(&path)?.unwrap_or_default())?)
+    // A saved tunnel can be offline. It is not authority to bind that address.
+    saved_listener(read_env(&path)?.as_deref().unwrap_or_default())
+}
+
+fn saved_listener(text: &str) -> Result<SocketAddrV4> {
+    let saved = configured(text)?;
+    let ip = *saved.ip();
+    ensure!(
+        saved.port() != 0 && (ip == Ipv4Addr::LOCALHOST || ip.is_private() || shared_range(ip)),
+        "监听地址不受支持 / Unsupported listener"
+    );
+    Ok(saved)
 }
 
 impl Operation {

@@ -51,7 +51,9 @@ fn isolated_service_cycle() -> Result<()> {
     };
     let path = roaming.join("tap-code/server.env");
     let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
-    fs::write(&path, format!("TAP_CODE_LISTEN={addr}\r\n"))?;
+    // An unavailable tunnel is only the old setting. Never actually bind it.
+    let saved = SocketAddrV4::new(Ipv4Addr::new(100, 96, 10, 20), addr.port());
+    fs::write(&path, format!("# preserved\r\nTAP_CODE_LISTEN={saved}\r\n"))?;
     let expected = addr.to_string().parse()?;
     let run = |action: &str, ticket: Ticket| -> Result<()> {
         let system = std::env::var_os("SystemRoot").context("No Windows")?;
@@ -91,7 +93,11 @@ fn isolated_service_cycle() -> Result<()> {
         ensure!(proc.wait()?.success(), "Failed independent service entry");
         Ok(())
     };
-    run("component.start", Ticket::start(expected))?;
+    run("component.listen", Ticket::start(saved, expected))?;
+    assert_eq!(
+        fs::read_to_string(&path)?,
+        format!("# preserved\r\nTAP_CODE_LISTEN={addr}\r\n")
+    );
     sleep(Duration::from_millis(550));
     let core = discover_at(&root).context("Core did not survive worker exit")?;
     ensure!(
@@ -260,14 +266,20 @@ fn service_launch_child() -> Result<()> {
         "Wrong fixture"
     );
     let path = dir.join("roaming/tap-code/server.env");
-    ensure!(
-        configured(&fs::read_to_string(&path)?)?.ip().is_loopback(),
-        "Non-local address"
-    );
     let root = dir.join("local").join("tap-code");
     let mut data = Vec::new();
     std::io::stdin().take(1025).read_to_end(&mut data)?;
     let frame: crate::sdk::component::Request<Ticket> = serde_json::from_slice(&data)?;
+    let current = configured(&fs::read_to_string(&path)?)?;
+    ensure!(
+        frame.request.expected.ip() == &Ipv4Addr::LOCALHOST
+            && (current.ip() == &Ipv4Addr::LOCALHOST
+                || (frame.action == "component.listen"
+                    && frame.request.previous.is_none()
+                    && frame.request.change_from == Some(current)
+                    && *current.ip() == Ipv4Addr::new(100, 96, 10, 20))),
+        "Non-local test destination"
+    );
     if frame.action == "fixture.activation.failure" {
         let err = frame
             .request
@@ -316,6 +328,52 @@ fn service_launch_child() -> Result<()> {
             && check_impact(&c.get("/sessions")?)? == check_impact(&rows)?,
         "Session lost after rollback"
     );
+    Ok(())
+}
+
+#[test]
+fn cold_change_pins_saved_address_and_port_and_rolls_back_without_retry() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().to_owned();
+    let env_path = root.join("server.env");
+    let old = "# local\r\nTAP_CODE_LISTEN=100.96.10.20:3012\r\nX=keep\r\n";
+    let saved = saved_listener(old)?;
+    let expected = "127.0.0.1:3012".parse()?;
+    let ticket = Ticket::start(saved, expected);
+    assert!(
+        ticket
+            .start_backup(Some(old.replace("10.20", "10.21")))
+            .is_err()
+    );
+    assert!(
+        Ticket::start(saved, "127.0.0.1:3013".parse()?)
+            .start_backup(Some(old.into()))
+            .is_err()
+    );
+    assert!(
+        Ticket::start(saved, saved)
+            .start_backup(Some(old.into()))?
+            .is_none()
+    );
+    let backup = ticket.start_backup(Some(old.into()))?.unwrap();
+    assert_eq!(backup.next, old.replace("100.96.10.20", "127.0.0.1"));
+    fs::write(&env_path, &backup.next)?;
+    let mut op = Operation {
+        root,
+        env_path: env_path.clone(),
+        before: None,
+        expected,
+        backup: Some(backup),
+        live: vec![],
+        stop: false,
+        recovering: false,
+        applied: true,
+    };
+    assert!(op.complete(None, Some("failed".into())).is_err());
+    assert!(!op.recovering);
+    assert_eq!(fs::read_to_string(env_path)?, old);
+    let busy = std::net::TcpListener::bind("127.0.0.1:0")?;
+    assert!(check_start_port(busy.local_addr()?.to_string().parse()?).is_err());
     Ok(())
 }
 

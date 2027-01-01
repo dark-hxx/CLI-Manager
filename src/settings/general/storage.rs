@@ -1,4 +1,4 @@
-//! A point-in-time view of FarDock files, never a recursive disk scan.
+//! A point-in-time view of CLI-Manager files, never a recursive disk scan.
 use super::*;
 use crate::workspace::Page;
 use gpui::ClipboardItem;
@@ -28,17 +28,16 @@ impl Snapshot {
             .and_then(|p| p.parent().map(Path::to_owned));
         let default_dir = crate::model::default_data_dir().ok();
         let legacy = dirs::data_local_dir()
-            .filter(|_| std::env::var_os("FARDOCK_HOME").is_none())
+            .filter(|_| crate::model::storage_override().is_none())
             .and_then(|dir| {
-                [
-                    dir.join("CLI-Manager/workspace.json"),
-                    dir.join("FarDock/workspace.json"),
-                ]
-                .into_iter()
-                .find(|p| {
-                    p.parent() != directory.as_deref()
-                        && crate::local_fs::local_drive_metadata(p).is_some_and(|m| m.is_file())
-                })
+                ["CLI-Manager", "FarDock"]
+                    .into_iter()
+                    .map(|folder| dir.join(folder).join("workspace.json"))
+                    .find(|path| {
+                        path.parent() != directory.as_deref()
+                            && crate::local_fs::local_drive_metadata(path)
+                                .is_some_and(|m| m.is_file())
+                    })
             });
         let usage = directory
             .as_deref()
@@ -84,8 +83,9 @@ impl Usage {
         }
         let timestamp = name
             .strip_prefix("CLI-Manager-")
-            .or_else(|| name.strip_prefix("FarDock-"))?
-            .strip_suffix(".fardock")?;
+            .and_then(|suffix| suffix.strip_suffix(".climanager"))
+            .or_else(|| name.strip_suffix(".fardock")?.strip_prefix("CLI-Manager-"))
+            .or_else(|| name.strip_suffix(".fardock")?.strip_prefix("FarDock-"))?;
         (timestamp.len() == 22
             && timestamp.bytes().enumerate().all(|(i, b)| match i {
                 8 | 15 => b == b'-',
@@ -353,14 +353,24 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn manual_backup_names_accept_both_product_names() {
+    fn manual_backup_names_accept_product_name() {
         let mut usage = Usage::default();
+        let name = "CLI-Manager-20261217-013000-099009.climanager";
+        usage.category(name).unwrap().files += 1;
+        assert!(usage.category("CLI-Manager-other.climanager").is_none());
+        assert!(
+            usage
+                .category("FarDock-20261217-013000-099009.climanager")
+                .is_none()
+        );
         for prefix in ["CLI-Manager", "FarDock"] {
-            let name = format!("{prefix}-20261217-013000-099009.fardock");
-            usage.category(&name).unwrap().files += 1;
-            assert!(usage.category(&format!("{prefix}-other.fardock")).is_none());
+            assert!(
+                usage
+                    .category(&format!("{prefix}-20261217-013000-099009.fardock"))
+                    .is_some()
+            );
         }
-        assert_eq!(usage.manual.files, 2);
+        assert_eq!(usage.manual.files, 1);
     }
 
     #[test]
@@ -371,12 +381,12 @@ mod tests {
             ("workspace.json", 1024),
             ("workspace.v6.json", 22),
             ("workspace.before-restore-aB3Zx9.json", 8),
-            ("FarDock-20261215-013000-099009.fardock", 77),
+            ("CLI-Manager-20261215-013000-099009.climanager", 77),
             ("workspace.lock", 10),
             ("workspace.vtmp.json", 10),
             ("workspace.before-restore-.json", 10),
-            ("FarDock-other.fardock", 10),
-            ("example.fardock", 10),
+            ("CLI-Manager-other.climanager", 10),
+            ("example.climanager", 10),
         ] {
             fs::write(dir.join(name), vec![0; size])?;
         }

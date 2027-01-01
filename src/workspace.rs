@@ -87,6 +87,8 @@ pub struct Tab {
     signature: Vec<u8>,
     pub shell_label: String,
     pub title: Option<String>,
+    pub(crate) auto_title: Option<String>,
+    pub(crate) auto_title_session: Option<String>,
     pub project: u64,
     pub provider: Option<String>,
     pub tool: Tool,
@@ -106,6 +108,10 @@ impl Tab {
 
     pub(crate) fn is_remote(&self) -> bool {
         self.remote.is_some()
+    }
+
+    pub(crate) fn source(&self) -> Option<&crate::subagents::Source> {
+        self.source.as_ref()
     }
 
     pub fn live(&self) -> bool {
@@ -262,6 +268,7 @@ pub struct Workspace {
     pub preedit: String,
     pub(crate) commands: Option<crate::input::Commands>,
     pub(crate) viewing: Option<crate::conversation::Viewing>,
+    pub(crate) mermaid_zoom: Option<crate::conversation::MermaidZoom>,
     pub(crate) held_enter: Option<crate::input::HeldEnter>,
     pub find: Option<crate::find::Find>,
     pub cursor: Option<Bounds<Pixels>>,
@@ -415,6 +422,7 @@ impl Workspace {
             preedit: String::new(),
             commands: None,
             viewing: None,
+            mermaid_zoom: None,
             held_enter: None,
             find: None,
             selecting: None,
@@ -519,12 +527,15 @@ impl Workspace {
         self.show(self.t("正在保存…", "Saving…"), cx);
     }
     pub fn show(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_for(msg, Duration::from_secs(5), cx);
+    }
+    pub fn show_for(&mut self, msg: impl Into<String>, duration: Duration, cx: &mut Context<Self>) {
         self.message = Some(msg.into());
         self.notice += 1;
         let key = self.notice;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
+            cx.background_executor().timer(duration).await;
             let _ = this.update(cx, |ui, cx| {
                 if key == ui.notice {
                     ui.message = None;
@@ -577,7 +588,13 @@ impl Workspace {
                 self.refresh_file_git(cx);
             }
             Some(Panel::Git) => self.load_git(cx),
-            Some(Panel::Providers | Panel::Stats) | None => self.git = Default::default(),
+            Some(Panel::Providers | Panel::Stats) | None => {
+                if self.chat_footer_needs_git() {
+                    self.refresh_file_git(cx);
+                } else {
+                    self.git = Default::default();
+                }
+            }
         }
     }
     pub(crate) fn current(&self) -> Option<&crate::layout::Workspan> {
@@ -667,8 +684,7 @@ impl Workspace {
         self.preedit.clear();
         self.find = None;
         self.menu = None;
-        self.plugins.surface_epoch += 1;
-        self.plugins.popup = None;
+        self.plugins.stash_or_clear_popup();
         self.tree_edit = None;
         self.rename_group = None;
         self.tree_drop = None;
@@ -1021,6 +1037,8 @@ impl Workspace {
             signature: Vec::new(),
             shell_label: String::new(),
             title: None,
+            auto_title: None,
+            auto_title_session: None,
             project,
             provider: None,
             resumed,
@@ -1244,6 +1262,8 @@ impl Workspace {
         self.agents.close(previous);
         self.templates.drop_tab(previous);
         tab.id = id;
+        tab.auto_title = None;
+        tab.auto_title_session = None;
         tab.paste = Default::default();
         tab.preview = Default::default();
         tab.chat = Default::default();
@@ -1467,7 +1487,9 @@ impl Workspace {
                         if reveal {
                             ui.reveal_focused_tab();
                         }
-                        let same_source = agent_root == ui.agent_root(id, tool)
+                        let current_root = ui.agent_root(id, tool);
+                        let same_source = (agent_root == current_root
+                            || (wsl && agent_root.is_none()))
                             && launch_home.as_deref() == ui.prefs.session_sources.home(tool);
                         if let Some(mut channel) = bridge {
                             channel.native_transcript &= same_source;
@@ -1483,7 +1505,10 @@ impl Workspace {
             }) else {
                 return;
             };
-            let _ = this.update(cx, |ui, cx| ui.follow_session(id, rx, cx));
+            let _ = this.update(cx, |ui, cx| {
+                ui.follow_session(id, rx, cx);
+                ui.watch_auto_title(id, cx);
+            });
         })
         .detach();
     }

@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn paths_map_between_windows_and_linux_without_guessing() {
+    crate::wsl::mounts::fixture();
     for (raw, distro, dir) in [
         (
             r"\\wsl.localhost\Ubuntu-24.04\home\a",
@@ -51,6 +52,7 @@ fn paths_map_between_windows_and_linux_without_guessing() {
 
 #[test]
 fn a_place_refuses_files_from_another_distribution() {
+    crate::wsl::mounts::fixture();
     let place = Place::of(Path::new(r"\\wsl$\Debian\srv\app")).unwrap();
     assert_eq!(
         place.translate(Path::new(r"C:\Temp\a.json")).unwrap(),
@@ -147,10 +149,45 @@ fn login_script_restores_launch_values_after_the_user_profile_changes_them() {
         String::from_utf8_lossy(&out.bytes),
         r#"here|launch value|yes|two words|$HOME|q"q r|"#
     );
-    let command = login_command(&[], "fardock-missing-cli", &[]);
+    let command = login_command(&[], "cli-manager-missing-cli", &[]);
     let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
     let out = script(&args, b"", &env, home.path()).unwrap();
     assert_eq!(out.code, Some(127));
+}
+
+#[test]
+fn login_script_preserves_wslenv_and_agent_channel_after_profile_overwrites() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".bash_profile"),
+        "export WSLENV=OTHER CLI_MANAGER_AGENT_CHANNEL=stale\n",
+    )
+    .unwrap();
+    let names = [
+        "WSLENV".to_owned(),
+        "CLI_MANAGER_AGENT_CHANNEL".to_owned(),
+        "COLORTERM".to_owned(),
+    ];
+    let args = [
+        "-c",
+        r#"printf '%s|%s' "$WSLENV" "$CLI_MANAGER_AGENT_CHANNEL""#,
+    ]
+    .map(str::to_owned);
+    let command = login_command(&names, "sh", &args);
+    let args: Vec<&str> = command[1..].iter().map(String::as_str).collect();
+    let env = [
+        ("WSLENV", "CLI_MANAGER_AGENT_CHANNEL:COLORTERM"),
+        ("CLI_MANAGER_AGENT_CHANNEL", "cli-manager-agent-test1234"),
+        ("COLORTERM", "truecolor"),
+        ("SHELL", "/usr/bin/bash"),
+    ];
+    let Some(out) = script(&args, b"", &env, home.path()) else {
+        return;
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&out.bytes),
+        "CLI_MANAGER_AGENT_CHANNEL:COLORTERM|cli-manager-agent-test1234"
+    );
 }
 
 #[test]
@@ -200,7 +237,7 @@ fn record_listing_skips_internal_folders_and_keeps_time_order() {
         .unwrap()
         .set_modified(newest)
         .unwrap();
-    let list = |dir: &str| script(&["-c", FIND, "fardock", dir, "5"], b"", &[], tmp.path());
+    let list = |dir: &str| script(&["-c", FIND, "cli-manager", dir, "5"], b"", &[], tmp.path());
     let Some(out) = list("records") else { return };
     let root = to_unc("Ubuntu", "/home/test/records").unwrap();
     let (found, partial) = records(&root, out, 4096).unwrap();
@@ -211,6 +248,13 @@ fn record_listing_skips_internal_folders_and_keeps_time_order() {
         [root.join(r"a\b\two.jsonl"), root.join(r"a\one.jsonl")]
     );
     assert_eq!((found[0].modified, found[0].size), (newest, 13));
+    let named = script(&["-c", FIND, "cli-manager", "records", "5", "*two.jsonl"], b"", &[], tmp.path())
+        .unwrap();
+    let (named_found, _) = records(&root, named, 4096).unwrap();
+    assert_eq!(
+        named_found.iter().map(|i| i.path.clone()).collect::<Vec<_>>(),
+        [root.join(r"a\b\two.jsonl")]
+    );
     // 目录还没有创建不是错误，其他失败不能当作空目录。
     let missing = records(&root, list("missing").unwrap(), 4096).unwrap();
     assert!(missing.0.is_empty() && !missing.1);
@@ -232,7 +276,7 @@ fn folder_listing_keeps_kinds_and_never_reports_failure_as_empty() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("a b/deep")).unwrap();
     std::fs::write(tmp.path().join("a b/文件.txt"), "x").unwrap();
-    let list = |dir: &str| script(&["-c", LIST, "fardock", dir], b"", &[], tmp.path());
+    let list = |dir: &str| script(&["-c", LIST, "cli-manager", dir], b"", &[], tmp.path());
     let Some(out) = list("a b") else { return };
     let (mut items, partial) = listed(out, 4096).unwrap();
     items.sort();
@@ -251,6 +295,7 @@ fn folder_listing_keeps_kinds_and_never_reports_failure_as_empty() {
 
 #[test]
 fn project_input_accepts_linux_paths_only_as_wsl() {
+    crate::wsl::mounts::fixture();
     assert!(linux_input(Path::new("/home/test/app")));
     for path in ["//server/share", r"D:\work", "home/test", "/a/../b"] {
         assert!(!linux_input(Path::new(path)), "{path}");
@@ -263,6 +308,7 @@ fn project_input_accepts_linux_paths_only_as_wsl() {
 
 #[test]
 fn record_directories_follow_the_distribution_that_wrote_them() {
+    crate::wsl::mounts::fixture();
     let file = to_unc("Ubuntu", "/home/test/.codex/sessions/a.jsonl").unwrap();
     let dir = |file: &Path, dir: &str| record_dir(file, dir.into());
     assert_eq!(
@@ -272,4 +318,122 @@ fn record_directories_follow_the_distribution_that_wrote_them() {
     assert_eq!(dir(&file, "/mnt/d/app"), Path::new(r"D:\app"));
     let local = Path::new(r"C:\Users\test\a.jsonl");
     assert_eq!(dir(local, "/home/test"), Path::new("/home/test"));
+}
+
+#[cfg(windows)]
+struct WslTemp {
+    place: Place,
+    path: String,
+}
+
+#[cfg(windows)]
+impl WslTemp {
+    fn create(distro: &str) -> Option<Self> {
+        let place = Place {
+            distro: Some(distro.to_owned()),
+            dir: "/tmp".into(),
+        };
+        let output = place
+            .run(
+                &["/usr/bin/mktemp", "-d", "/tmp/fardock-wsl-safety.XXXXXX"],
+                b"",
+                512,
+            )
+            .ok()?;
+        if output.code != Some(0) {
+            return None;
+        }
+        let path = String::from_utf8(output.bytes).ok()?.trim().to_owned();
+        (path.starts_with("/tmp/fardock-wsl-safety.") && !path.contains(char::is_control))
+            .then_some(Self { place, path })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WslTemp {
+    fn drop(&mut self) {
+        let _ = self
+            .place
+            .run(&["/usr/bin/rm", "-rf", "--", &self.path], b"", 64);
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+#[ignore = "requires a registered Linux WSL distribution; run manually on Windows"]
+fn wsl_archive_primitives_stream_restore_without_clobbering_or_following_links()
+-> std::io::Result<()> {
+    use sha1::{Digest, Sha1};
+
+    let distro = crate::settings::native::wsl::list()
+        .into_iter()
+        .find(|name| !name.to_ascii_lowercase().starts_with("docker"))
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    let temp = WslTemp::create(&distro).ok_or(std::io::ErrorKind::NotFound)?;
+    let path = format!("{}/session.jsonl", temp.path);
+    let original = b"original session bytes\n";
+    temp.place.replace(&path, None, original)?;
+    let stamp = temp
+        .place
+        .fingerprint(&path)?
+        .ok_or(std::io::ErrorKind::NotFound)?;
+
+    temp.place.replace(&path, Some(original), b"changed")?;
+    assert!(temp.place.remove_file_if_unchanged(&path, &stamp).is_err());
+    assert_eq!(
+        temp.place.read(&path, 1024)?.as_deref(),
+        Some(b"changed".as_slice())
+    );
+
+    let changed = b"changed";
+    let digest: [u8; 20] = Sha1::digest(changed).into();
+    temp.place
+        .create_file_from_reader(
+            &path,
+            std::io::Cursor::new(changed.to_vec()),
+            changed.len() as u64,
+            stamp.modified_seconds,
+            &digest,
+        )
+        .expect_err("restore must not replace an existing session");
+    assert_eq!(
+        temp.place.read(&path, 1024)?.as_deref(),
+        Some(changed.as_slice())
+    );
+
+    temp.place.remove_file_if_unchanged(
+        &path,
+        &temp
+            .place
+            .fingerprint(&path)?
+            .ok_or(std::io::ErrorKind::NotFound)?,
+    )?;
+    temp.place.create_file_from_reader(
+        &path,
+        std::io::Cursor::new(original.to_vec()),
+        original.len() as u64,
+        stamp.modified_seconds,
+        &stamp.digest,
+    )?;
+    assert_eq!(
+        temp.place.read(&path, 1024)?.as_deref(),
+        Some(original.as_slice())
+    );
+
+    let alias = format!("{}/alias", temp.path);
+    temp.place
+        .run(&["/usr/bin/ln", "-s", &temp.path, &alias], b"", 64)?;
+    let through_link = format!("{alias}/other.jsonl");
+    assert!(
+        temp.place
+            .create_file_from_reader(
+                &through_link,
+                std::io::Cursor::new(Vec::<u8>::new()),
+                0,
+                stamp.modified_seconds,
+                &Sha1::digest([]).into(),
+            )
+            .is_err()
+    );
+    Ok(())
 }

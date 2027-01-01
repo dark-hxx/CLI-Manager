@@ -1,20 +1,22 @@
-# FarDock 插件目录：审核、签名与发布
+# CLI-Manager 插件目录：审核、签名与发布
+
+> **只用于旧版程序。** 这里的脚本维护 `plugin-store-v2`，供 加入 v3 之前的构建使用，不再加入新插件。新版读取的 v3 目录和社区插件由 [CLI-Manager-plugins](https://github.com/dark-hxx/CLI-Manager-plugins) 发布。
 
 > **兼容性**：1.5.8 起使用独立目录 plugin-store-v2（索引封套仍是 schema 1）。旧版 plugin-store-v1 不更新、不覆盖。新版首次发布对照旧版签名快照，序号必须递增且保留所有撤销记录；后续对照新版目录。现有工作流的 bootstrap 输入仅用于首次部署目标目录；本机签名流程中 Actions 的 publish、bootstrap 均保持关闭。
 
-个人仓库 `GAMPA228/FarDock` 的 `clim-gpui` 分支负责源码审核和工作流。插件市场通过单独指定的 GitHub 仓库发布 Releases，不需要后台服务，也不在上游或目标仓库运行工作流。修改桌面端市场来源不会更改发布目标。
+在需要运行审核的仓库设置 Actions 仓库变量 `GPUI_CI_ENABLED=true`（未设置时跳过桌面及插件检查）。需要签名发布的仓库还必须单独设置 `PLUGIN_SOURCE_REPOSITORY=owner/name`，要求与工作流所在仓库完全对应。该仓库的 `clim-gpui` 分支负责源码审核和工作流。插件市场通过单独指定的 GitHub 仓库发布 Releases，不需要后台服务，也不在上游或目标仓库运行工作流。修改桌面端市场来源不会更改发布目标。
 
 ## 发布目标与迁移
 
 2026-12-27 已将签名快照 [plugins-52073293048-1](https://github.com/dark-hxx/CLI-Manager-plugins/releases/tag/plugins-52073293048-1) 与 [v2 索引](https://github.com/dark-hxx/CLI-Manager-plugins/releases/tag/plugin-store-v2) 原样迁入独立仓库。后续正式发布指定 `repository="dark-hxx/CLI-Manager-plugins"`、`bootstrap=False`，以目标仓库最新已验签序号为准，不从 1 重新编号。
 
-- 本机发布须显式指定 `publish.publish(directory, sha, tag, serial, bootstrap, public, repository="owner/name")`，只接受规范的 GitHub 仓库全名，不自动回退到源码仓库。切换到 `dark-hxx/CLI-Manager-plugins` 前，先验证下述迁移条件。发布器检查源码仓库的分支最新提交；不同仓库发布时还要检查目标仓库全名，并将新标签指向该仓库默认分支的当前提交，在发布说明中记录源码仓库和审核提交。
+- 本机发布须在启动 Python 前设置环境变量 `PLUGIN_SOURCE_REPOSITORY=源码所有者/仓库名`，并显式指定 `publish.publish(directory, sha, tag, serial, bootstrap, public, repository="owner/name")`，只接受规范的 GitHub 仓库全名，不自动回退到源码仓库。切换到 `dark-hxx/CLI-Manager-plugins` 前，先验证下述迁移条件。发布器检查源码仓库的分支最新提交；不同仓库发布时还要检查目标仓库全名，并将新标签指向该仓库默认分支的当前提交，在发布说明中记录源码仓库和审核提交。
 - 迁移现有市场不是 bootstrap。先确认目标有初始提交且不存在冲突标签。核验原 `plugin-store-v2/index.json` 的签名、序号和撤销记录；按条目核验每个包的签名、大小和 SHA-256，以相同标签及文件名原样复制对应的快照。逐项下载比对后，最后创建目标的 `plugin-store-v2`，附上原始索引字节并回读核验。所有 Release 设为预发布且不占 Latest。不要改旧仓库、降低序号、重新签名或迁移签名私钥。待新源完整验证后再切换客户端默认源。
 - 已迁移到 v2 的新仓库使用 `bootstrap=False` 继续发布。缺少旧索引时停止，不通过空目录或 bootstrap 绕过防降级检查。
 
 ## 当前发布方式（2026-12-26 确认）
 
-个人仓库首发仅包含 Tap Code 0.8.0 / Windows x64。市场使用**本机签名**，不往 GitHub 上传签名私钥。Windows 当前用户 DPAPI 保护的专用密钥在仓库外 `%LOCALAPPDATA%\FarDock\plugin-signing\GAMPA228-FarDock-v1.dpapi`，同目录 `market.pub` 与发布变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY`、桌面构建的 [market.pub](../packaging/market.pub) 一致。该变量只供插件发布工具使用，不再用于桌面构建。DPAPI 文件不能当作可跨机器或跨账户恢复的备份。不得在缺失密钥时自动替换信任根。
+个人仓库首发仅包含 Tap Code 0.8.0 / Windows x64。市场使用**本机签名**，不往 GitHub 上传签名私钥。Windows 当前用户 DPAPI 保护的专用密钥在仓库外 `%LOCALAPPDATA%\CLI-Manager\plugin-signing\CLI-Manager-v1.dpapi`，同目录 `market.pub` 与发布变量 `CLI_MANAGER_PLUGIN_PUBLIC_KEY`、桌面构建的 [market.pub](../packaging/market.pub) 一致。该变量只供插件发布工具使用，不再用于桌面构建。DPAPI 文件不能当作可跨机器或跨账户恢复的备份。不得在缺失密钥时自动替换信任根。
 
 操作时核对远端 `clim-gpui` 的发布源码、平台清单与本地输入一致。个人仓库 Actions 仅做构建和审核，关闭 publish 和 bootstrap。独立核验本地未签名包及程序摘要后，在受信任环境中使用 DPAPI 当前用户解密、核对公钥并调用 `store.sign`，私钥不写入明文文件、日志或命令行。按对应审核运行的编号、尝试次数与递增序号命名。使用桌面加载器验证签名产物后，通过 `publish.publish` 上传并回读。首发后必须使用非 bootstrap 模式，对比上一个签名索引；下方 Environment 方案仅供将来另行批准切换，不是当前部署。
 
@@ -36,7 +38,7 @@ $env:PLUGIN_DEMO_DIR = (Resolve-Path target/store-demo).Path
 cargo test --locked verify_publisher_output_with_desktop_loader -- --ignored
 ```
 
-当前仅列出 Windows x64 的 [Tap Code](../examples/plugins/tap-code/README.md)。它依赖 Windows DPAPI，不能把未适配的 Mac 构建作为可用插件发布。[专注标记](plugins/fardock.focus/plugin.json) 只作示例。新增目标后需分别在对应平台构建并把声明的完整产物汇入同一输入目录。演练使用一次性密钥，输出 `demo.pub`、`index.json` 和签名包，仅用于隔离验收，不能作为正式市场信任根。
+当前仅列出 Windows x64 的 [Tap Code](../examples/plugins/tap-code/README.md)。它依赖 Windows DPAPI，不能把未适配的 Mac 构建作为可用插件发布。[专注标记](plugins/cli-manager.focus/plugin.json) 只作示例。新增目标后需分别在对应平台构建并把声明的完整产物汇入同一输入目录。演练使用一次性密钥，输出 `demo.pub`、`index.json` 和签名包，仅用于隔离验收，不能作为正式市场信任根。
 
 ## 可选的 GitHub 托管签名方案（未启用）
 
@@ -52,5 +54,5 @@ cargo test --locked verify_publisher_output_with_desktop_loader -- --ignored
 - 构建阶段没有签名密钥和写权限。审批后的签名阶段在新执行器比对审批前后的完整包摘要清单并重新验证未签名输入，不执行原生插件。签名只覆盖原始 manifest.json 字节，清单内列出每个文件摘要。
 - 发布阶段验证签名及分支最新提交，先创建独立预发布 `plugins-<run_id>-<attempt>`，保留包及索引快照。逐文件下载比对后，再将固定预发布 `plugin-store-v2` 的 `index.json` 指向新快照并回读。两种 Release 都不设为 Latest。固定地址：`https://github.com/<owner>/<name>/releases/download/plugin-store-v2/index.json`。
 - 目录封套用标准 Base64 编码 payload 和它的 Ed25519 signature。schema=1，serial=`run_number × 1000 + run_attempt`。最多 256 个目标包，索引最多 4 MiB。保护工作流文件身份和递增序号，旧序号或签名不对会拒绝发布。失败后应从最新分支 **重新运行全部 jobs**，而非仅重跑最后一个 job。
-- 撤销时向 [revoked.json](revoked.json) **追加** `{"id":"fardock.focus","version":"1.0.0"}` 这样的对象，并移除该版本源码或换为修复版，重新走审核发布。不要删除历史撤销记录。普通回滚以更高版本号重发已核验的源码，不回填低序号索引。
+- 撤销时向 [revoked.json](revoked.json) **追加** `{"id":"cli-manager.focus","version":"1.0.0"}` 这样的对象，并移除该版本源码或换为修复版，重新走审核发布。不要删除历史撤销记录。普通回滚以更高版本号重发已核验的源码，不回填低序号索引。
 - 快照上传或回读异常不会推进索引。固定索引替换不是原子操作，上传失败时仅在空槽尝试补回旧索引。若状态不明，先比对稳定索引和独立快照签名及序号，必要时在固定 Release 中人工恢复最近核验通过的索引，再以更高序号发布。不要用 bootstrap 强制覆盖现有索引，也不要删除历史快照。密钥泄露时立即停用发布和旧密钥，先制定宿主公钥更换与可信索引迁移方案；本流程不自动轮换密钥。

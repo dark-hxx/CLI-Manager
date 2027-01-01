@@ -30,6 +30,8 @@ pub struct Preferences {
     pub(crate) hook_window: Option<gpui::AnyWindowHandle>,
     pub(crate) project_filter: crate::tree::ProjectFilter,
     pub(crate) local_collapsed: bool,
+    pub(crate) sidebar_mode: crate::tree::SidebarMode,
+    pub(crate) session_scroll: gpui::ScrollHandle,
     pub(crate) stats_beside_git: bool,
     pub(crate) status_search: crate::find::Line,
     pub(crate) searching_status: bool,
@@ -66,6 +68,14 @@ pub struct Preferences {
     pub(super) remote_stats: super::remote_stats::RemoteStats,
     pub(super) quota: super::quota_bar::QuotaBar,
     pub(super) events: Vec<Notice>,
+    pub(crate) chat_stats_override: Option<bool>,
+    pub(crate) chat_width_drag: Option<crate::conversation::WidthDrag>,
+    /// 对话模式设置页滚动句柄。
+    pub(super) conv_scroll: gpui::ScrollHandle,
+    /// 对话模式设置页顶部实时预览是否收起。
+    pub(super) conv_preview_collapsed: bool,
+    /// 对话模式设置页当前打开选择面板的底部槽位索引（0..5）。
+    pub(super) conv_footer_slot: Option<usize>,
 }
 
 pub(super) const INFO_COUNT: usize = 25;

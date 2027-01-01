@@ -1075,9 +1075,9 @@ fn codex_pet_plugin_end_to_end() -> Result<()> {
     assert!(!unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) }.is_invalid());
     let root = tempfile::tempdir()?;
     let mut host = Host::load(Store::new(root.path(), None))?;
-    let id = "fardock.mikan";
+    let id = "cli-manager.mikan";
     let package = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/mikan-local/fardock.mikan-0.2.0-windows-x64.fdplug");
+        .join("target/mikan-local/cli-manager.mikan-0.2.0-windows-x64.fdplug");
     host.apply(Action::Trust(Change::Developer(true)), None, true)?;
     let staged = host.inspect(&package)?;
     assert_eq!(staged.id, id);

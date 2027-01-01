@@ -19,6 +19,9 @@ import publish
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
+        origin = patch.object(publish, "SOURCE_REPOSITORY", "demo/source")
+        origin.start()
+        self.addCleanup(origin.stop)
         scratch = store.ROOT.parent / ".codex"
         scratch.mkdir(exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=scratch)
@@ -221,6 +224,15 @@ class ReleaseTests(unittest.TestCase):
                                 repository=publish.SOURCE_REPOSITORY)
             publish.publish(self.outputs, "reviewed", self.tag, 1001, True, self.public,
                             repository=publish.SOURCE_REPOSITORY)
+
+    def test_source_must_be_explicit_and_match_workflow(self):
+        for source in ("", "other/source"):
+            with patch.object(publish, "SOURCE_REPOSITORY", source), patch.dict("os.environ", {
+                    "GITHUB_REPOSITORY": "demo/source", "GITHUB_REF": "refs/heads/clim-gpui",
+                    "GITHUB_EVENT_NAME": "workflow_dispatch"}, clear=True), patch.object(publish, "gh") as gh:
+                with self.assertRaises(ValueError):
+                    publish.main()
+                gh.assert_not_called()
 
     def test_target_cannot_be_inferred_or_redirected(self):
         env = {"GITHUB_REPOSITORY": publish.SOURCE_REPOSITORY, "GITHUB_REF": "refs/heads/clim-gpui",

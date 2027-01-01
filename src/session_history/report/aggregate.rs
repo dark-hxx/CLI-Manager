@@ -1199,7 +1199,7 @@ mod tests {
                     native_id: "s2".into(),
                     session_title: "重构费用统计".into(),
                     project_path: None,
-                    project_key: "CLI-Manager".into(),
+                    project_key: "Other-Project".into(),
                     model: "claude-opus-4-6".into(),
                     tokens: [1000, 500, 3000, 200],
                     usage_complete: true,
@@ -1212,7 +1212,7 @@ mod tests {
                     native_id: "s1".into(),
                     session_title: "修复统计".into(),
                     project_path: None,
-                    project_key: "FarDock".into(),
+                    project_key: "CLI-Manager".into(),
                     model: "unknown-custom-model".into(),
                     tokens: [200, 100, 0, 0],
                     usage_complete: true,
@@ -1226,7 +1226,7 @@ mod tests {
                     native_id: "s1".into(),
                     title: "修复统计".into(),
                     project_path: None,
-                    project_key: "FarDock".into(),
+                    project_key: "CLI-Manager".into(),
                     updated_ms: t1,
                     message_count: 4,
                     has_measured_usage: true,
@@ -1238,7 +1238,7 @@ mod tests {
                     native_id: "s2".into(),
                     title: "重构费用统计".into(),
                     project_path: None,
-                    project_key: "CLI-Manager".into(),
+                    project_key: "Other-Project".into(),
                     updated_ms: t2,
                     message_count: 8,
                     has_measured_usage: true,
@@ -1250,7 +1250,7 @@ mod tests {
                     native_id: "s3".into(),
                     title: "无用量会话".into(),
                     project_path: None,
-                    project_key: "FarDock".into(),
+                    project_key: "CLI-Manager".into(),
                     updated_ms: t2,
                     message_count: 5,
                     has_measured_usage: false,
@@ -1410,7 +1410,7 @@ mod tests {
         assert!(ov.selected.is_none());
         assert_eq!(ov.sessions.len(), 3);
         // 按会话数排行时，没有用量的会话也算数。
-        assert_eq!(ov.projects[0].item.key, "FarDock");
+        assert_eq!(ov.projects[0].item.key, "CLI-Manager");
         assert_eq!(ov.projects[0].sessions, 2);
         assert_eq!(ov.sources.len(), 3);
     }

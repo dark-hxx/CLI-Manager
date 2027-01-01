@@ -29,6 +29,7 @@ impl View {
     fn arrange(&mut self, primary: &str, menu: &[&str]) {
         let offered = |id: &str| self.0.actions.iter().any(|a| a.id == id);
         let main = [
+            "component.listen",
             "component.upgrade",
             "component.update",
             "component.install",
@@ -53,7 +54,7 @@ impl View {
         if offered("component.check")
             && matches!(
                 main,
-                Some("component.upgrade" | "component.update" | "feed.ready")
+                Some("component.upgrade" | "component.update" | "component.install" | "feed.ready")
             )
             && self.2.menu.len() < 10
         {
@@ -215,7 +216,11 @@ impl App {
         };
         line("运行状态", "Status", state.into());
         if let Some(addr) = listener {
-            line("监听地址", "Listener", addr.to_string());
+            if running && self.network.unavailable() {
+                line("原监听（失效）", "Previous (unavailable)", addr.to_string());
+            } else {
+                line("监听地址", "Listener", addr.to_string());
+            }
             if !running && !addr.ip().is_loopback() {
                 card.0.body.push_str(self.t(
                     "启动后可通过网络访问，HTTP 明文传输。仅在可信网络启动。",
@@ -228,33 +233,22 @@ impl App {
     }
 
     pub fn disconnected_board(&mut self, mut view: View) -> View {
+        self.network = Default::default();
         let mut board = View::new("Tap Code", self.t("未连接", "Not connected"));
         #[cfg(windows)]
-        let (version, running, listener) = (
-            local::installation(),
-            local::discover().is_some(),
-            self.start_address,
-        );
+        let (version, running, listener) = {
+            let version = local::installation();
+            let running = local::discover().is_some();
+            self.management(version.is_some() && !running);
+            (version, running, self.start.as_ref().map(|s| s.target))
+        };
         #[cfg(not(windows))]
         let (version, running, listener) = (None::<String>, false, None);
         let mut maintenance = self.core_card(version.as_deref(), running, listener);
-        view.0.actions.retain(|a| {
-            if a.id.starts_with("component.") {
-                if !running || a.id != "component.start" {
-                    maintenance.0.actions.push(sdk::PanelAction {
-                        id: a.id.clone(),
-                        label: a.label.clone(),
-                        confirm: true,
-                        paste: false,
-                        icon: None,
-                        danger: false,
-                    });
-                }
-                false
-            } else {
-                true
-            }
-        });
+        #[cfg(windows)]
+        if let Some(start) = &self.start {
+            maintenance = start.controls(maintenance, self.english);
+        }
         #[cfg(windows)]
         let mut detail = None;
         #[cfg(windows)]
@@ -277,10 +271,15 @@ impl App {
             view = view.action("home", self.t("刷新", "Refresh"));
         }
         view.arrange("authorize", &["logout"]);
-        let primary = ["component.start", "component.install", "component.check"]
-            .into_iter()
-            .find(|id| maintenance.0.actions.iter().any(|a| a.id == *id))
-            .unwrap_or_default();
+        let primary = [
+            "component.start",
+            "component.listen",
+            "component.install",
+            "component.check",
+        ]
+        .into_iter()
+        .find(|id| maintenance.0.actions.iter().any(|a| a.id == *id))
+        .unwrap_or_default();
         maintenance.arrange(
             primary,
             &[
@@ -431,7 +430,35 @@ impl App {
         let core = local::discover().filter(|v| v.base == c.base && v.can_manage());
         self.detected = core.clone();
         let version = self.core_version(&info, core.is_some());
-        let mut board = View::new("Tap Code", self.t("已连接", "Connected"));
+        self.network.refresh(core.clone(), &info, self.english);
+        let status = if self.network.unavailable() {
+            self.t("仅本机已连接", "Connected locally only")
+        } else {
+            self.t("已连接", "Connected")
+        };
+        let mut board = View::new("Tap Code", status);
+        let pair = if self
+            .devices
+            .address()
+            .is_some_and(|url| url.starts_with("http://") && self.network.direct() != Some(url))
+        {
+            Some(self.devices.disconnected(self.english))
+        } else {
+            pair.or_else(|| {
+                let id = self.devices.poll()?;
+                Some(
+                    self.network
+                        .show(&mut c.clone(), &mut self.devices, self.english, &id, None)
+                        .unwrap_or_else(|e| {
+                            View::new(
+                                self.t("检查配对", "Check pairing"),
+                                clean(&e.to_string(), 180),
+                            )
+                        }),
+                )
+            })
+        };
+        let pairing = self.devices.address().is_some();
         let sessions = c.get("/sessions").ok();
         let listener = info["listenAddress"]
             .as_str()
@@ -487,20 +514,36 @@ impl App {
             }
         }
         if core.is_some() {
+            service = self.network.controls(service, sessions.as_ref(), pairing)?;
             #[cfg(windows)]
             {
                 let version = local::installation();
+                let switching = self.network.changing();
                 self.updates.stage = version.is_some();
-                self.updates.idle = sessions
-                    .as_ref()
-                    .and_then(|v| crate::lan::restart_impact(v).ok())
-                    == Some((0, 0));
+                self.updates.idle = !switching
+                    && !pairing
+                    && sessions
+                        .as_ref()
+                        .and_then(|v| crate::lan::restart_impact(v).ok())
+                        == Some((0, 0));
                 self.updates.summary(c);
+                if switching || pairing {
+                    // Keep staged files but never restart the previous listener for an update.
+                    self.updates.switch = None;
+                    self.updates.rollback = false;
+                }
                 if !self.sources.editing {
-                    service.merge_updates(self.update_card(version.as_deref(), true, true));
+                    let mut updates = self.update_card(version.as_deref(), true, true);
+                    if switching || pairing {
+                        updates
+                            .0
+                            .actions
+                            .retain(|a| !matches!(a.id.as_str(), "feed.ready" | "feed.back"));
+                    }
+                    service.merge_updates(updates);
                 }
                 service = self.package_controls(service, version.as_deref(), true);
-                if self.updates.switch.is_none() {
+                if !switching && !pairing && self.updates.switch.is_none() {
                     service = service.confirm("component.restart", self.t("重启", "Restart"));
                 }
             }
@@ -540,34 +583,7 @@ impl App {
             board.append(Left, self.source_editor());
         }
         self.append_project(&mut board, c)?;
-        let pair = pair.or_else(|| {
-            let id = self.devices.poll()?;
-            Some(
-                self.network
-                    .show(&mut c.clone(), &mut self.devices, self.english, &id, None)
-                    .unwrap_or_else(|e| {
-                        View::new(
-                            self.t("检查配对", "Check pairing"),
-                            clean(&e.to_string(), 180),
-                        )
-                    }),
-            )
-        });
-        if self
-            .network
-            .review
-            .as_ref()
-            .is_some_and(|(prior, _, _)| Some(prior) != core.as_ref())
-        {
-            self.network.review = None;
-        }
-        let mut network = self
-            .network
-            .overview(c, &info, core, self.english, self.rows)?;
-        network
-            .0
-            .actions
-            .retain(|a| !matches!(a.id.as_str(), "lan.access" | "device.list"));
+        let mut network = self.network.overview(c, self.rows);
         if self.devices.poll().is_some() {
             network.0.actions.retain(|a| {
                 !matches!(
@@ -590,9 +606,6 @@ impl App {
             &["lan.forget"],
         );
         board.append(Right, network);
-        if let Some((_, _, review)) = &self.network.review {
-            board.append(Right, review.clone());
-        }
         if let Some(mut pair) = pair {
             pair.0
                 .actions
@@ -720,8 +733,12 @@ fn compact_maintenance_never_suggests_a_default_downgrade_on_a_development_core(
         );
     }
     let fresh = app.package_controls(View::new("", ""), None, false);
+    assert!(!fresh.0.actions.iter().any(|a| a.id == "component.install"));
+    assert!(!fresh.0.body.contains(crate::local::deployment::CURRENT));
+    app.updates.manual = true;
+    let manual = app.package_controls(View::new("", ""), None, false);
     assert!(
-        fresh
+        manual
             .0
             .actions
             .iter()

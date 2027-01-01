@@ -236,7 +236,7 @@ pub(crate) fn prepare(
     args: &[String],
     target: &mut Option<String>,
     snapshot: &mut Option<NamedTempFile>,
-    wsl: bool,
+    wsl: Option<&crate::wsl::Place>,
 ) -> Result<()> {
     ensure!(decode(encoded).is_some(), "Invalid Claude layout");
     ensure!(
@@ -253,13 +253,18 @@ pub(crate) fn prepare(
         "Unsupported Claude status line executable path"
     );
     // 发行版内的 Claude 经 interop 调用同一个 Windows 程序。
-    let program = if wsl {
-        crate::wsl::drive_to_linux(&exe).context("Invalid executable path")?
+    let program = if let Some(place) = wsl {
+        let mapped = place.translate(&exe).context("Invalid executable path")?;
+        ensure!(
+            !mapped.contains(['"', '$', '`', '\\']),
+            "Unsupported Claude status line executable path"
+        );
+        mapped
     } else {
         path.replace('\\', "/")
     };
     let command = format!("\"{program}\" --claude-statusline {encoded}");
-    // Only merge FarDock's own disposable settings file, never a user-supplied path.
+    // Only merge CLI-Manager's own disposable settings file, never a user-supplied path.
     let mut config = if let Some(temp) = snapshot {
         temp.rewind()?;
         serde_json::from_reader::<_, Value>(temp)?
@@ -272,7 +277,7 @@ pub(crate) fn prepare(
     );
     config["statusLine"] = json!({"type":"command","command":command,"padding":0});
     let mut file = tempfile::Builder::new()
-        .prefix("fardock-")
+        .prefix("cli-manager-")
         .suffix(".json")
         .tempfile()?;
     serde_json::to_writer(&mut file, &config)?;
@@ -584,7 +589,7 @@ mod tests {
                 &["--settings=my.json".into()],
                 &mut None,
                 &mut None,
-                false
+                None
             )
             .is_err()
         );
@@ -594,7 +599,7 @@ mod tests {
                 &[],
                 &mut Some("external.json".into()),
                 &mut None,
-                false
+                None
             )
             .is_err()
         );
@@ -602,7 +607,7 @@ mod tests {
         tmp.write_all(br#"{"model":"opus"}"#)?;
         let mut file = Some(tmp);
         let mut path = Some("managed.json".into());
-        prepare(&code, &[], &mut path, &mut file, false)?;
+        prepare(&code, &[], &mut path, &mut file, None)?;
         let data: Value = serde_json::from_slice(&std::fs::read(path.as_ref().unwrap())?)?;
         assert_eq!(data["model"], "opus");
         assert!(

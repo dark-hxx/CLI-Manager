@@ -39,6 +39,52 @@ fn opens(item: &Item) -> bool {
     )
 }
 
+fn inserted(item: &Item) -> bool {
+    matches!(item.body, Body::Prompt { inserted: true, .. })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Part {
+    /// 一段工作过程（不含中途插话）。
+    Process(Range<usize>),
+    /// 工作途中插入的一句。
+    Inserted(usize),
+}
+
+/// 把一轮的过程按工作途中插入的消息切开，插话本身不被收起。
+pub(super) fn parts(items: &[Arc<Item>], process: Range<usize>) -> Vec<Part> {
+    let end = process.end.min(items.len());
+    let mut start = process.start.min(end);
+    let mut out = Vec::new();
+    for index in start..end {
+        if inserted(&items[index]) {
+            if start < index {
+                out.push(Part::Process(start..index));
+            }
+            out.push(Part::Inserted(index));
+            start = index + 1;
+        }
+    }
+    if start < end {
+        out.push(Part::Process(start..end));
+    }
+    out
+}
+
+/// 分段过程在 `Fold::Turn` 里的键：末段与无插话整轮沿用 `reply_key`，前段用首条条目的全局编号。
+pub(super) fn segment_key(
+    items: &[Arc<Item>],
+    seg: &Range<usize>,
+    process_end: usize,
+    reply_key: u64,
+) -> u64 {
+    if seg.end == process_end {
+        reply_key
+    } else {
+        items.get(seg.start).map_or(reply_key, |item| item.id)
+    }
+}
+
 /// 过程里的一段：连续步骤合并，其余逐条。
 pub(super) fn split(items: &[Arc<Item>], range: Range<usize>) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -138,6 +184,58 @@ pub(super) fn spent(items: &[Arc<Item>], process: &Range<usize>, reply: usize) -
         .or_else(|| items.get(process.start))?
         .at?;
     let end = items.get(reply)?.at?;
+    (end >= start).then_some(end - start)
+}
+
+fn range_end(items: &[Arc<Item>], range: Range<usize>) -> Option<i64> {
+    items
+        .get(range)?
+        .iter()
+        .flat_map(|item| {
+            let step_end = match &item.body {
+                Body::Step(step) => step.end,
+                _ => None,
+            };
+            [item.at, step_end]
+        })
+        .flatten()
+        .max()
+}
+
+/// 分段过程从开始到下一个节点（插话或最终答复）的毫秒数。
+pub(super) fn segment_spent(
+    items: &[Arc<Item>],
+    process: &Range<usize>,
+    seg: &Range<usize>,
+    reply: usize,
+) -> Option<i64> {
+    if seg.start == process.start && seg.end == process.end {
+        return spent(items, process, reply);
+    }
+    let start = if seg.start == process.start {
+        process
+            .start
+            .checked_sub(1)
+            .and_then(|i| items.get(i))
+            .filter(|item| opens(item))
+            .or_else(|| items.get(seg.start))?
+            .at?
+    } else {
+        let prev_inserted = items.get(seg.start - 1).and_then(|item| item.at);
+        let prev_work = range_end(items, process.start..seg.start - 1);
+        prev_work
+            .into_iter()
+            .chain(prev_inserted)
+            .max()
+            .or_else(|| items.get(seg.start).and_then(|item| item.at))?
+    };
+    let end = if seg.end == process.end {
+        items.get(reply)?.at?
+    } else {
+        let cur_work = range_end(items, seg.clone());
+        let next_inserted = items.get(seg.end).and_then(|item| item.at);
+        cur_work.into_iter().chain(next_inserted).max()?
+    };
     (end >= start).then_some(end - start)
 }
 
@@ -399,5 +497,101 @@ mod tests {
         assert_eq!(duration(400), "0s");
         assert_eq!(duration(72_500), "1m 12s");
         assert_eq!(duration(3_780_000), "1h 03m");
+    }
+
+    #[test]
+    fn inserted_prompts_split_turn_processes_without_losing_steps_or_time() {
+        let queued = |second: u32, text: &str| {
+            json!({"type":"attachment","sessionId":ID,
+                "timestamp":format!("2026-12-28T01:00:{second:02}Z"),
+                "attachment":{"type":"queued_command","commandMode":"prompt",
+                    "origin":{"kind":"human"},"prompt":text}})
+        };
+        let done = |second: u32, id: &str| {
+            json!({"type":"user","sessionId":ID,
+                "timestamp":format!("2026-12-28T01:00:{second:02}Z"),
+                "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"ok"}]}})
+        };
+        let thought = |second: u32, text: &str| {
+            reply(
+                second,
+                "tool_use",
+                json!({"type":"thinking","thinking":text}),
+            )
+        };
+        // 复现真实日志顺序：工具在 01:00:15 才返回，但用户在 01:00:10 已按回车插话入队。
+        let log = log(&[
+            user(0, "卸载"),
+            thought(2, "先检查"),
+            call(3, "b1", "Bash"),
+            done(15, "b1"),
+            queued(10, "你删错了"),
+            thought(18, "重新核对"),
+            reply(22, "end_turn", json!({"type":"text","text":"对不起"})),
+        ]);
+        let row_list = rows(&log.items);
+        assert_eq!(
+            row_list.iter().map(|r| &r.shape).collect::<Vec<_>>(),
+            [
+                &Shape::One(0),
+                &Shape::Turn {
+                    process: 1..5,
+                    reply: 5
+                }
+            ]
+        );
+        let (process, reply_ix, reply_key) = match &row_list[1].shape {
+            Shape::Turn { process, reply } => (process.clone(), *reply, row_list[1].key),
+            _ => unreachable!(),
+        };
+        let segs = parts(&log.items, process.clone());
+        assert_eq!(
+            segs,
+            [Part::Process(1..3), Part::Inserted(3), Part::Process(4..5)]
+        );
+        let k1 = segment_key(&log.items, &(1..3), process.end, reply_key);
+        let k2 = segment_key(&log.items, &(4..5), process.end, reply_key);
+        assert_ne!(k1, k2);
+        assert_eq!(k1, log.items[1].id);
+        assert_eq!(k2, reply_key);
+        assert_eq!(
+            segment_spent(&log.items, &process, &(1..3), reply_ix),
+            Some(15_000)
+        );
+        assert_eq!(
+            segment_spent(&log.items, &process, &(4..5), reply_ix),
+            Some(7_000)
+        );
+        assert_eq!(spent(&log.items, &process, reply_ix), Some(15_000 + 7_000));
+    }
+
+    #[test]
+    fn edge_cases_in_turn_parts_never_emit_empty_process_segments() {
+        let queued = |second: u32, text: &str| {
+            json!({"type":"attachment","sessionId":ID,
+                "timestamp":format!("2026-12-28T01:00:{second:02}Z"),
+                "attachment":{"type":"queued_command","commandMode":"prompt",
+                    "origin":{"kind":"human"},"prompt":text}})
+        };
+        let log = log(&[
+            user(0, "开始"),
+            queued(1, "第一句插话"),
+            queued(2, "第二句插话"),
+            call(4, "b1", "Bash"),
+            queued(6, "末尾插话"),
+            reply(9, "end_turn", json!({"type":"text","text":"完成"})),
+        ]);
+        let segs = parts(&log.items, 1..5);
+        assert_eq!(
+            segs,
+            [
+                Part::Inserted(1),
+                Part::Inserted(2),
+                Part::Process(3..4),
+                Part::Inserted(4),
+            ]
+        );
+        assert!(parts(&log.items, 1..1).is_empty());
+        assert_eq!(segment_spent(&log.items, &(1..5), &(3..4), 5), Some(4_000));
     }
 }

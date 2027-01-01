@@ -28,10 +28,6 @@ enum Pick {
         id: String,
         value: String,
     },
-    Input {
-        id: String,
-        text: String,
-    },
     Submit {
         id: String,
         paste: bool,
@@ -60,6 +56,7 @@ pub(crate) struct Popup {
     dashboard: Option<dashboard::Board>,
     previous: Option<Box<Self>>,
     live: live::State,
+    pub(super) keyboard_nav: bool,
     pub(super) pending: bool,
     pub(super) progress: Option<String>,
 }
@@ -120,6 +117,7 @@ impl Popup {
             dashboard: None,
             previous: None,
             live: Default::default(),
+            keyboard_nav: false,
             pending: false,
             progress: None,
         }
@@ -140,6 +138,7 @@ impl Popup {
             return;
         }
         self.singleton = old.singleton.clone();
+        self.keyboard_nav = old.keyboard_nav;
         if (self.dashboard.is_none() && self.title != old.title)
             || self.dashboard.is_some() != old.dashboard.is_some()
         {
@@ -249,6 +248,14 @@ impl Panel {
             .is_some_and(|p| !self.items.iter().any(|i| p.matches(i)))
         {
             self.popup = None;
+        }
+        if let Some(op) = &mut self.component_op
+            && op
+                .hidden_popup
+                .as_ref()
+                .is_some_and(|p| !self.items.iter().any(|i| p.matches(i)))
+        {
+            op.hidden_popup = None;
         }
     }
 }
@@ -550,11 +557,20 @@ impl Workspace {
     }
 
     pub(crate) fn plugin_popup_key(&mut self, key: &str, held: bool, cx: &mut Context<Self>) {
+        let busy_component = self.plugins.component_op.is_some();
         let Some(p) = &mut self.plugins.popup else {
             return;
         };
-        if p.live.picking || ((p.live.busy || p.progress.is_some()) && key != "escape") {
+        if p.live.picking
+            || ((p.live.busy || p.progress.is_some() || busy_component) && key != "escape")
+        {
             return;
+        }
+        if matches!(
+            key,
+            "up" | "down" | "left" | "right" | "tab" | "home" | "end"
+        ) {
+            p.keyboard_nav = true;
         }
         if key == "escape" && !p.is_project_picker() && p.collapse_fields() {
             self.preedit.clear();
@@ -581,9 +597,14 @@ impl Workspace {
             }
             "left" | "right" if p.dashboard.is_some() => p.switch_column(key == "right"),
             "escape" | "tab" => {
-                self.plugins.popup = p.previous.take().map(|p| *p);
-                self.start_panel_timer(cx);
-                self.preedit.clear();
+                if let Some(prev) = p.previous.take() {
+                    self.plugins.popup = Some(*prev);
+                    self.start_panel_timer(cx);
+                    self.preedit.clear();
+                } else {
+                    self.close_plugin_popup(cx);
+                    return;
+                }
             }
             "down" => p.select((p.cursor + 1) % n, false),
             "up" => p.select((p.cursor + n - 1) % n, true),
@@ -596,6 +617,12 @@ impl Workspace {
             _ => return,
         }
         cx.notify();
+    }
+    pub(super) fn click_plugin_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.plugins.popup {
+            p.keyboard_nav = false;
+        }
+        self.pick_plugin_row(index, cx);
     }
     fn pick_plugin_row(&mut self, index: usize, cx: &mut Context<Self>) {
         self.plugins.check_popup();
@@ -610,8 +637,7 @@ impl Workspace {
                 .and_then(|p| p.rows.get(index))
                 .is_some_and(|r| matches!(r.pick, Pick::Close))
             {
-                self.plugins.popup = None;
-                cx.notify();
+                self.close_plugin_popup(cx);
             } else {
                 self.open_input_while_busy(index, cx);
             }
@@ -699,7 +725,7 @@ impl Workspace {
                 cx,
             ),
             Pick::Field(_) | Pick::More(_) | Pick::MenuItem(_) => unreachable!(),
-            Pick::Input { id, text } | Pick::Option { id, value: text } => {
+            Pick::Option { id, value: text } => {
                 if let Some(mut previous) = popup.previous.take() {
                     previous.collapse_fields();
                     self.plugins.popup = Some(*previous);
@@ -707,8 +733,13 @@ impl Workspace {
                 self.invoke_panel_action(popup.owner.0, popup.owner.1, id, Some(text), cx)
             }
             Pick::Cancel | Pick::Close => {
-                self.plugins.popup = popup.previous.take().map(|p| *p);
-                self.start_panel_timer(cx);
+                if let Some(prev) = popup.previous.take() {
+                    self.plugins.popup = Some(*prev);
+                    self.start_panel_timer(cx);
+                } else {
+                    self.plugins.popup = Some(popup);
+                    self.close_plugin_popup(cx);
+                }
             }
             Pick::Panel(action) => self.pick_panel_action(popup.owner, action, None, cx),
             Pick::Submit { id, paste, scope } => {
@@ -874,7 +905,7 @@ impl Workspace {
                     .track_scroll(&model.scroll)
                     .overflow_y_scroll()
                     .children(model.rows.iter().enumerate().map(|(i, r)| {
-                        let current = i == model.cursor;
+                        let current = model.keyboard_nav && i == model.cursor;
                         if let Pick::Field(control) = &r.pick {
                             return self.live_field(model, i, control, p, cx).into_any_element();
                         }
@@ -904,16 +935,8 @@ impl Workspace {
                             .px(px(9.))
                             .gap(px(8.))
                             .cursor_pointer()
+                            .hover(move |d| d.bg(rgb(p.hover)))
                             .when(current, |d| d.bg(rgb(p.active)))
-                            .on_mouse_move(cx.listener(move |ui, _, _, cx| {
-                                if let Some(p) = &mut ui.plugins.popup
-                                    && p.live.editor.is_none()
-                                    && p.cursor != i
-                                {
-                                    p.cursor = i;
-                                    cx.notify();
-                                }
-                            }))
                             .when_else(
                                 r.glyph.is_empty(),
                                 |row| row.child(div().size(px(15.)).flex_none()),
@@ -940,7 +963,7 @@ impl Workspace {
                             .tooltip(p.tip(label))
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 cx.stop_propagation();
-                                ui.pick_plugin_row(i, cx);
+                                ui.click_plugin_row(i, cx);
                             }))
                             .into_any_element()
                     })),

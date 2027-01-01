@@ -260,9 +260,10 @@ pub(super) fn draw_pill(
     } else {
         name.to_owned()
     };
+    let chip_h = (place.size.height - px(3.)).max(px(20.));
     let mut chip = row()
         .id(("chat-pill", pill.range.start))
-        .h(px(20.))
+        .h(chip_h)
         .w(place.size.width)
         .pl(px(if pill.picture.is_some() { 2. } else { 5. }))
         .pr(px(4.))
@@ -298,9 +299,9 @@ pub(super) fn draw_pill(
             });
         })
         .into_any_element();
-    let down = (place.size.height - px(20.)) / 2.;
+    let down = (place.size.height - chip_h) / 2.;
     let origin = point(place.left(), place.top() + down);
-    let room = gpui::size(place.size.width.into(), px(20.).into());
+    let room = gpui::size(place.size.width.into(), chip_h.into());
     chip.prepaint_as_root(origin, room, window, cx);
     chip
 }
@@ -568,8 +569,8 @@ impl Workspace {
                 .rounded(px(8.))
                 .bg(rgb(mix(p.panel, p.text, 5)))
                 .font_family(self.prefs.appearance.mono_font().to_owned())
-                .text_size(px(11.5))
-                .line_height(px(17.))
+                .text_size(gpui::rems(11.5 / 16.))
+                .line_height(gpui::rems(17. / 16.))
                 .text_color(rgb(p.sub))
                 .whitespace_normal()
                 .child(self.chat_excerpt(body))
@@ -708,7 +709,9 @@ impl Workspace {
         for picture in loose {
             match &picture.origin {
                 Origin::File(path) if !is_remote => {
-                    self.chat_attach(id, path);
+                    if !self.chat_attach(id, path) {
+                        self.show(self.chat_attachment_issue(id), cx);
+                    }
                 }
                 Origin::File(_) => {}
                 Origin::Data { base64, .. } => {

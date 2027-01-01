@@ -22,8 +22,8 @@ mod goal;
 mod native_tests;
 pub(crate) use goal::Store as GoalStore;
 
-pub(crate) const KEY: &str = "FARDOCK_AGENT_CHANNEL";
-const PREFIX: &str = "fardock-agent-";
+pub(crate) const KEY: &str = "CLI_MANAGER_AGENT_CHANNEL";
+const PREFIX: &str = "cli-manager-agent-";
 const MAX_BYTES: usize = 256 * 1024;
 const CODEX_MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -463,10 +463,13 @@ impl Bridge {
         let mut events = Vec::new();
         for entry in files.take(64).flatten() {
             let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "event")
-                || !crate::local_fs::local_drive_metadata(&path)
-                    .is_some_and(|m| m.is_file() && m.len() < 512)
-            {
+            #[cfg(target_os = "macos")]
+            let ok = crate::local_fs::local_drive_metadata(&path)
+                .is_some_and(|m| m.is_file() && m.len() < 512);
+            #[cfg(not(target_os = "macos"))]
+            let ok = crate::local_fs::local_temp_leaf_metadata(&path)
+                .is_some_and(|m| m.is_file() && m.len() < 512);
+            if path.extension().is_none_or(|ext| ext != "event") || !ok {
                 continue;
             }
             if let Ok(file) = open_regular(&path)
@@ -514,7 +517,7 @@ fn scoped_inbox(key: &str, prefix: &str) -> Option<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     {
         let path = std::env::temp_dir().join(key);
-        crate::local_fs::local_drive_metadata(&path)
+        crate::local_fs::local_temp_leaf_metadata(&path)
             .filter(|m| m.is_dir())
             .map(|_| path)
     }
@@ -741,6 +744,119 @@ impl Workspace {
         self.refresh_primary_hooks(cx);
         cx.notify();
     }
+    fn set_primary_hook_wsl(
+        &mut self,
+        tool: Tool,
+        distro: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.agents.primary_distro_menu = None;
+        if !self.provider_writable(cx) || self.agents.setup_busy {
+            cx.notify();
+            return;
+        }
+        let Some(name) = distro else {
+            self.set_primary_hook_path(tool, String::new(), cx);
+            cx.notify();
+            return;
+        };
+        let folder = if tool == Tool::Codex {
+            ".codex"
+        } else {
+            ".claude"
+        };
+        let request = self.request;
+        let task = cx.background_spawn(async move {
+            let home = crate::settings::native::wsl::home(&name)?;
+            crate::wsl::to_unc(&name, &format!("{home}/{folder}"))
+        });
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let resolved = task.await;
+            let _ = view.update(cx, |ui, cx| {
+                if ui.page != crate::workspace::Page::Settings
+                    || ui.section != crate::settings::Section::Hooks
+                    || ui.request != request
+                {
+                    return;
+                }
+                if let Some(dir) = resolved.and_then(|p| p.to_str().map(str::to_owned)) {
+                    ui.set_primary_hook_path(tool, dir, cx);
+                } else {
+                    ui.show(
+                        ui.t(
+                            "无法获取该 WSL 发行版的主目录",
+                            "Cannot resolve the WSL distribution home directory.",
+                        ),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+    fn primary_bridge_environment(
+        &self,
+        tool: Tool,
+        i: usize,
+        dir: Option<&Path>,
+        p: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let local = self.t("本机", "Local");
+        let selected = dir
+            .and_then(crate::wsl::unc)
+            .map(|(distro, _)| format!("WSL · {distro}"))
+            .unwrap_or_else(|| local.to_owned());
+        let open = self.agents.primary_distro_menu == Some(i);
+        let state = &self.preferences.native;
+        col()
+            .flex_none()
+            .gap(px(5.))
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(text(self.t("安装环境", "Install environment"), 12., p.sub))
+                    .child(
+                        p.button(("primary-hook-environment", i), "")
+                            .min_w(px(160.))
+                            .justify_between()
+                            .child(selected)
+                            .child(icon(DOWN, 14., p.sub))
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                if ui.agents.setup_busy {
+                                    return;
+                                }
+                                ui.agents.primary_distro_menu = (!open).then_some(i);
+                                if !open && !ui.preferences.native.busy {
+                                    ui.get_distros(cx);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(open, |d| {
+                d.child(
+                    col().flex_none().gap(px(3.)).children(
+                        std::iter::once(local.to_string())
+                            .chain(state.names.clone())
+                            .enumerate()
+                            .map(|(n, name)| {
+                                p.button(("primary-hook-wsl-select", (i * 64) + n), "")
+                                    .justify_start()
+                                    .child(name.clone())
+                                    .on_click(cx.listener(move |ui, _, _, cx| {
+                                        ui.set_primary_hook_wsl(
+                                            tool,
+                                            (n != 0).then(|| name.clone()),
+                                            cx,
+                                        )
+                                    }))
+                            }),
+                    ),
+                )
+            })
+    }
     fn choose_native_hook_dir(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if self.picking || !self.provider_writable(cx) {
             return;
@@ -946,31 +1062,55 @@ impl Workspace {
                 }
             }
         }
-        let error = match status {
-            S::Conflict => self.t(
-                "发现其他路径或已修改的 CLI-Manager 命令，请手动检查后刷新。",
-                "Different or modified CLI-Manager commands. Inspect manually, then refresh.",
+        let repair = report
+            .and_then(|r| r.repair.as_ref())
+            .filter(|v| !v.is_empty());
+        let conflict_repair = status == S::Conflict && repair.is_some();
+        let error: String = match status {
+            S::Conflict if conflict_repair => format!(
+                "{}{}",
+                self.t(
+                    "发现另一处 CLI-Manager 安装留下的 Hook（可一键接管修复）：",
+                    "Hooks from another CLI-Manager installation found (can repair): ",
+                ),
+                repair.map(|v| v.join(", ")).unwrap_or_default()
             ),
-            S::Missing if !cfg!(windows) => self.t(
-                "找不到配置目录。请选择已有本机目录。",
-                "Configuration folder missing. Choose an existing local folder.",
-            ),
-            S::Missing => self.t(
-                "找不到配置目录。请选择已有本机目录或 WSL 用户目录。",
-                "Configuration folder missing. Choose an existing local or WSL home folder.",
-            ),
-            S::Error => report.and_then(|r| r.issue).map_or_else(
-                || self.t("读取失败", "Read failed"),
-                |issue| self.hook_issue_label(issue),
-            ),
-            _ => "",
+            S::Conflict => self
+                .t(
+                    "发现其他路径或已修改的 CLI-Manager 命令，请手动检查后刷新。",
+                    "Different or modified CLI-Manager commands. Inspect manually, then refresh.",
+                )
+                .to_owned(),
+            S::Missing if !cfg!(windows) => self
+                .t(
+                    "找不到配置目录。请选择已有本机目录。",
+                    "Configuration folder missing. Choose an existing local folder.",
+                )
+                .to_owned(),
+            S::Missing => self
+                .t(
+                    "找不到配置目录。请选择已有本机目录或 WSL 用户目录。",
+                    "Configuration folder missing. Choose an existing local or WSL home folder.",
+                )
+                .to_owned(),
+            S::Error => report
+                .and_then(|r| r.issue)
+                .map_or_else(
+                    || self.t("读取失败", "Read failed"),
+                    |issue| self.hook_issue_label(issue),
+                )
+                .to_owned(),
+            _ => String::new(),
         };
         if !error.is_empty() {
-            body = body.child(text(error, 12., p.red));
+            body = body.child(text(&error, 12., p.red));
         }
         body = body
             .when(!duplicates, |body| {
                 body.child(self.hook_grid(tool, items, p, cx))
+            })
+            .when(cfg!(windows), |body| {
+                body.child(self.primary_bridge_environment(tool, i, dir.as_deref(), p, cx))
             })
             .child(
                 col()
@@ -1069,7 +1209,8 @@ impl Workspace {
                 .child(text(note,12.,p.sub))
                 .child(text(self.t("点击事件卡片可单独安装或移除；仅管理本程序命令。配置目录不会修改 CLI Home 或历史来源，清空恢复自动选择。","Click a card to install/remove just that module. Other apps’ commands are kept. The folder does not change CLI Home or history. Clear it to reset."),12.,p.sub)));
         }
-        let install = ready && !matches!(status, S::Installed | S::Pending);
+        let install = !duplicates
+            && ((ready && !matches!(status, S::Installed | S::Pending)) || conflict_repair);
         let remove = ready && !duplicates && report.is_some_and(|r| r.managed);
         card.child(
             body.child(
@@ -1081,6 +1222,8 @@ impl Workspace {
                             .text_size(px(13.))
                             .child(if duplicates {
                                 self.t("修复重复审核记录", "Repair duplicate reviews")
+                            } else if conflict_repair {
+                                self.t("修复冲突", "Repair conflict")
                             } else if renamed {
                                 self.t("修复旧版 Hook", "Repair legacy hooks")
                             } else {
@@ -1089,7 +1232,11 @@ impl Workspace {
                             .when(!install, |b| b.opacity(0.45).cursor_default())
                             .when(install, |b| {
                                 b.on_click(cx.listener(move |ui, _, _, cx| {
-                                    ui.review_primary(tool, None, false, cx)
+                                    if conflict_repair {
+                                        ui.review_primary_takeover(tool, cx)
+                                    } else {
+                                        ui.review_primary(tool, None, false, cx)
+                                    }
                                 }))
                             }),
                     )

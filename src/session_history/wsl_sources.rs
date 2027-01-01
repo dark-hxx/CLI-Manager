@@ -177,8 +177,8 @@ impl Workspace {
             None
         };
         let hint = self.t(
-            "读取发行版内 Claude Code 和 Codex 的默认历史目录，用于历史、用量、续聊和子代理。在 WSL 中运行的项目会自动加入所在发行版；移除后不再自动加入。发行版内的记录不支持在此删除。",
-            "Reads the default Claude Code and Codex history folders inside each distribution for history, usage, resume and subagents. Distributions used by WSL projects are added automatically; removed ones stay off. Records inside a distribution cannot be deleted here.",
+            "读取发行版内 Claude Code 和 Codex 的默认历史目录，用于历史、用量、续聊和子代理。在 WSL 中运行的项目会自动加入所在发行版；移除后不再自动加入。可在会话历史中删除记录，并从备份页恢复。",
+            "Reads the default Claude Code and Codex history folders inside each distribution for history, usage, resume and subagents. Distributions used by WSL projects are added automatically; removed ones stay off. Records can be archived from Session History and restored from Backups.",
         );
         col()
             .gap(px(8.))

@@ -330,6 +330,7 @@ mod tests {
 
     #[test]
     fn shell_drag_quotes_spaces_and_wsl_converts_only_cross_project_paths() {
+        crate::wsl::mounts::fixture();
         let mut source = project(1, "a");
         source.tool = Some(Tool::Codex);
         let mut drag = selection(&source);
@@ -352,6 +353,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn programs_inside_a_distribution_receive_linux_paths() {
+        crate::wsl::mounts::fixture();
         let mut source = project(1, "a");
         let mut drag = selection(&source);
         drag.entries = vec![("file name.txt".into(), false)].into();

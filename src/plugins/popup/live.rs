@@ -352,45 +352,25 @@ impl Workspace {
                 self.choose_panel_path(popup, index, cx);
                 return;
             }
-            Control::Input {
-                id, label, value, ..
-            } => {
+            Control::Input { id, value, .. } => {
                 if let Some((i, line)) = &popup.live.editor
                     && *i == index
                 {
-                    if self.preedit.is_empty() {
-                        if popup.dashboard.is_some() {
-                            let id = id.clone();
-                            let owner = popup.owner.clone();
-                            let text = line.query.trim().to_owned();
-                            popup.collapse_fields();
-                            self.plugins.popup = Some(popup);
-                            self.invoke_panel_action(owner.0, owner.1, id, Some(text), cx);
-                            return;
-                        }
-                        if !line.query.trim().is_empty()
-                            && let Some(item) = self
-                                .plugins
-                                .items
-                                .iter()
-                                .find(|it| popup.matches(it) && it.active())
-                        {
-                            let mut confirm = Popup::confirm(
-                                item,
-                                popup.project,
-                                self.t("发送输入内容给插件？", "Send input to plugin?"),
-                                format!("{} · {}\n{}", popup.owner.0, label, line.query),
-                                self.t("仅发送一次", "Send once"),
-                                CHECK,
-                                Pick::Input {
-                                    id: id.clone(),
-                                    text: line.query.clone(),
-                                },
-                            );
-                            confirm.previous = Some(Box::new(popup));
-                            self.plugins.popup = Some(confirm);
-                            return;
-                        }
+                    // 面板里的输入框可以清空后提交，菜单里的留空等于没填。
+                    let form = popup.dashboard.is_some();
+                    let typed = line.query.trim();
+                    if self.preedit.is_empty() && (form || !typed.is_empty()) {
+                        let owner = popup.owner.clone();
+                        let id = id.clone();
+                        let text = if form {
+                            typed.to_owned()
+                        } else {
+                            line.query.clone()
+                        };
+                        popup.collapse_fields();
+                        self.plugins.popup = Some(popup);
+                        self.invoke_panel_action(owner.0, owner.1, id, Some(text), cx);
+                        return;
                     }
                 } else {
                     let initial = value.clone();
@@ -496,7 +476,7 @@ impl Workspace {
         p: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let current = i == model.cursor;
+        let current = model.keyboard_nav && i == model.cursor;
         let clickable = row()
             .id(("plugin-control", i))
             .flex_none()
@@ -510,13 +490,15 @@ impl Workspace {
                 d.bg(rgb(p.active))
             })
             .when(
-                current && model.dashboard.is_some() && !matches!(field, Control::Choice { .. }),
+                current
+                    && model.dashboard.is_some()
+                    && !matches!(field, Control::Choice { .. } | Control::Input { .. }),
                 |d| d.border_1().border_color(rgb(p.accent)),
             )
             .hover(move |d| d.bg(rgb(p.hover)))
             .on_click(cx.listener(move |ui, _, _, cx| {
                 cx.stop_propagation();
-                ui.pick_plugin_row(i, cx);
+                ui.click_plugin_row(i, cx);
             }));
         let title = |label: &str| text(label, 13., p.text).min_w_0().truncate();
         match field {
@@ -541,6 +523,10 @@ impl Workspace {
                 options,
                 ..
             } => {
+                let open = model
+                    .rows
+                    .get(i + 1)
+                    .is_some_and(|r| matches!(r.pick, Pick::Option { .. }));
                 let value = options
                     .iter()
                     .find(|o| o.value == *selected)
@@ -553,16 +539,23 @@ impl Workspace {
                         row()
                             .min_w_0()
                             .max_w(px(290.))
-                            .h(px(28.))
-                            .rounded(px(6.))
-                            .bg(rgb(p.raised))
-                            .when(current && model.dashboard.is_some(), |d| {
-                                d.border_1().border_color(rgb(p.accent))
-                            })
-                            .px(px(9.))
+                            .h(px(32.))
+                            .rounded(px(7.))
+                            .bg(rgb(p.bg))
+                            .border_1()
+                            .border_color(rgb(if open || (current && model.dashboard.is_some()) {
+                                p.accent
+                            } else {
+                                p.line
+                            }))
+                            .px(px(10.))
                             .gap(px(6.))
-                            .child(text(&value, 12., p.text).truncate().min_w_0())
-                            .child(icon(DOWN, 14., p.sub)),
+                            .child(text(&value, 12.5, p.text).truncate().min_w_0())
+                            .child(icon(
+                                if open { "ChevronUp" } else { DOWN },
+                                13.,
+                                if open { p.accent } else { p.sub },
+                            )),
                     )
                     .when(model.dropdown().is_none(), |d| d.tooltip(p.tip(value)))
                     .into_any_element()
@@ -583,7 +576,19 @@ impl Workspace {
                 clickable
                     .child(title(label))
                     .child(row().flex_1())
-                    .child(text(browse, 13., p.accent).flex_none())
+                    .child(
+                        row()
+                            .flex_none()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .gap(px(5.))
+                            .rounded(px(7.))
+                            .bg(rgb(p.raised))
+                            .border_1()
+                            .border_color(rgb(p.line))
+                            .child(icon(FOLDER, 13., p.accent))
+                            .child(text(browse, 12., p.text)),
+                    )
                     .into_any_element()
             }
             Control::Input {
@@ -639,7 +644,7 @@ impl Workspace {
                                     .child(self.switch_view(("plugin-live-switch", ti), on, p))
                                     .on_click(cx.listener(move |ui, _, _, cx| {
                                         cx.stop_propagation();
-                                        ui.pick_plugin_row(ti, cx);
+                                        ui.click_plugin_row(ti, cx);
                                     })),
                             )
                         });
@@ -695,7 +700,7 @@ impl Workspace {
                             .child(text(shown, shown_size, shown_color).min_w_0().truncate())
                             .on_click(cx.listener(move |ui, _, _, cx| {
                                 cx.stop_propagation();
-                                ui.pick_plugin_row(i, cx);
+                                ui.click_plugin_row(i, cx);
                             }))
                             .into_any_element()
                     };
@@ -710,28 +715,79 @@ impl Workspace {
                         })
                         .into_any_element();
                 }
+                let mx = 10.;
+                let field_label = text(label, 12., p.sub)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .truncate();
                 if let Some(line) = editing {
-                    return row()
+                    return col()
                         .flex_none()
-                        .mx(px(12.))
-                        .h(px(42.))
-                        .gap(px(8.))
-                        .child(self.line_field(line, placeholder, p, cx))
+                        .w_full()
+                        .px(px(mx))
+                        .py(px(3.))
+                        .gap(px(5.))
+                        .child(field_label)
                         .child(
-                            p.primary(("plugin-submit", i))
-                                .child(self.t("提交", "Submit"))
-                                .on_click(cx.listener(move |ui, _, _, cx| {
-                                    cx.stop_propagation();
-                                    ui.pick_plugin_row(i, cx);
-                                })),
+                            row()
+                                .flex_none()
+                                .w_full()
+                                .gap(px(6.))
+                                .child(self.line_field(line, placeholder, p, cx))
+                                .child(
+                                    p.primary(("plugin-submit", i))
+                                        .h(px(32.))
+                                        .px(px(12.))
+                                        .rounded(px(7.))
+                                        .child(self.t("确定", "OK"))
+                                        .on_click(cx.listener(move |ui, _, _, cx| {
+                                            cx.stop_propagation();
+                                            ui.click_plugin_row(i, cx);
+                                        })),
+                                )
+                                .child(
+                                    p.button(("plugin-cancel-edit", i), self.t("取消", "Cancel"))
+                                        .h(px(32.))
+                                        .px(px(10.))
+                                        .rounded(px(7.))
+                                        .border_color(rgb(p.line))
+                                        .on_click(cx.listener(|ui, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(popup) = &mut ui.plugins.popup {
+                                                popup.live.editor = None;
+                                            }
+                                            ui.preedit.clear();
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                         .into_any_element();
                 }
-                clickable
-                    .child(title(label))
-                    .child(row().flex_1())
-                    .child(text(placeholder, 12., p.muted).min_w_0().truncate())
-                    .child(icon(CHEVRON, 14., p.sub))
+                col()
+                    .flex_none()
+                    .w_full()
+                    .px(px(mx))
+                    .py(px(3.))
+                    .gap(px(5.))
+                    .child(field_label)
+                    .child(
+                        row()
+                            .id(("plugin-control", i))
+                            .flex_none()
+                            .w_full()
+                            .h(px(32.))
+                            .px(px(10.))
+                            .rounded(px(7.))
+                            .bg(rgb(p.bg))
+                            .border_1()
+                            .border_color(rgb(if current { p.accent } else { p.line }))
+                            .cursor_text()
+                            .hover(move |d| d.border_color(rgb(p.muted)))
+                            .child(text(placeholder, 12.5, p.muted).min_w_0().truncate())
+                            .on_click(cx.listener(move |ui, _, _, cx| {
+                                cx.stop_propagation();
+                                ui.click_plugin_row(i, cx);
+                            })),
+                    )
                     .into_any_element()
             }
         }

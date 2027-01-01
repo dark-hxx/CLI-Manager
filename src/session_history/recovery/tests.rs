@@ -131,7 +131,7 @@ fn archive_check_restore_only_selected_and_preserve_contents() {
         entry.file.modified
     );
     assert!(item.dir.starts_with(base));
-    assert!(!tmp.path().join(".fardock-history-backups").exists());
+    assert!(!tmp.path().join(".cli-manager-history-backups").exists());
     assert!(item.dir.join("session.bak").exists());
     let dest = tmp.path().join("manifest.json");
     store::export(base, item, &dest).unwrap();
@@ -331,5 +331,131 @@ fn failed_parent_chain_preflight_keeps_all_originals_and_rejects_malformed_base(
     );
     assert!(entries.iter().all(|e| e.path().exists()));
     assert_eq!(fs::read(&bad)?, Vec::<u8>::new());
+    Ok(())
+}
+
+#[cfg(windows)]
+struct WslTemp {
+    place: crate::wsl::Place,
+    path: String,
+}
+
+#[cfg(windows)]
+impl WslTemp {
+    fn create(distro: &str) -> Option<Self> {
+        let place = crate::wsl::Place {
+            distro: Some(distro.to_owned()),
+            dir: "/tmp".into(),
+        };
+        let output = place
+            .run(
+                &["/usr/bin/mktemp", "-d", "/tmp/fardock-history-test.XXXXXX"],
+                b"",
+                512,
+            )
+            .ok()?;
+        if output.code != Some(0) {
+            return None;
+        }
+        let path = String::from_utf8(output.bytes).ok()?.trim().to_owned();
+        (path.starts_with("/tmp/fardock-history-test.") && !path.contains(char::is_control))
+            .then_some(Self { place, path })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WslTemp {
+    fn drop(&mut self) {
+        let _ = self
+            .place
+            .run(&["/usr/bin/rm", "-rf", "--", &self.path], b"", 64);
+    }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+#[ignore = "requires a registered Linux WSL distribution; run manually on Windows"]
+fn wsl_session_history_archives_and_restores_through_the_distribution() -> anyhow::Result<()> {
+    let distro = crate::settings::native::wsl::list()
+        .into_iter()
+        .find(|name| !name.to_ascii_lowercase().starts_with("docker"))
+        .ok_or_else(|| anyhow::anyhow!("No Linux WSL distribution is registered"))?;
+    let temp = WslTemp::create(&distro)
+        .ok_or_else(|| anyhow::anyhow!("Cannot create an isolated WSL temp directory"))?;
+    let home = format!("{}/home", temp.path);
+    let root = format!("{home}/.codex/sessions");
+    let path = format!("{root}/session.jsonl");
+    let created = temp.place.run(&["/usr/bin/mkdir", "-p", &root], b"", 64)?;
+    anyhow::ensure!(
+        created.code == Some(0),
+        "Could not create isolated WSL sessions directory"
+    );
+    temp.place.replace(&path, None, MESSAGE.as_bytes())?;
+    let root_unc = crate::wsl::to_unc(&distro, &root).expect("valid WSL session root");
+    let home_unc = crate::wsl::to_unc(&distro, &home).expect("valid WSL CLI Home");
+    let mut sources = Sources::default();
+    anyhow::ensure!(
+        sources.add_wsl(home_unc),
+        "Could not register temporary WSL source"
+    );
+    let index = crate::session_history::reader::catalog(
+        &sources,
+        None,
+        Default::default(),
+        || true,
+        |_, _, _| {},
+    );
+    let session_unc = crate::wsl::to_unc(&distro, &path).expect("valid WSL session path");
+    let entry = index
+        .entries
+        .iter()
+        .find(|entry| entry.path() == session_unc && entry.root == root_unc)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Temporary WSL history was not indexed"))?;
+    let repository = tempfile::tempdir()?;
+
+    store::archive(repository.path(), &sources, std::slice::from_ref(&entry))
+        .map_err(|issue| anyhow::anyhow!("WSL history archive failed: {issue:?}"))?;
+    anyhow::ensure!(
+        temp.place.fingerprint(&path)?.is_none(),
+        "WSL session remained after archive"
+    );
+    let listing = store::list(Some(repository.path()), &sources);
+    anyhow::ensure!(
+        !listing.partial && listing.backups.len() == 1,
+        "WSL backup was not listed"
+    );
+    let backup = listing.backups[0].clone();
+    store::restore(repository.path(), &sources, &backup, Action::Check)
+        .map_err(|issue| anyhow::anyhow!("WSL history restore check failed: {issue:?}"))?;
+
+    temp.place.replace(&path, None, b"replacement must win")?;
+    anyhow::ensure!(
+        store::restore(repository.path(), &sources, &backup, Action::Restore)
+            == Err(Issue::Conflict),
+        "Restore overwrote an existing WSL session"
+    );
+    anyhow::ensure!(
+        temp.place.read(&path, 1024)?.as_deref() == Some(b"replacement must win".as_slice()),
+        "Existing WSL session changed during conflict handling"
+    );
+    temp.place.remove_file_if_unchanged(
+        &path,
+        &temp
+            .place
+            .fingerprint(&path)?
+            .expect("replacement fingerprint"),
+    )?;
+    store::restore(repository.path(), &sources, &backup, Action::Restore)
+        .map_err(|issue| anyhow::anyhow!("WSL history restore failed: {issue:?}"))?;
+    anyhow::ensure!(
+        temp.place.read(&path, 1024)?.as_deref() == Some(MESSAGE.as_bytes()),
+        "WSL session contents were not restored"
+    );
+    let listing = store::list(Some(repository.path()), &sources);
+    anyhow::ensure!(
+        !listing.partial && listing.backups.is_empty(),
+        "Restored WSL history should be classified as restored, not recoverable"
+    );
     Ok(())
 }

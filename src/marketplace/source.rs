@@ -46,10 +46,11 @@ impl SourceDialog {
 
     fn candidate(&self) -> anyhow::Result<MarketSource> {
         if self.custom {
-            MarketSource::custom(
+            Ok(MarketSource::custom(
                 &self.repository.query,
                 self.key.as_deref().unwrap_or_default(),
-            )
+            )?
+            .settled())
         } else {
             MarketSource::official()
         }

@@ -2,7 +2,7 @@
 //! installed. Only package directories are retired; storage/ is never part of an update.
 use super::{
     Manifest, package,
-    trust::{LocalTrust, Origin},
+    trust::{self, Key, LocalTrust, Origin},
 };
 use crate::{files::text_buffer::identity, local_fs::local_drive_metadata};
 use anyhow::{Context, Result, ensure};
@@ -41,7 +41,7 @@ pub(super) struct Registry {
 impl Record {
     fn check_origin(&self, origin: Origin) -> Result<()> {
         ensure!(
-            self.origin.matches(origin),
+            trust::succeeds(&self.manifest.id, self.origin, origin),
             "签名来源变化，请先卸载旧版 / Signer changed; uninstall first"
         );
         Ok(())
@@ -190,7 +190,10 @@ impl std::ops::Deref for Preview {
 pub(super) struct Store {
     pub(super) root: PathBuf,
     pub(super) local: LocalTrust,
-    pub(super) trusted: Option<[u8; 32]>,
+    pub(super) trusted: Option<Key>,
+    pub(super) community: Option<Key>,
+    /// 以前的官方公钥。只用来说明旧安装为什么不能启动，以及干净地卸载它。
+    pub(super) retired: Option<Key>,
 }
 
 pub(super) fn present(path: &Path) -> Result<bool> {
@@ -273,6 +276,8 @@ impl Store {
         Self {
             root: data.join("plugins"),
             trusted,
+            community: None,
+            retired: None,
             local: LocalTrust::default(),
         }
     }
@@ -341,15 +346,33 @@ impl Store {
     fn trust(&self) -> package::Trust<'_> {
         package::Trust {
             official: self.trusted.as_ref(),
+            community: self.community.as_ref(),
             local: Some(&self.local),
         }
+    }
+
+    fn signed_by_retired(&self, m: &Manifest, origin: Origin) -> bool {
+        let trust = package::Trust {
+            official: self.retired.as_ref(),
+            ..Default::default()
+        };
+        matches!(origin, Origin::Official | Origin::Legacy)
+            && self.retired.is_some()
+            && self.check_files(m, origin, trust).is_ok()
     }
 
     pub fn checked(&self, m: &Manifest, origin: Origin) -> Result<PathBuf> {
         m.compatible()?;
         self.local.allow(origin, m)?;
         self.trust_current()?;
-        self.check_files(m, origin, self.trust())
+        self.check_files(m, origin, self.trust()).map_err(|error| {
+            if self.signed_by_retired(m, origin) {
+                return error.context(
+                    "此插件使用旧签名，请卸载后从插件市场重新安装（保留插件数据） / Signed with the former key. Uninstall it and install it again from the marketplace. Plugin data is kept.",
+                );
+            }
+            error
+        })
     }
 
     fn check_files(
@@ -369,18 +392,28 @@ impl Store {
     }
 
     pub fn inspect(&self, current: &Registry, path: &Path) -> Result<Preview> {
-        self.inspect_with(current, path, self.trust())
+        self.inspect_with(current, path, self.trust(), None)
     }
 
-    pub(super) fn inspect_official(&self, path: &Path) -> Result<Preview> {
-        self.inspect_with(
-            &Registry::default(),
-            path,
-            package::Trust {
+    /// 在线目录里的包只能由目录自己的签名者授权，不看本地信任设置。
+    pub(super) fn inspect_market(
+        &self,
+        path: &Path,
+        origin: Origin,
+        signature: Option<&str>,
+    ) -> Result<Preview> {
+        let trust = match origin {
+            Origin::Official => package::Trust {
                 official: self.trusted.as_ref(),
-                local: None,
+                ..Default::default()
             },
-        )
+            Origin::Community => package::Trust {
+                community: self.community.as_ref(),
+                ..Default::default()
+            },
+            _ => self.trust(),
+        };
+        self.inspect_with(&Registry::default(), path, trust, signature)
     }
 
     fn inspect_with(
@@ -388,11 +421,12 @@ impl Store {
         current: &Registry,
         path: &Path,
         trust: package::Trust<'_>,
+        signature: Option<&str>,
     ) -> Result<Preview> {
         let staged = tempfile::Builder::new()
             .prefix("install-")
             .tempdir_in(self.subdir("staging")?)?;
-        let (manifest, origin) = package::unpack(path, staged.path(), trust)?;
+        let (manifest, origin) = package::unpack(path, staged.path(), trust, signature)?;
         if let Ok(old) = current.find(&manifest.id) {
             upgrade(&old.manifest, &manifest)?;
             old.check_origin(origin)?;
@@ -417,7 +451,12 @@ impl Store {
         Ok(())
     }
 
-    pub fn install(&self, current: &mut Registry, preview: Preview) -> Result<Option<Manifest>> {
+    /// 返回不再需要的旧版本，由调用方在新版本确认可用后清理。
+    pub fn install(
+        &self,
+        current: &mut Registry,
+        preview: Preview,
+    ) -> Result<Vec<(Manifest, Origin)>> {
         self.verify_preview(&preview)?;
         let Preview {
             origin,
@@ -433,7 +472,7 @@ impl Store {
             values: Default::default(),
             previous: None,
         };
-        let mut retired = None;
+        let mut retired = Vec::new();
         if let Some(index) = next
             .records
             .iter()
@@ -445,8 +484,13 @@ impl Store {
             record.enabled = old.enabled;
             record.values = old.values;
             record.retain_compatible_settings();
-            retired = old.previous;
-            record.previous = Some(old.manifest);
+            retired.extend(old.previous.map(|m| (m, old.origin)));
+            if old.origin.matches(origin) {
+                record.previous = Some(old.manifest);
+            } else {
+                // 换了签名来源，旧版本按新来源验不过签，不能留作回退。
+                retired.push((old.manifest, old.origin));
+            }
         }
         let parent = self.subdir("installed")?.join(&record.manifest.id);
         create(&parent)?;
@@ -584,14 +628,15 @@ impl Store {
                     _ => vec![],
                 },
             };
-            self.check_files(
-                m,
-                origin,
-                package::Trust {
-                    official: self.trusted.as_ref(),
-                    local: Some(&local),
-                },
-            )?;
+            let trust = package::Trust {
+                local: Some(&local),
+                ..self.trust()
+            };
+            if let Err(error) = self.check_files(m, origin, trust)
+                && !self.signed_by_retired(m, origin)
+            {
+                return Err(error);
+            }
             fs::rename(&dir, &staged).context("无法移入卸载暂存区 / Could not stage removal")
         })?;
         after_exit(|| {

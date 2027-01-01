@@ -122,7 +122,7 @@ fn read_image_file(path: &Path) -> Result<DynamicImage, Issue> {
 
 fn save_image(mut image: DynamicImage) -> Result<TempPath, Issue> {
     let mut target = tempfile::Builder::new()
-        .prefix("fardock-clipboard-")
+        .prefix("cli-manager-clipboard-")
         .suffix(".png")
         .tempfile()
         .map_err(|_| Issue::Write)?;

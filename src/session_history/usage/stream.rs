@@ -70,6 +70,8 @@ pub(super) struct Stream {
     // 直接调用与它的完成事件可能落在两次增量采样中，去重编号须随流保留。
     seen: HashSet<String>,
     codex_messages: CodexMessages,
+    // Live detail only; never carry a relay's limit across a model change.
+    reported_limit: Option<u64>,
     pub(super) offset: u64,
     // 子代理自己的记录：侧链行就是正文，只累计用量，不取活动明细。
     pub(super) agent: bool,
@@ -325,12 +327,31 @@ impl Stream {
                     ];
                     let label = model(message.model);
                     if linked.is_some() && counts != [0; 4] {
+                        if result.active_model != label || label.is_empty() {
+                            self.reported_limit = None;
+                        }
+                        let reported = [
+                            c.context_window_size.as_ref(),
+                            c.model_context_window.as_ref(),
+                            c.context_window.as_ref(),
+                            message.context_window.as_ref(),
+                            message.model_context_window.as_ref(),
+                            record.context_window.as_ref(),
+                            record.model_context_window.as_ref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .find_map(reported_window);
+                        self.reported_limit = reported.or(self.reported_limit);
                         result.active_model.clone_from(&label);
                         result.effort = effort(record.effort.as_ref());
                         let used = counts[0]
                             .saturating_add(counts[2])
                             .saturating_add(counts[3]);
-                        result.set_context(used, claude_window(&label));
+                        result.set_context(
+                            used,
+                            self.reported_limit.or_else(|| claude_window(&label)),
+                        );
                     }
                     let included = state.in_day(day, record.timestamp.as_ref());
                     if let Some(id) = message.id.filter(|s| !s.is_empty()) {

@@ -46,6 +46,22 @@ pub(super) struct Instance {
     created: u64,
 }
 
+#[cfg(test)]
+impl LocalCore {
+    pub(crate) fn fixture(lan: Option<std::net::Ipv4Addr>) -> Self {
+        Self {
+            base: "http://127.0.0.1:17642".into(),
+            lan,
+            instance: Instance {
+                root: PathBuf::new(),
+                image: PathBuf::new(),
+                pid: 0,
+                created: 0,
+            },
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Record {
     pid: u32,
@@ -337,7 +353,7 @@ impl LocalCore {
             .arg("--data-dir")
             .arg(instance.root.join("data"))
             .args([
-                "token", "create", "--label", "FarDock", "--days", "7", "--plain",
+                "token", "create", "--label", "CLI-Manager", "--days", "7", "--plain",
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
@@ -358,7 +374,7 @@ impl LocalCore {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    bail!("本机授权未完成，请在 Core 检查 FarDock 设备");
+                    bail!("本机授权未完成，请在 Core 检查 CLI-Manager 设备");
                 }
             }
         }
