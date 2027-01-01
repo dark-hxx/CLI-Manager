@@ -9,11 +9,15 @@ impl Workspace {
         manifest: &crate::plugins::Manifest,
     ) -> String {
         match origin {
-            Origin::Developer | Origin::UnsignedData
-                if crate::plugins::bundled::genuine(manifest) =>
-            {
+            Origin::UnsignedData if crate::plugins::bundled::embedded(manifest) => {
                 self.t("随主程序附带", "Bundled with the app").into()
             }
+            Origin::Developer if crate::plugins::bundled::formerly_bundled(manifest) => self
+                .t(
+                    "以前随主程序附带，可从插件市场更新",
+                    "Formerly bundled. Update from the marketplace",
+                )
+                .into(),
             Origin::Legacy => self.t("旧版安装记录", "Legacy installation").into(),
             Origin::Official => self
                 .t("官方签名已验证", "Verified official signature")
@@ -74,8 +78,8 @@ impl Workspace {
                 Change::Developer(false) => (
                     self.t("关闭开发者模式","Disable developer mode"),
                     self.t(
-                        "将停止并禁用自行安装的未签名原生插件，保留插件和数据。随主程序附带的不受影响。",
-                        "Unsigned native plugins you installed will stop and be disabled. Packages and data are retained. Bundled plugins are not affected.",
+                        "将停止并禁用自行安装的未签名原生插件，保留插件和数据。以前随主程序附带的不受影响。",
+                        "Unsigned native plugins you installed will stop and be disabled. Packages and data are retained. Formerly bundled plugins are not affected.",
                     ),
                 ),
                 Change::Add(_) => (

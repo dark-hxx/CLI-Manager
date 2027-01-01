@@ -41,7 +41,7 @@ pub(super) struct Registry {
 impl Record {
     fn check_origin(&self, origin: Origin) -> Result<()> {
         ensure!(
-            trust::succeeds(&self.manifest.id, self.origin, origin),
+            trust::succeeds(&self.manifest, self.origin, origin),
             "签名来源变化，请先卸载旧版 / Signer changed; uninstall first"
         );
         Ok(())

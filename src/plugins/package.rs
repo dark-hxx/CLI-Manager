@@ -260,7 +260,7 @@ fn check_signature(dir: &Path, raw: &[u8], kind: Kind, trust: Trust<'_>) -> Resu
         ensure!(
             trust
                 .local
-                .is_some_and(|l| l.developer || super::bundled::genuine_bytes(raw)),
+                .is_some_and(|l| l.developer || super::bundled::formerly_bundled_bytes(raw)),
             "未签名原生插件仅限本地开发，请在「本地安装 → 开发者与信任」中设置 / Unsigned native plugin: see Local install → Developer & trust"
         );
         return Ok(Origin::Developer);

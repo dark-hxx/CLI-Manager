@@ -1395,7 +1395,7 @@ fn e2e_remote_plugin_package_bridge_pair_terminal_and_revoke() -> Result<()> {
     let version = preview.version.clone();
     host.apply(Action::Install, Some(preview), true)?;
     host.apply(Action::Enable(plugin_id.clone()), None, true)?;
-    // 与主程序内嵌的包相同时，启用已经把它启动了。
+    // 以前随主程序附带的版本，启用时已经启动。
     if !host.items().remove(0).active() {
         host.apply(Action::Start(plugin_id.clone()), None, true)?;
     }

@@ -59,20 +59,6 @@ def notices(package, standard):
     raise ValueError(f"Check license manually: {package['id']}")
 
 
-def dependencies(target, manifest=None):
-    return json.loads(subprocess.check_output([
-        "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
-        "--filter-platform", target,
-        *(["--manifest-path", str(manifest)] if manifest else []),
-    ]))
-
-
-def external(metadata):
-    # Path dependencies are this repository's own code.
-    return [p for p in metadata["packages"]
-            if p["source"] and p["id"] not in metadata["workspace_members"]]
-
-
 def main(destination, executable, version, target="x86_64-pc-windows-msvc"):
     public = Path(__file__).with_name("market.pub").read_bytes().strip()
     if len(base64.b64decode(public, validate=True)) != 32:
@@ -96,16 +82,14 @@ def main(destination, executable, version, target="x86_64-pc-windows-msvc"):
                 raise ValueError("Packaging requires a Windows x64 cli-manager.exe")
         else:
             raise ValueError(f"Unsupported target: {target}")
-    metadata = dependencies(target)
+    metadata = json.loads(subprocess.check_output([
+        "cargo", "metadata", "--locked", "--offline", "--format-version", "1",
+        "--filter-platform", target,
+    ]))
     if not any(p["id"] in metadata["workspace_members"] and p["name"] == "cli-manager"
                and p["version"] == version for p in metadata["packages"]):
         raise ValueError("Executable does not match CLI-Manager package version")
-    packages = {p["id"]: p for p in external(metadata)}
-    # Native plugins embedded in the executable; keep in step with src/plugins/bundled.rs.
-    if target == "x86_64-pc-windows-msvc":
-        plugin = Path(__file__).resolve().parents[1] / "examples/plugins/clim-remote/Cargo.toml"
-        packages.update((p["id"], p) for p in external(dependencies(target, plugin)))
-    packages = list(packages.values())
+    packages = [p for p in metadata["packages"] if p["id"] not in metadata["workspace_members"]]
     serde_dir = package_dir(next(p for p in packages if p["name"] == "serde"))
     standard = {kind: (serde_dir / f"LICENSE-{kind}").read_text(encoding="utf-8").strip()
                 for kind in ("APACHE", "MIT")}

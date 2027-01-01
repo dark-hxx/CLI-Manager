@@ -39,11 +39,16 @@ impl Origin {
     }
 }
 
-/// 能否用 `new` 来源的版本更新 `old` 来源的安装。来源必须相同，只有随程序附带的
-/// 数据插件例外：它们没有签名，可以换成官方签名的版本。
-pub(super) fn succeeds(id: &str, old: Origin, new: Origin) -> bool {
-    old.matches(new)
-        || (old == Origin::UnsignedData && new == Origin::Official && super::bundled::includes(id))
+/// 能否用 `new` 来源的版本更新已安装的 `old`。来源必须相同，只有随程序附带的数据插件和
+/// 以前附带的原生插件例外：它们没有签名，可以换成官方签名的版本。
+pub(super) fn succeeds(old: &super::Manifest, origin: Origin, new: Origin) -> bool {
+    use super::bundled;
+    let unsigned = match origin {
+        Origin::UnsignedData => bundled::includes(&old.id),
+        Origin::Developer => bundled::formerly_bundled(old),
+        _ => false,
+    };
+    origin.matches(new) || (unsigned && new == Origin::Official)
 }
 
 pub(crate) fn fingerprint(key: &Key) -> String {
@@ -91,7 +96,7 @@ impl LocalTrust {
     pub(super) fn allow(&self, origin: Origin, manifest: &super::Manifest) -> Result<()> {
         match origin {
             Origin::Developer => ensure!(
-                self.developer || super::bundled::genuine(manifest),
+                self.developer || super::bundled::formerly_bundled(manifest),
                 "未签名原生插件需要开启开发者模式 / Unsigned native plugin requires developer mode"
             ),
             Origin::User(key) => ensure!(

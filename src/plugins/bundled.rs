@@ -1,15 +1,15 @@
-//! 随主程序附带的插件。首次启动时装好，是否直接启用由 [`Bundle::enabled`] 决定。
-//! 这里只嵌入打包结果，来源与更新步骤见 `assets/README.md`。
-//! 安装时走与本地安装相同的校验。原生包不带签名，只有清单与内嵌包完全一致的那一份免开发者模式，
-//! 清单列出每个文件的 SHA-256，所以换掉程序或改动清单都不再算附带插件。
+//! 随主程序附带的插件，目前是内置主题。首次启动时装好并启用，之后和自己安装的插件一样，可以停用、卸载。
+//! 源码在独立的插件仓库，这里只嵌入打包结果，见 `assets/README.md`。
+//! 安装时走与本地安装相同的校验；不带签名，因此不会获得原生插件的权限。
 use super::{Action, Kind, Manifest, host::Host, package, registry::present, trust::Origin};
 use anyhow::{Context, Result};
 use semver::Version;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Cursor, Read, Write},
+    io::{Cursor, Write},
     path::Path,
     sync::LazyLock,
 };
@@ -19,51 +19,124 @@ pub(super) struct Bundle {
     pub id: &'static str,
     pub version: &'static str,
     pub package: &'static [u8],
-    /// 首次装好后直接启用。默认停用的始终留在列表里，等用户自己打开。
-    pub enabled: bool,
 }
 
-pub(super) const BUNDLES: &[Bundle] = &[
-    Bundle {
-        id: "cli-manager.themes",
-        version: "1.0.0",
-        package: include_bytes!("../../assets/plugins/cli-manager.themes.fdplug"),
-        enabled: true,
-    },
-    // 原生程序，目前只有 Windows x64 的包。
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    Bundle {
-        id: "fardock.clim-remote",
-        version: "0.1.10",
-        package: include_bytes!("../../assets/plugins/fardock.clim-remote.fdplug"),
-        enabled: false,
-    },
-];
-
-/// 各内嵌包的清单：原始字节与解析结果。
-static MANIFESTS: LazyLock<Vec<(Vec<u8>, Manifest)>> = LazyLock::new(|| {
-    let read = |bundle: &Bundle| -> Result<_> {
-        let mut raw = Vec::new();
-        zip::ZipArchive::new(Cursor::new(bundle.package))?
-            .by_name(package::MANIFEST)?
-            .read_to_end(&mut raw)?;
-        let manifest = serde_json::from_slice(&raw)?;
-        Ok((raw, manifest))
-    };
-    BUNDLES.iter().filter_map(|b| read(b).ok()).collect()
-});
-
-/// 这份清单就是随主程序附带的那一份。
-pub(crate) fn genuine(manifest: &Manifest) -> bool {
-    MANIFESTS.iter().any(|(_, known)| known == manifest)
-}
-
-pub(super) fn genuine_bytes(raw: &[u8]) -> bool {
-    MANIFESTS.iter().any(|(known, _)| known == raw)
-}
+pub(super) const BUNDLES: &[Bundle] = &[Bundle {
+    id: "cli-manager.themes",
+    version: "1.0.0",
+    package: include_bytes!("../../assets/plugins/cli-manager.themes.fdplug"),
+}];
 
 pub(crate) fn includes(id: &str) -> bool {
     BUNDLES.iter().any(|bundle| bundle.id == id)
+}
+
+/// 这份清单就是当前随主程序附带的那一份。
+pub(crate) fn embedded(manifest: &Manifest) -> bool {
+    static MANIFESTS: LazyLock<Vec<Manifest>> = LazyLock::new(|| {
+        let ids = BUNDLES.iter().map(|bundle| bundle.id);
+        ids.filter_map(|id| self::manifest(id).ok()).collect()
+    });
+    MANIFESTS.contains(manifest)
+}
+
+/// 曾随主程序附带、现已改从插件市场安装的原生包。它们没有签名，只按指纹认出已经装好的旧版，
+/// 让它不开开发者模式也能继续用，并能换成官方签名版。新版本都有签名，不要再往这里加。
+struct Past {
+    id: &'static str,
+    version: &'static str,
+    /// `manifest.json` 原始字节的 SHA-256。
+    manifest: &'static str,
+    /// 清单里登记的入口程序 SHA-256。
+    program: &'static str,
+}
+
+const PAST: &[Past] = &[
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.4",
+        manifest: "36c79959dfe4077512cf7b24d8cbe0a1c77ec72eb8b2f91cfaa7ba18b00db13b",
+        program: "9ee15cb91e7ff6611dcd1dc5829818631115a2c53272218a23cc3e4b539efa93",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.5",
+        manifest: "da5744a2a5dae9e9475b058c9b487367a7b8f968ecf74f597ded06f43dc2d6a7",
+        program: "06a5f33bcc48193b08c7fc6878fbe9364dd3b31beb8384645aa404d7b1fed29a",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.6",
+        manifest: "883d34d5a55792b92a4162be70ba1f905a6857475ee406821e39b202fba1b909",
+        program: "74371ecaa7b77c67cb77df008bb23d462a8682e982913807edf142d6e454de8e",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.7",
+        manifest: "3e32aa89447e54cd414296e8191d0302c1a5757b95e772bd7f84666012ddbb8e",
+        program: "fd6711d451feb3888d19ee8e280f541d89f3e4c75c690cc55e7e2c613b1c4576",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.8",
+        manifest: "5380b33bb65ec47e1d0cd95c346408a99719212961867db077a31bb8250606f9",
+        program: "1cdee632ae106af86a2f66c0063c7701df1642f4d346e470e73cc96c21c20d7d",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.9",
+        manifest: "a2244419dc10d8755905152ac50c62d9d69058920403ffa65443a5ba0877ef21",
+        program: "d3ab5f33a1ed732f534b29723ce939f38b1f9ef256d17907d09fdf3a24a423d9",
+    },
+    Past {
+        id: "fardock.clim-remote",
+        version: "0.1.10",
+        manifest: "90e4047f64d96e7be24c17c25be996098a3757215e5b0eda40444bdec070f273",
+        program: "eec6c981d0e403f9777c810819f5c32362d2e67e7db343253cd7fe5669401b0e",
+    },
+];
+
+#[cfg(test)]
+thread_local! {
+    /// 测试用的旧附带包，只对当前线程有效。
+    static FIXTURES: std::cell::RefCell<Vec<Past>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn past(matches: impl Fn(&Past) -> bool) -> bool {
+    #[cfg(test)]
+    if FIXTURES.with_borrow(|list| list.iter().any(&matches)) {
+        return true;
+    }
+    PAST.iter().any(matches)
+}
+
+/// 登记里的这一份是旧版主程序附带的。运行前还会用 [`formerly_bundled_bytes`] 核对磁盘上的清单。
+pub(crate) fn formerly_bundled(manifest: &Manifest) -> bool {
+    manifest.kind == Kind::Native
+        && past(|known| {
+            known.id == manifest.id
+                && known.version == manifest.version
+                && manifest.files.get(&manifest.entry).map(String::as_str) == Some(known.program)
+        })
+}
+
+pub(super) fn formerly_bundled_bytes(raw: &[u8]) -> bool {
+    let digest = format!("{:x}", Sha256::digest(raw));
+    past(|known| known.manifest == digest)
+}
+
+#[cfg(test)]
+pub(super) fn remember_past(raw: &[u8]) -> Result<()> {
+    let manifest: Manifest = serde_json::from_slice(raw)?;
+    let keep = |text: &str| -> &'static str { Box::leak(text.to_owned().into_boxed_str()) };
+    let past = Past {
+        id: keep(&manifest.id),
+        version: keep(&manifest.version),
+        manifest: keep(&format!("{:x}", Sha256::digest(raw))),
+        program: keep(&manifest.files[&manifest.entry]),
+    };
+    FIXTURES.with_borrow_mut(|list| list.push(past));
+    Ok(())
 }
 
 /// 对话模式曾是附带插件，现在是主程序自己的功能。
@@ -128,13 +201,10 @@ impl Host {
             self.remember(&seen)?;
         }
         for bundle in BUNDLES {
-            let handled = seen.get(bundle.id).is_some_and(|v| v == bundle.version);
-            // 默认停用的没有别的安装途径，不在登记里就补回来，仍是停用。
-            let missing = !bundle.enabled && self.registry.find(bundle.id).is_err();
-            if handled && !missing {
+            if seen.get(bundle.id).is_some_and(|v| v == bundle.version) {
                 continue;
             }
-            self.offer(bundle, missing || !seen.contains_key(bundle.id))?;
+            self.offer(bundle, !seen.contains_key(bundle.id))?;
             seen.insert(bundle.id.into(), bundle.version.into());
             self.remember(&seen)?;
         }
@@ -170,7 +240,7 @@ impl Host {
         let wanted = match installed {
             // 用户换成了签名版或更新的版本，不去动它。
             Some(item) => {
-                matches!(item.origin, Origin::UnsignedData | Origin::Developer)
+                Origin::UnsignedData == item.origin
                     && Version::parse(bundle.version)? > Version::parse(&item.manifest.version)?
             }
             None => first,
@@ -187,28 +257,10 @@ impl Host {
         let _ = fs::remove_file(&path);
         self.apply(Action::Install, Some(preview?), true)?;
         // 升级时保留用户原来的启用状态。
-        if fresh && bundle.enabled {
+        if fresh {
             self.apply(Action::Enable(bundle.id.into()), None, true)?;
         }
         Ok(())
-    }
-
-    /// 随主程序启动已启用的附带原生插件，电脑重启后不用再进来点一次。
-    /// 失败记在插件状态里，可在列表中重试，不影响其他插件。
-    pub(super) fn start_bundled(&mut self) {
-        for bundle in BUNDLES {
-            let enabled = self.registry.find(bundle.id).is_ok_and(|r| r.enabled);
-            if enabled && self.starts_when_enabled(bundle.id) {
-                let _ = self.apply(Action::Start(bundle.id.into()), None, true);
-            }
-        }
-    }
-
-    /// 附带的原生插件启用后直接运行，不必再去点一次启动。
-    pub(super) fn starts_when_enabled(&self, id: &str) -> bool {
-        self.registry
-            .find(id)
-            .is_ok_and(|r| r.manifest.kind == Kind::Native && genuine(&r.manifest))
     }
 }
 
@@ -273,7 +325,6 @@ mod tests {
 
     /// 装过对话模式插件的数据目录：登记、包文件和处理记录都和旧版写的一样。
     fn with_former(data: &Path, enabled: bool) -> Result<Store> {
-        use sha2::{Digest, Sha256};
         let store = Store::new(data, None);
         let mut host = Host::load(Store::new(data, None))?;
         host.install_bundled()?;
@@ -361,6 +412,31 @@ mod tests {
         Ok(())
     }
 
+    /// 远程插件改从市场安装后，旧的处理记录不影响启动，也不会再装上它。
+    #[test]
+    fn a_ledger_entry_of_a_plugin_no_longer_bundled_is_harmless() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let host = open(data.path())?;
+        fs::write(
+            host.store.root.join(LEDGER),
+            format!(r#"{{"{ID}":"1.0.0","fardock.clim-remote":"0.1.9"}}"#),
+        )?;
+        let host = open(data.path())?;
+        assert_eq!(host.items().len(), BUNDLES.len());
+        assert_eq!(state(&host), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn past_fingerprints_are_complete_and_never_cover_signed_data_plugins() {
+        for known in PAST {
+            assert!(Version::parse(known.version).is_ok() && !includes(known.id));
+            for hash in [known.manifest, known.program] {
+                assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+            }
+        }
+    }
+
     /// 换了包却忘了改版本号时，在这里失败，否则已安装的用户收不到更新。
     #[test]
     fn declared_versions_match_the_embedded_packages() -> Result<()> {
@@ -371,206 +447,9 @@ mod tests {
             let item = items.iter().find(|item| item.manifest.id == bundle.id);
             assert_eq!(
                 item.map(|item| (item.enabled, item.manifest.version.as_str())),
-                Some((bundle.enabled, bundle.version))
+                Some((true, bundle.version))
             );
         }
         Ok(())
-    }
-
-    /// 内嵌的原生包和仓库里的源码要是同一个版本，改了源码记得重新打包。
-    #[test]
-    fn native_packages_match_the_versions_in_the_source_tree() -> Result<()> {
-        let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins");
-        let mut versions = BTreeMap::new();
-        for dir in fs::read_dir(sources)? {
-            if let Ok(text) = fs::read(dir?.path().join("plugin.json")) {
-                let source: Value = serde_json::from_slice(&text)?;
-                versions.insert(source["id"].to_string(), source["version"].clone());
-            }
-        }
-        for bundle in BUNDLES {
-            if manifest(bundle.id)?.kind == Kind::Native {
-                let id = Value::from(bundle.id).to_string();
-                assert_eq!(versions.get(&id), Some(&Value::from(bundle.version)));
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    mod native {
-        use super::*;
-        use crate::plugins::{Status, registry::Registry, trust::Change};
-
-        fn bundle() -> &'static Bundle {
-            BUNDLES.iter().find(|b| !b.enabled).unwrap()
-        }
-
-        /// 与主程序启动时一样：先给出界面上下文，再装好附带插件。
-        fn open(data: &Path) -> Result<Host> {
-            let mut host = Host::load(Store::new(data, None))?;
-            host.present(crate::plugins::presentation::Presentation {
-                lang: crate::model::Language::Chinese,
-                theme: crate::style::Theme::new(false),
-                font: "Segoe UI".into(),
-                size: 13,
-            });
-            host.install_bundled()?;
-            Ok(host)
-        }
-
-        fn item(host: &Host) -> Option<crate::plugins::Item> {
-            let mut items = host.items().into_iter();
-            items.find(|item| item.manifest.id == bundle().id)
-        }
-
-        fn write(path: &Path, change: impl Fn(&mut Value)) -> Result<()> {
-            let mut value = serde_json::from_slice(&fs::read(path)?)?;
-            change(&mut value);
-            Ok(fs::write(path, serde_json::to_vec(&value)?)?)
-        }
-
-        #[test]
-        fn it_waits_in_the_list_and_runs_once_enabled_without_developer_mode() -> Result<()> {
-            let data = tempfile::tempdir()?;
-            let mut host = open(data.path())?;
-            assert_eq!(item(&host).map(|i| i.status), Some(Status::Disabled));
-            assert!(!host.store.local.developer);
-
-            // 只监听本机的空闲端口，不碰局域网。
-            let port = std::net::TcpListener::bind("127.0.0.1:0")?
-                .local_addr()?
-                .port();
-            fs::write(
-                host.store.storage(bundle().id)?.join("agent_prefs.json"),
-                format!(r#"{{"bindIp":"127.0.0.1","port":{port}}}"#),
-            )?;
-            host.apply(Action::Enable(bundle().id.into()), None, true)?;
-            assert!(matches!(item(&host).unwrap().status, Status::Running(_)));
-
-            // 重新打开主程序后自动恢复运行；停用后不再启动。
-            drop(host);
-            let mut host = open(data.path())?;
-            assert!(!matches!(item(&host).unwrap().status, Status::Running(_)));
-            host.start_bundled();
-            assert!(matches!(item(&host).unwrap().status, Status::Running(_)));
-
-            // 开关开发者模式不影响它。
-            for on in [true, false] {
-                host.apply(Action::Trust(Change::Developer(on)), None, true)?;
-                assert!(matches!(item(&host).unwrap().status, Status::Running(_)));
-            }
-            host.apply(Action::Disable(bundle().id.into()), None, true)?;
-            host.start_bundled();
-            assert_eq!(item(&host).map(|i| i.status), Some(Status::Disabled));
-            Ok(())
-        }
-
-        #[test]
-        fn it_comes_back_disabled_after_being_removed() -> Result<()> {
-            let data = tempfile::tempdir()?;
-            let mut host = open(data.path())?;
-            host.apply(Action::Uninstall(bundle().id.into()), None, true)?;
-            assert!(item(&host).is_none());
-            assert_eq!(item(&open(data.path())?).map(|i| i.enabled), Some(false));
-            Ok(())
-        }
-
-        #[test]
-        fn a_changed_program_or_manifest_is_not_trusted() -> Result<()> {
-            let data = tempfile::tempdir()?;
-            let mut host = open(data.path())?;
-            let dir = host.store.root.join("installed").join(bundle().id);
-            let dir = dir.join(bundle().version);
-            let enable = || Action::Enable(bundle().id.into());
-
-            // 只换程序。
-            let exe = dir.join(&item(&host).unwrap().manifest.entry);
-            let original = fs::read(&exe)?;
-            let mut other = original.clone();
-            other.push(0);
-            fs::write(&exe, &other)?;
-            assert!(host.apply(enable(), None, true).is_err());
-            fs::write(&exe, &original)?;
-
-            // 程序、清单和登记一起改成自洽的另一份，等同于任意未签名插件。
-            let hash = {
-                use sha2::{Digest, Sha256};
-                format!("{:x}", Sha256::digest(&other))
-            };
-            let entry = item(&host).unwrap().manifest.entry;
-            fs::write(&exe, &other)?;
-            write(&dir.join(package::MANIFEST), |m| {
-                m["files"][&entry] = hash.clone().into()
-            })?;
-            write(&host.store.root.join("registry.json"), |r| {
-                for record in r["records"].as_array_mut().unwrap() {
-                    if record["manifest"]["id"] == bundle().id {
-                        record["manifest"]["files"][&entry] = hash.clone().into();
-                    }
-                }
-            })?;
-            let mut host = Host::load(Store::new(data.path(), None))?;
-            assert!(matches!(item(&host).unwrap().status, Status::Blocked(_)));
-            assert!(host.apply(enable(), None, true).is_err());
-            Ok(())
-        }
-
-        /// 旧版无论是以前按开发者模式装的，还是上一版主程序附带的，升级后都保留启用状态和插件数据，
-        /// 没有开发者模式也能用。
-        #[test]
-        fn an_older_install_is_upgraded_in_place() -> Result<()> {
-            for (enabled, developer) in [(true, true), (true, false), (false, false)] {
-                let data = tempfile::tempdir()?;
-                let host = open(data.path())?;
-                let root = host.store.root.clone();
-                let saved = host.store.storage(bundle().id)?.join("devices.json");
-                fs::write(&saved, "{}")?;
-                drop(host);
-                let old = |m: &mut Value| m["version"] = "0.1.0".into();
-                let installed = root.join("installed").join(bundle().id);
-                fs::rename(installed.join(bundle().version), installed.join("0.1.0"))?;
-                write(&installed.join("0.1.0").join(package::MANIFEST), old)?;
-                write(&root.join("registry.json"), |r| {
-                    for record in r["records"].as_array_mut().unwrap() {
-                        if record["manifest"]["id"] == bundle().id {
-                            old(&mut record["manifest"]);
-                            record["enabled"] = enabled.into();
-                        }
-                    }
-                })?;
-                write(&root.join(LEDGER), |seen| {
-                    seen.as_object_mut().unwrap().remove(bundle().id);
-                })?;
-                fs::write(
-                    root.join("trust.json"),
-                    format!(r#"{{"developer":{developer},"keys":[]}}"#),
-                )?;
-
-                let mut host = open(data.path())?;
-                let now = item(&host).unwrap();
-                assert_eq!(now.manifest.version, bundle().version);
-                assert_eq!(now.enabled, enabled);
-                assert!(saved.exists());
-                assert_eq!(now.previous.is_some(), developer);
-                host.apply(Action::Trust(Change::Developer(false)), None, true)?;
-                let now = item(&host).unwrap();
-                assert_eq!(now.enabled, enabled);
-                assert!(!matches!(now.status, Status::Blocked(_)));
-                // 旧版不是附带的那一份，没有开发者模式就不能回退过去。
-                assert!(now.previous.is_none());
-            }
-            Ok(())
-        }
-
-        /// 登记沿用原有的来源写法，退回旧版主程序时插件列表仍能读取。
-        #[test]
-        fn the_registry_stays_readable_for_older_releases() -> Result<()> {
-            let data = tempfile::tempdir()?;
-            let host = open(data.path())?;
-            assert_eq!(item(&host).unwrap().origin, Origin::Developer);
-            let _: Registry = host.store.load()?;
-            Ok(())
-        }
     }
 }

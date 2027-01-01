@@ -701,6 +701,33 @@ impl Host {
         Ok(super::services::Effect::Message(format!("[{name}] {text}")))
     }
 
+    /// 提供「远程主机」的插件要一直在后台运行，启用后直接启动，不必再点一次。
+    /// 只限官方签名的版本和以前随主程序附带的旧版，其他原生插件仍由用户手动启动。
+    fn starts_when_enabled(&self, id: &str) -> bool {
+        use super::{bundled, capabilities::REMOTE_WORKSPACE, trust::Origin};
+        self.registry.find(id).is_ok_and(|record| {
+            let m = &record.manifest;
+            let trusted = match record.origin {
+                Origin::Official => true,
+                Origin::Developer => bundled::formerly_bundled(m),
+                _ => false,
+            };
+            trusted && m.kind == Kind::Native && m.requests(REMOTE_WORKSPACE)
+        })
+    }
+
+    /// 主程序打开时恢复运行，见 [`Self::starts_when_enabled`]。
+    /// 失败记在插件状态里，可在列表中重试，不影响其他插件。
+    pub(super) fn start_enabled(&mut self) {
+        let records = self.registry.records.iter().filter(|r| r.enabled);
+        let ids: Vec<_> = records.map(|r| r.manifest.id.clone()).collect();
+        for id in ids {
+            if self.starts_when_enabled(&id) && !self.running.contains_key(&id) {
+                let _ = self.apply(Action::Start(id), None, true);
+            }
+        }
+    }
+
     fn check_settings(&self, id: &str) -> Result<()> {
         let record = self.registry.find(id)?;
         self.store.local.allow(record.origin, &record.manifest)?;
