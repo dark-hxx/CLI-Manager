@@ -6,6 +6,7 @@
 - 项目栏和工具面板按窗口可用空间调整拖动范围，宽屏可超过 500px，缩窄窗口不覆盖已保存宽度。合并文件面板可缩至 220px。
 - 对话输入历史不再固定只留 100 条，按容量回收；附件满额时保护正文和历史浏览前的草稿。拆分 Markdown 解析、引用与渲染，Mermaid 解析与绘制，以及旧版导入和输入框测试。
 - 对话模式正文、输入框、消息气泡、思考/提示卡片、ASCII 线框图与 Mermaid 图表跟随「通用设置」的应用字体与字号缩放（代码块与状态条继续使用终端等宽字体），切换字体或字号后自动重测对话列表行高。
+- 修复 Antigravity 执行 `/swarm` 时反复弹出「执行失败」Hook 通知：过滤子代理 / Swarm Worker 的 Hook 事件（依据 `rootConversationId` / `parentConversationId`），并将无 `error` 的 `TERMINAL_CUSTOM_HOOK` 归入忽略分支，避免将 `swarm_wait` 正常挂起误判为执行失败。
 
 ## TEMP · 插件市场分为官方和社区
 

@@ -66,6 +66,10 @@ fn bounded_input() -> Result<Vec<u8>, Outcome> {
 #[serde(rename_all = "camelCase")]
 struct Input {
     conversation_id: String,
+    #[serde(alias = "root_conversation_id")]
+    root_conversation_id: Option<String>,
+    #[serde(alias = "parent_conversation_id")]
+    parent_conversation_id: Option<String>,
     #[serde(alias = "hook_event_name")]
     hook_event_name: Option<String>,
     transcript_path: Option<String>,
@@ -88,6 +92,21 @@ pub(super) fn observe(name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
             .is_some_and(|s| !s.is_empty() && s != name)
     {
         return Err(Outcome::Invalid);
+    }
+    let root = input
+        .root_conversation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let parent = input
+        .parent_conversation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if root.is_some_and(|root| !root.eq_ignore_ascii_case(&id))
+        || (root.is_none() && parent.is_some_and(|parent| !parent.eq_ignore_ascii_case(&id)))
+    {
+        return Err(Outcome::Filtered);
     }
     if let Some(path) = input
         .transcript_path
@@ -128,9 +147,10 @@ pub(super) fn observe(name: &str, bytes: &[u8]) -> Result<Signal, Outcome> {
                     | "MAX_INVOCATIONS"
                     | "MAX_FORCED_INVOCATIONS"
                     | "MAX_TOKEN_BUDGET_EXCEEDED"
-                    | "TERMINAL_CUSTOM_HOOK"
                     | "error"
                     | "max_steps_exceeded" => Kind::StopFailure,
+                    // Antigravity /swarm 的 swarm_wait_check 等内置 Hook 正常挂起时发出
+                    // TERMINAL_CUSTOM_HOOK，并非执行失败，归入忽略分支。
                     _ => return Err(Outcome::Filtered),
                 }
             }
@@ -172,4 +192,93 @@ fn bounded_input_never_forwards_tool_or_error_text() {
     ));
     let active = br#"{"conversationId":"018f0012-aaaa-4000-8181-0123456789ab","fullyIdle":false}"#;
     assert!(matches!(observe("Stop", active), Err(Outcome::Filtered)));
+}
+
+#[test]
+fn filters_swarm_children_and_ignores_terminal_custom_hook_without_error() {
+    let conv = "018f0012-aaaa-4000-8181-0123456789ab";
+    let root = "018f0012-bbbb-4000-8181-0123456789cd";
+    let parent = "018f0012-cccc-4000-8181-0123456789ef";
+
+    // TERMINAL_CUSTOM_HOOK 且 error 缺失或为空时应忽略，不报执行失败。
+    for error in [None, Some("")] {
+        let mut payload = serde_json::json!({
+            "conversationId": conv,
+            "fullyIdle": true,
+            "terminationReason": "TERMINAL_CUSTOM_HOOK",
+        });
+        if let Some(err) = error {
+            payload["error"] = err.into();
+        }
+        assert!(matches!(
+            observe("Stop", payload.to_string().as_bytes()),
+            Err(Outcome::Filtered)
+        ));
+    }
+
+    // TERMINAL_CUSTOM_HOOK 但携带非空 error 时仍按失败上报。
+    let hook_err = serde_json::json!({
+        "conversationId": conv,
+        "fullyIdle": true,
+        "terminationReason": "TERMINAL_CUSTOM_HOOK",
+        "error": "hook failed",
+    });
+    assert_eq!(
+        observe("Stop", hook_err.to_string().as_bytes())
+            .unwrap()
+            .kind,
+        Kind::StopFailure
+    );
+
+    // Swarm Worker / 子代理（rootConversationId != conversationId）全部事件均应过滤。
+    for event in ["SessionStart", "PreInvocation", "Stop"] {
+        let payload = serde_json::json!({
+            "conversationId": conv,
+            "rootConversationId": root,
+            "fullyIdle": true,
+            "terminationReason": "ERROR",
+        });
+        assert!(matches!(
+            observe(event, payload.to_string().as_bytes()),
+            Err(Outcome::Filtered)
+        ));
+    }
+
+    // 缺少 rootConversationId 但 parentConversationId != conversationId 时也应过滤。
+    let child_only_parent = serde_json::json!({
+        "conversationId": conv,
+        "parentConversationId": parent,
+        "fullyIdle": true,
+        "terminationReason": "NO_TOOL_CALL",
+    });
+    assert!(matches!(
+        observe("Stop", child_only_parent.to_string().as_bytes()),
+        Err(Outcome::Filtered)
+    ));
+
+    // 顶层会话（rootConversationId 与 conversationId 仅大小写不同）及顶层分叉会话应放行。
+    let top_case = serde_json::json!({
+        "conversationId": conv,
+        "rootConversationId": conv.to_ascii_uppercase(),
+        "fullyIdle": true,
+        "terminationReason": "NO_TOOL_CALL",
+    });
+    assert_eq!(
+        observe("Stop", top_case.to_string().as_bytes())
+            .unwrap()
+            .kind,
+        Kind::Stop
+    );
+
+    let top_fork = serde_json::json!({
+        "conversationId": conv,
+        "rootConversationId": conv,
+        "parentConversationId": parent,
+    });
+    assert_eq!(
+        observe("PreInvocation", top_fork.to_string().as_bytes())
+            .unwrap()
+            .kind,
+        Kind::UserPromptSubmit
+    );
 }
